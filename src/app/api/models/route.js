@@ -4,25 +4,27 @@ import { getModelMeta } from "@/lib/db/index.js";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { AI_MODELS } from "@/shared/constants/config";
 import { getProviderAlias, ALIAS_TO_ID } from "@/shared/constants/providers";
-import { getCapabilitiesForModel, hasKnownContextLimits, hasKnownOutputLimits } from "open-sse/providers/capabilities.js";
+import { lookupModelCapabilities } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 
 // Facts measured at the provider (import picker / Detect button) beat the
 // name-based estimate; the *Source fields tell the dashboard which is which:
 // "provider" | "tested" (measured), "catalog" (known table), "estimated" (pattern guess).
-function withMeasuredFacts(caps, meta, provider, model) {
+// `looked` is one lookupModelCapabilities result — do not call hasKnown* here
+// (that would re-walk the catalog for every model on GET /api/models).
+function withMeasuredFacts(caps, meta, looked) {
   const out = { ...caps };
   if (Number.isFinite(meta?.contextWindow) && meta.contextWindow > 0) {
     out.contextWindow = meta.contextWindow;
     out.contextSource = meta.contextSource || "provider";
   } else {
-    out.contextSource = hasKnownContextLimits(provider, model) ? "catalog" : "estimated";
+    out.contextSource = looked?.contextLimitsKnown ? "catalog" : "estimated";
   }
   if (Number.isFinite(meta?.maxOutput) && meta.maxOutput > 0) {
     out.maxOutput = meta.maxOutput;
     out.maxOutputSource = meta.maxOutputSource || "provider";
   } else {
-    out.maxOutputSource = hasKnownOutputLimits(provider, model) ? "catalog" : "estimated";
+    out.maxOutputSource = looked?.outputLimitsKnown ? "catalog" : "estimated";
   }
   if (typeof meta?.reasoning === "boolean") {
     out.reasoning = meta.reasoning;
@@ -58,7 +60,8 @@ export async function GET() {
         const fullModel = `${m.provider}/${m.model}`;
         const providerAlias = getProviderAlias(m.provider) || m.provider;
         const routedModel = `${providerAlias}/${m.model}`;
-        const c = getCapabilitiesForModel(m.provider, m.model);
+        const looked = lookupModelCapabilities(m.provider, m.model);
+        const c = looked.caps;
         const thinkingLevels = getThinkingLevels(m.provider, m.model);
         return {
           ...m,
@@ -74,7 +77,7 @@ export async function GET() {
             reasoning: c.reasoning,
             contextWindow: c.contextWindow,
             maxOutput: c.maxOutput,
-          }, meta[`${providerAlias}|${m.model}`] || meta[`${m.provider}|${m.model}`], m.provider, m.model),
+          }, meta[`${providerAlias}|${m.model}`] || meta[`${m.provider}|${m.model}`], looked),
         };
       });
 
@@ -97,7 +100,8 @@ export async function GET() {
     for (const m of customModels) {
       const fullModel = `${m.providerAlias}/${m.id}`;
       const providerId = ALIAS_TO_ID[m.providerAlias] || m.providerAlias;
-      const c = getCapabilitiesForModel(providerId, m.id);
+      const looked = lookupModelCapabilities(providerId, m.id);
+      const c = looked.caps;
       const thinkingLevels = getThinkingLevels(providerId, m.id);
       models.push({
         provider: m.providerAlias,
@@ -114,7 +118,7 @@ export async function GET() {
           contextWindow: c.contextWindow,
           maxOutput: c.maxOutput,
           ...(m.caps || {}),
-        }, meta[`${m.providerAlias}|${m.id}`], m.providerAlias, m.id),
+        }, meta[`${m.providerAlias}|${m.id}`], looked),
       });
     }
 

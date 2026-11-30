@@ -23,6 +23,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
+      # codex-stt transport/persisted-refresh convert WAV via ffmpeg; without it
+      # those unit tests 503 and the regression gate treats them as pass→fail.
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install root dependencies
         run: npm install --no-audit --no-fund
       - name: Install test dependencies
@@ -31,6 +35,10 @@ jobs:
       - name: Run tests
         working-directory: tests
         # The gate below decides pass/fail, so a red run here must not stop the job.
+        # Unset XDG_CONFIG_HOME so CLI connect / crush writers land under the
+        # mocked os.homedir() temp tree (runners often inherit ~/.config).
+        env:
+          XDG_CONFIG_HOME: ""
         run: npx vitest run --reporter=default --reporter=json --outputFile=results.json || true
       - name: Regression gate
         run: node tests/__baseline__/verify-no-regression.mjs tests/results.json

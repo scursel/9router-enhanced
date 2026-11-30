@@ -1,5 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { getCapabilitiesForModel } from "../../open-sse/providers/capabilities.js";
+import {
+  getCapabilitiesForModel,
+  hasKnownContextLimits,
+  hasKnownOutputLimits,
+  lookupModelCapabilities,
+} from "../../open-sse/providers/capabilities.js";
+
+describe("lookupModelCapabilities", () => {
+  it("returns caps and known-limit flags in one lookup", () => {
+    const looked = lookupModelCapabilities("claude", "claude-haiku-5-5");
+    expect(looked.caps).toEqual(getCapabilitiesForModel("claude", "claude-haiku-5-5"));
+    expect(looked.contextLimitsKnown).toBe(hasKnownContextLimits("claude", "claude-haiku-5-5"));
+    expect(looked.outputLimitsKnown).toBe(hasKnownOutputLimits("claude", "claude-haiku-5-5"));
+    expect(looked.contextLimitsKnown).toBe(true);
+    expect(looked.outputLimitsKnown).toBe(true);
+  });
+
+  it("flags an uncatalogued id as unknown limits", () => {
+    const looked = lookupModelCapabilities("claude", "claude-foo-9");
+    expect(looked.contextLimitsKnown).toBe(false);
+    expect(looked.outputLimitsKnown).toBe(false);
+    expect(looked.limitsKnown).toBe(false);
+  });
+});
 
 describe("getCapabilitiesForModel", () => {
 

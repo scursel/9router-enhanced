@@ -1171,6 +1171,13 @@ export function getCapabilitiesForModel(provider, model) {
   return lookupCapabilities(provider, model).caps;
 }
 
+// One lookup: caps + which limits came from real data (not the DEFAULT floor).
+// Prefer this over getCapabilitiesForModel + hasKnown* when a caller needs both —
+// each lookup walks the full catalog/pattern tables.
+export function lookupModelCapabilities(provider, model) {
+  return lookupCapabilities(provider, model);
+}
+
 // Whether context and/or output come from real data (table, pattern, catalog)
 // rather than the DEFAULT floor. Used by the runtime clamp so an uncatalogued
 // model is not cut to the 64k guess. Dashboard context labels should use

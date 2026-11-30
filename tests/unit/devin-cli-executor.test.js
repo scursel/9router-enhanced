@@ -398,8 +398,11 @@ describe("DevinCliExecutor ACP session/new", () => {
   });
 
   it("does not set XDG_CONFIG_HOME when DEVIN_MCP_SERVERS is absent", async () => {
+    // Inherit parent env as-is (creds may live under a non-default XDG path).
+    // Only MCP injection may override XDG_CONFIG_HOME with a throwaway dir —
+    // do not require the parent to be unset (CI runners often inherit ~/.config).
     const { child } = await runExecute();
-    expect(child.opts.env.XDG_CONFIG_HOME).toBeUndefined();
+    expect(child.opts.env.XDG_CONFIG_HOME).toBe(process.env.XDG_CONFIG_HOME);
   });
 
   it("exposes body.tools as an MCP server (sets XDG_CONFIG_HOME + writes script)", async () => {

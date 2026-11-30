@@ -1,3 +1,7 @@
+# v0.5.123-enhanced.4 (2026-11-30)
+
+- `GET /api/models` faz uma só `lookupModelCapabilities` por modelo (antes: caps + `hasKnownContextLimits` + `hasKnownOutputLimits` = 3 walks no catálogo). Corrige o timeout do f2 no CI após o `.3`. Workflow de testes instala `ffmpeg` e isola `XDG_CONFIG_HOME`; testes de `cli-connect` / `devin-cli` deixam de depender do env herdado do runner.
+
 # v0.5.123-enhanced.3 (2026-11-28)
 
 - Combos em fallback ordenado: `/v1/models` e o dashboard anunciam `max_completion_tokens` do **primeiro assento** (primário), não o mínimo entre os membros. `context_length` continua o **mínimo**. Round-robin / smart / fusion seguem anunciando o mínimo de saída (conservador). O clamp físico por membro (ex.: Workhorse/Basalt 16.384) não muda. `context_length` e `max_completion_tokens` são estimativas independentes — o cliente não deve tratar `(contexto − saída)` como orçamento seguro de prompt. Combos aninhados usam a estratégia efetiva do filho; a guarda de ciclo no discovery alinha com o `comboPath` do chat.
