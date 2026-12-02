@@ -716,6 +716,11 @@
     "quirks": {
       "dropClientMetadata": true
     },
+    "usage": {
+      "subscriptionUrl": "https://api.mistral.ai/v1/billing/subscription",
+      "budgetUrl": "https://api.mistral.ai/v1/billing/budget",
+      "whoamiUrl": "https://console.mistral.ai/api/vibe/whoami"
+    },
     "format": "openai"
   },
   "mmf": {

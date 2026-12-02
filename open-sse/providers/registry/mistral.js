@@ -20,6 +20,11 @@ export default {
     quirks: {
       dropClientMetadata: true,
     },
+    usage: {
+      subscriptionUrl: "https://api.mistral.ai/v1/billing/subscription",
+      budgetUrl: "https://api.mistral.ai/v1/billing/budget",
+      whoamiUrl: "https://console.mistral.ai/api/vibe/whoami",
+    },
   },
   models: [
     { id: "mistral-large-latest", name: "Mistral Large 3" },
@@ -29,4 +34,8 @@ export default {
   ],
   serviceKinds: ["llm","imageToText","embedding"],
   embeddingConfig: { baseUrl: "https://api.mistral.ai/v1/embeddings", authType: "apikey", authHeader: "bearer" },
+  features: {
+    usage: true,
+    usageApikey: true,
+  },
 };
