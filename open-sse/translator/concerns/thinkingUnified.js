@@ -180,27 +180,42 @@ function toLevel(cfg) {
 // Effort scale used to clamp an out-of-range level onto the nearest supported one.
 const OPENAI_EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
+// Clamp an effort level onto the nearest supported one in `allowed`.
+// Positive efforts never clamp down to "none" (which would silently disable thinking);
+// ties prefer the higher tier to match z.ai / DeepSeek mapping (medium→high, xhigh→max).
+// Returns null when `allowed` carries no OpenAI effort names.
+function clampToSupportedLevel(level, allowed) {
+  if (!allowed?.length) return null;
+  if (allowed.includes(level)) return level;
+  const pool = level !== "none" ? allowed.filter((l) => l !== "none") : allowed;
+  const candidates = pool.length ? pool : allowed;
+  const ranked = candidates
+    .map((l) => ({ l, r: OPENAI_EFFORT_ORDER.indexOf(l) }))
+    .filter((x) => x.r >= 0)
+    .sort((a, b) => a.r - b.r);
+  if (!ranked.length) return null;
+  const rank = OPENAI_EFFORT_ORDER.indexOf(level);
+  if (rank < 0) return ranked[0].l;
+  if (rank < ranked[0].r) return ranked[0].l;
+  if (rank > ranked[ranked.length - 1].r) return ranked[ranked.length - 1].l;
+  return ranked.reduce((best, x) => (Math.abs(x.r - rank) <= Math.abs(best.r - rank) ? x : best)).l;
+}
+
 // OpenAI o-series (o1/o3/o4) only take low|medium|high: clamp every other level onto the
 // nearest supported one ("none"/"minimal" → floor, "xhigh"/"max"/"ultra" → ceiling).
 function clampOSeriesLevel(level, supportedLevels) {
   const allowed = supportedLevels?.length
     ? supportedLevels.filter((l) => OPENAI_O_SERIES_LEVELS.includes(l))
     : OPENAI_O_SERIES_LEVELS;
-  if (allowed.includes(level)) return level;
-  const rank = OPENAI_EFFORT_ORDER.indexOf(level);
-  if (rank < 0) return level;
-  const ranked = allowed
-    .map((l) => ({ l, r: OPENAI_EFFORT_ORDER.indexOf(l) }))
-    .filter((x) => x.r >= 0)
-    .sort((a, b) => a.r - b.r);
-  if (!ranked.length) return OPENAI_O_SERIES_LEVELS[0];
-  if (rank < ranked[0].r) return ranked[0].l;
-  if (rank > ranked[ranked.length - 1].r) return ranked[ranked.length - 1].l;
-  return ranked.reduce((best, x) => (Math.abs(x.r - rank) < Math.abs(best.r - rank) ? x : best)).l;
+  return clampToSupportedLevel(level, allowed.length ? allowed : OPENAI_O_SERIES_LEVELS) || OPENAI_O_SERIES_LEVELS[0];
 }
 
-function normalizeOpenAILevel(level, supportedLevels, oSeries = false) {
+function normalizeOpenAILevel(level, supportedLevels, oSeries = false, strictLevels = false) {
   if (oSeries) return clampOSeriesLevel(level, supportedLevels);
+  if (strictLevels) {
+    const clamped = clampToSupportedLevel(level, supportedLevels);
+    if (clamped) return clamped;
+  }
   if (level !== "max" && level !== "ultra") return level;
   if (supportedLevels?.includes(level)) return level;
   if (level === "ultra" && supportedLevels?.includes("max")) return "max";
@@ -296,7 +311,7 @@ function stripAll(body) {
 }
 
 // Apply unified thinking config to body in the resolved provider-native format.
-function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "", budgetPassthrough = false, oSeries = false) {
+function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "", budgetPassthrough = false, oSeries = false, strictLevels = false) {
   const none = cfg.mode === "none";
   const canDisable = caps.thinkingCanDisable !== false;
   // Model cannot disable thinking → clamp "none" to minimal effort instead.
@@ -304,14 +319,19 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
 
   switch (fmt) {
     case "openai": {
-      // o-series rejects "none": clamp it to the lowest effort they accept instead.
+      // Strict providers (OpenAI o-series, Mistral) reject unsupported reasoning_effort values
+      // (including "none" on always-on models): clamp onto the nearest supported level instead.
       if (none && canDisable) {
-        body.reasoning_effort = oSeries ? clampOSeriesLevel("none", supportedLevels) : "none";
+        if (oSeries) body.reasoning_effort = clampOSeriesLevel("none", supportedLevels);
+        else if (strictLevels) body.reasoning_effort = clampToSupportedLevel("none", supportedLevels) || "none";
+        else body.reasoning_effort = "none";
         break;
       }
       const level = toLevel(eff);
       // "auto" (Claude adaptive) is not in OpenAI's enum → omit, upstream default applies.
-      if (level && level !== "auto") body.reasoning_effort = normalizeOpenAILevel(level, supportedLevels, oSeries);
+      if (level && level !== "auto") {
+        body.reasoning_effort = normalizeOpenAILevel(level, supportedLevels, oSeries, strictLevels);
+      }
       break;
     }
     case "openai-responses": {
@@ -523,9 +543,11 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   // An OpenAI-shaped client's ask arrives via the captured intent instead.
   const display = typeof body.thinking?.display === "string" ? body.thinking.display : intent?.display;
   stripAll(body);
-  // OpenAI o-series clamp is scoped to the openai provider (where its level set is declared);
-  // every other provider keeps the previous pass-through.
+  // OpenAI o-series clamp is scoped to the openai provider; Mistral validates
+  // reasoning_effort strictly per model (400 on unsupported values) so clamp to its
+  // declared level set as well. Every other provider keeps the previous pass-through.
   const oSeries = provider === "openai" && isOpenAIOSeriesModel(cleanModel);
-  applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider), oSeries);
+  const strictLevels = provider === "mistral";
+  applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider), oSeries, strictLevels);
   return body;
 }

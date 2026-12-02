@@ -1,3 +1,7 @@
+# v0.5.123-enhanced.5 (2026-12-02)
+
+- Mistral em combos (port do oficial `#5510` integrado ao `#5768` + clamping de esforço): `DefaultExecutor.transformRequest` agora injeta `reasoning_content` antes de `stripUnsupportedParams`, evitando que `mistral`, `groq` e `cerebras` recebam o placeholder `" "` rejeitado com HTTP 422 (`extra_forbidden`) em modelos DeepSeek multi-turn. O transport da Mistral declara `thinkingFormat: "openai"` e normaliza blocos `content[]` (`thinking` + `text`) em streaming passthrough, translate, SSE→JSON e non-streaming. Os níveis de `reasoning_effort` são validados/clampados para os enums aceitos por cada modelo na Mistral (`deepseek-v4*`: `none|low|high|xhigh|max`; `zai-glm-5*`/`zai-glm-latest`: `low|high|max`; `mistral-large-4*`/`mistral-large-latest`: `low|medium|high`), evitando HTTP 400 quando clientes enviam `medium`/`none`/`xhigh`. Adicionadas capacidades de 1M (`1048576`) e visão para os IDs com hífen (`deepseek-v4-1-flash-1017`, `zai-glm-5-3*`, `zai-glm-5-4`, `zai-glm-latest`) para que combos com membros Mistral não caiam para 200k.
+
 # v0.5.123-enhanced.4 (2026-11-30)
 
 - `GET /api/models` faz uma só `lookupModelCapabilities` por modelo (antes: caps + `hasKnownContextLimits` + `hasKnownOutputLimits` = 3 walks no catálogo). Corrige o timeout do f2 no CI após o `.3`. Workflow de testes instala `ffmpeg` e isola `XDG_CONFIG_HOME`; testes de `cli-connect` / `devin-cli` deixam de depender do env herdado do runner.

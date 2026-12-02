@@ -86,6 +86,15 @@ const PATTERN_THINKING = [
   { pattern: "*mimo*v2.6*", levels: ["none", "low", "medium", "high", "xhigh"] },
   // mimo-v2.5-pro on opencode-go rejects reasoning_effort "max" (probed live); v2.5 accepts it.
   { pattern: "*mimo*v2.5-pro*", levels: ["none", "low", "medium", "high", "xhigh"] },
+  // Mistral API validates reasoning_effort strictly per model (probed live 2026-12-02):
+  // - deepseek-v4-1-flash-1017 accepts none|low|high|xhigh|max (400 on minimal/medium)
+  // - zai-glm-5* / zai-glm-latest / glm-5-latest* accept low|high|max only (400 on none/minimal/medium/xhigh)
+  // - mistral-large-latest / mistral-large-4* accept low|medium|high only (400 on none/minimal/xhigh/max)
+  { provider: "mistral", pattern: "*deepseek-v4*",        levels: ["none", "low", "high", "xhigh", "max"] },
+  { provider: "mistral", pattern: "*glm-5*",              levels: ["low", "high", "max"] },
+  { provider: "mistral", pattern: "*glm-latest*",         levels: ["low", "high", "max"] },
+  { provider: "mistral", pattern: "*mistral-large-4*",    levels: ["low", "medium", "high"] },
+  { provider: "mistral", pattern: "mistral-large-latest", levels: ["low", "medium", "high"] },
   // DeepSeek v4.* (Alibaba MaaS, probed live): effort low|medium|high|xhigh|max
   // all 200 via output_config.effort; "none" is a 400 on the anthropic route
   // (disable thinking instead). none kept for the picker = disable.

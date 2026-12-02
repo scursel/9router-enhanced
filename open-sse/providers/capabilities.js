@@ -273,10 +273,17 @@ const DEVIN_CLI_GPT_CAPS = { vision: true, reasoning: true, search: true, thinki
  */
 export const PROVIDER_CAPABILITIES = {
   // Native /v1/models resolves latest to Large 4 (2026-11-13); older Large IDs and resellers keep their own limits.
+  // Mistral-hosted GLM-5 and DeepSeek V4.1 ids advertise 1,048,576 context on native /v1/models (measured 2026-12-02)
+  // and use hyphenated names that miss dotted *glm-5.3* / *deepseek-v4.* patterns.
   "mistral": {
     "mistral-large-latest": { vision: true, contextWindow: 1048576 },
     "mistral-large-4": { vision: true, contextWindow: 1048576 },
     "mistral-large-4-0": { vision: true, contextWindow: 1048576 },
+    "deepseek-v4-1-flash-1017": { vision: true, reasoning: true, thinkingFormat: "openai", thinkingEffortSupported: true, contextWindow: 1048576, maxOutput: 128000 },
+    "zai-glm-5-3": { reasoning: true, thinkingFormat: "openai", thinkingEffortSupported: true, thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 128000 },
+    "zai-glm-5-3-flash": { vision: true, reasoning: true, thinkingFormat: "openai", thinkingEffortSupported: true, thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 128000 },
+    "zai-glm-5-4": { vision: true, reasoning: true, thinkingFormat: "openai", thinkingEffortSupported: true, thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 128000 },
+    "zai-glm-latest": { reasoning: true, thinkingFormat: "openai", thinkingEffortSupported: true, thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 128000 },
   },
   // NVIDIA NIM is OpenAI-compatible → rejects MiniMax/GLM native `thinking` field.
   // Force openai reasoning_effort format for its reasoning models. #issue
@@ -738,6 +745,7 @@ export const PATTERN_CAPABILITIES = [
   // pattern rather than an exact entry so both glm-5.3 and glm-5.3-flash get it
   // while keeping thinkingEffortSupported:true, which the pattern owns. #4409
   { pattern: "*glm-5.3*",       caps: { reasoning: true, thinkingFormat: "zai", thinkingEffortSupported: true, thinkingCanDisable: false, contextWindow: 1000000, maxOutput: 128000 } },
+  { pattern: "*glm-5-3*",       caps: { reasoning: true, thinkingFormat: "zai", thinkingEffortSupported: true, thinkingCanDisable: false, contextWindow: 1000000, maxOutput: 128000 } },
   // 5.2 keeps its 1M window. thinkingCanDisable is deliberately NOT set here:
   // the exact MODEL_CAPABILITIES entry for glm-5.2 (added Sep 2026) already
   // declares it false, and that predates this fix — z.ai's docs suggest 5.2 can
