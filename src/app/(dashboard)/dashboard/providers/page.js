@@ -34,12 +34,12 @@ import { useCircuitBreakers } from "@/shared/hooks/useCircuitBreakers";
 // Connection error tags that stand for a standard HTTP status.
 const TAG_STATUS = { AUTH: 401, "5XX": 503, NET: 0 };
 
-function getStatusDisplay(connected, error, errorCode, errorReason = null) {
+function getStatusDisplay(enabled, error, errorCode, errorReason = null) {
   const parts = [];
-  if (connected > 0) {
+  if (enabled > 0) {
     parts.push(
-      <Badge key="connected" variant="success" size="sm" dot>
-        {connected} Connected
+      <Badge key="enabled" variant="default" size="sm">
+        {translate("Enabled accounts")} · {enabled}
       </Badge>,
     );
   }
@@ -211,7 +211,8 @@ export default function ProvidersPage() {
       return status === "active" || status === "success";
     }).length;
 
-    const errorConns = providerConnections.filter((c) => {
+    const enabled = providerConnections.filter(c => c.isActive !== false);
+    const errorConns = enabled.filter((c) => {
       const status = getEffectiveStatus(c);
       return (
         status === "error" || status === "expired" || status === "unavailable"
@@ -238,7 +239,7 @@ export default function ProvidersPage() {
       ? getRelativeTime(latestError.lastErrorAt)
       : null;
 
-    return { connected, error, total, errorCode, errorReason, errorTime, allDisabled };
+    return { connected, enabled: enabled.length, error, total, errorCode, errorReason, errorTime, allDisabled };
   };
 
   const matchStatus = (stats, isNoAuth) =>
@@ -739,7 +740,7 @@ function pausedLabel(count) {
 }
 
 function ProviderCard({ providerId, provider, stats, authType, onToggle, pausedCount = 0 }) {
-  const { connected, error, errorCode, errorReason, errorTime, allDisabled } = stats;
+  const { enabled, error, errorCode, errorReason, errorTime, allDisabled } = stats;
   const isNoAuth = !!provider.noAuth;
 
   const dotColors = {
@@ -793,10 +794,10 @@ function ProviderCard({ providerId, provider, stats, authType, onToggle, pausedC
                     </span>
                   </Badge>
                 ) : isNoAuth ? (
-                  <Badge variant="success" size="sm" dot>Ready</Badge>
+                  <Badge variant="default" size="sm">{translate("No credentials required")}</Badge>
                 ) : (
                   <>
-                    {getStatusDisplay(connected, error, errorCode, errorReason)}
+                    {getStatusDisplay(enabled, error, errorCode, errorReason)}
                     {pausedCount > 0 && (
                       <Badge variant="warning" size="sm">
                         {pausedLabel(pausedCount)}
@@ -845,6 +846,7 @@ ProviderCard.propTypes = {
   }).isRequired,
   stats: PropTypes.shape({
     connected: PropTypes.number,
+    enabled: PropTypes.number,
     error: PropTypes.number,
     errorCode: PropTypes.string,
     errorTime: PropTypes.string,
@@ -862,7 +864,7 @@ function ApiKeyProviderCard({
   onToggle,
   pausedCount = 0,
 }) {
-  const { connected, error, errorCode, errorReason, errorTime, allDisabled } = stats;
+  const { enabled, error, errorCode, errorReason, errorTime, allDisabled } = stats;
   const isCompatible = providerId.startsWith(OPENAI_COMPATIBLE_PREFIX);
   const isAnthropicCompatible = providerId.startsWith(
     ANTHROPIC_COMPATIBLE_PREFIX,
@@ -929,7 +931,7 @@ function ApiKeyProviderCard({
                   </Badge>
                 ) : (
                   <>
-                    {getStatusDisplay(connected, error, errorCode, errorReason)}
+                    {getStatusDisplay(enabled, error, errorCode, errorReason)}
                     {pausedCount > 0 && (
                       <Badge variant="warning" size="sm">
                         {pausedLabel(pausedCount)}
@@ -991,6 +993,7 @@ ApiKeyProviderCard.propTypes = {
   }).isRequired,
   stats: PropTypes.shape({
     connected: PropTypes.number,
+    enabled: PropTypes.number,
     error: PropTypes.number,
     errorCode: PropTypes.string,
     errorTime: PropTypes.string,

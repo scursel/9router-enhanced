@@ -1,3 +1,9 @@
+# v0.5.123-enhanced.9 (2026-12-03)
+
+- O painel de combos distingue tentativas por modelo, rotas do histórico e configuração do roteador.
+- Os painéis de provedores e uso distinguem contas habilitadas, erros de consulta e filtros sem resultados.
+- O coletor de quota do Alibaba e QwenCloud aceita exportações JSON dos cookies do console.
+
 # v0.5.123-enhanced.8 (2026-12-03)
 
 - **Firecrawl (API v2)**: migração do endpoint de `/v1/scrape` (descontinuado em 10/12/2026 às 15:00 UTC passando a retornar HTTP 410) para `https://api.firecrawl.dev/v2/scrape` em `open-sse/providers/registry/firecrawl.js` e `open-sse/handlers/fetch/index.js` (que passa a respeitar `providerConfig.baseUrl`), remoção de `"text"` da lista de `formats` suportados (a API v2 aceita apenas `"markdown"` e `"html"`, rejeitado com HTTP 400 antes do `fetch`), tratamento de erros `{ success: false }` e nota sobre o cache padrão de 2 dias (`maxAge: 172800000`) na v2. Adicionada cobertura de testes unitários em `tests/unit/web-fetch-formats.test.js`.

@@ -493,7 +493,7 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
               )}
             </div>
             <Input
-              label="Header Cookie da sessão web"
+              label="Cookie do console (header ou exportação JSON)"
               type="password"
               value={quotaCookie}
               onChange={(e) => setQuotaCookie(e.target.value)}

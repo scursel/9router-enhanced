@@ -13,7 +13,7 @@
  * Discretion + fail-open: a null rate renders a muted "No traffic yet"; a fetch
  * gap renders a muted "Stats unavailable" — no toast, no red error.
  */
-import { useId, useState } from "react";
+import { useId } from "react";
 import PropTypes from "prop-types";
 import { translate } from "@/i18n/runtime";
 import { describeProviderError } from "@/shared/utils/errorReason";
@@ -25,11 +25,7 @@ import {
   memberRowView,
   subComboNoticeLines,
   MEMBER_VERDICT,
-  countVerdicts,
 } from "./comboStats.js";
-
-// Worst first, matching the row order below.
-const VERDICT_ORDER = ["paused", "not-working", "unstable", "working", "unused"];
 
 // `member.lastErrorStatus` is stored as "error:<code>" (see comboStats.js/
 // memberRowView) — not a bare HTTP status, so it is normalized here rather
@@ -46,8 +42,7 @@ function errorDisplayText(rawMember, viewErrorText) {
   return viewErrorText.replace(String(status), `${title} (${match[1]})`);
 }
 
-export default function ComboStatsBadge({ entry = null, coverage = null, range = "24h", error = false, pending = false }) {
-  const [expanded, setExpanded] = useState(false);
+export default function ComboStatsBadge({ expanded, onExpand, configuredModels, entry = null, coverage = null, range = "24h", error = false, pending = false }) {
   const panelId = useId();
 
   const partial = coverageBadgeLabel({ coverage }) === "partial";
@@ -69,11 +64,13 @@ export default function ComboStatsBadge({ entry = null, coverage = null, range =
   }
   if (partial) chipTitle += ` · ${translate("partial")}`;
   const rawMembers = sortMembersByFailure(entry ? entry.members : []);
-  const verdictCounts = countVerdicts(rawMembers);
+  const matches = (row, id) => row.member === id || `${row.provider}/${row.model}` === id;
+  const unreported = configuredModels.filter(id => !rawMembers.some(row => matches(row, id)));
   const members = rawMembers.map((m) => {
     const view = memberRowView(m);
     return {
       ...view,
+      configured: configuredModels.some(id => matches(m, id)),
       errorText: errorDisplayText(m, view.errorText).replace(
         "less than a minute ago",
         translate("less than a minute ago"),
@@ -91,12 +88,12 @@ export default function ComboStatsBadge({ entry = null, coverage = null, range =
   return (
     <div
       className="min-w-0"
-      onKeyDown={(e) => { if (e.key === "Escape" && expanded) { e.stopPropagation(); setExpanded(false); } }}
+      onKeyDown={(e) => { if (e.key === "Escape" && expanded) { e.stopPropagation(); onExpand(false); } }}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <button
           type="button"
-          onClick={() => setExpanded((v) => !v)}
+          onClick={() => onExpand(!expanded)}
           aria-expanded={expanded}
           aria-controls={panelId}
           aria-label={`${translate("Combo success rate")}: ${label}`}
@@ -104,7 +101,7 @@ export default function ComboStatsBadge({ entry = null, coverage = null, range =
           className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${tone}`}
         >
           <span className="material-symbols-outlined text-[13px]" aria-hidden="true">percent</span>
-          <span>{label}</span>
+          <span>{hasRate ? `${translate("Successful attempts")} · ${label} · ${range}` : label}</span>
           <span aria-hidden="true" className={`material-symbols-outlined text-[12px] transition-transform ${expanded ? "rotate-180" : ""}`}>
             expand_more
           </span>
@@ -130,20 +127,10 @@ export default function ComboStatsBadge({ entry = null, coverage = null, range =
           )}
           <div className="mb-1 flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
-              {translate("By member")} · {range}
+              {translate("Routing attempts by model")} · {range}
             </span>
             <span className="text-[11px] text-text-muted">{translate("problematic first")}</span>
           </div>
-          {members.length > 0 && (
-            <p className="mb-1.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[11px]">
-              {VERDICT_ORDER.filter((key) => verdictCounts[key] > 0).map((key) => (
-                <span key={key} className={`inline-flex items-center gap-1 font-medium ${MEMBER_VERDICT[key].tone}`}>
-                  <span className="material-symbols-outlined text-[13px]" aria-hidden="true">{MEMBER_VERDICT[key].icon}</span>
-                  {translate(MEMBER_VERDICT[key].label)}: {verdictCounts[key]}
-                </span>
-              ))}
-            </p>
-          )}
           {members.length === 0 ? (
             <p className="py-1 text-[11px] text-text-muted">
               {entry ? translate("No attributed attempts recorded in this window.") : translate("No data.")}
@@ -151,7 +138,7 @@ export default function ComboStatsBadge({ entry = null, coverage = null, range =
           ) : (
             <ul className="flex flex-col gap-1.5">
               {members.map((m, i) => (
-                <li key={`${m.member || "member"}-${m.model || i}`} className="text-[11px]">
+                <li key={`${m.member}-${m.provider}-${m.model}-${i}`} className="text-[11px]">
                   <span className="flex min-w-0 flex-col items-start gap-1 sm:flex-row sm:gap-1.5">
                     <span className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-px font-medium ${MEMBER_VERDICT[m.verdict].chip}`}>
                       <span className="material-symbols-outlined text-[13px]" aria-hidden="true">{MEMBER_VERDICT[m.verdict].icon}</span>
@@ -159,6 +146,10 @@ export default function ComboStatsBadge({ entry = null, coverage = null, range =
                     </span>
                     <span className="min-w-0">
                       <span className="block truncate font-mono text-text-main" title={m.label}>{m.label}</span>
+                      {m.provider && m.model && members.some(other => other !== m && other.label === m.label) && (
+                        <span className="block text-text-muted">{translate("Resolved route")} · {m.provider}/{m.model}</span>
+                      )}
+                      {!m.configured && <span className="block text-text-muted">{translate("Historical route")}</span>}
                       {m.verdict === "paused" && (
                         <span className="block text-[11px] text-text-muted">{m.breakerLabel}</span>
                       )}
@@ -178,6 +169,11 @@ export default function ComboStatsBadge({ entry = null, coverage = null, range =
               ))}
             </ul>
           )}
+          {unreported.map(id => (
+            <div key={id} className="mt-1.5 break-all text-xs text-text-muted">
+              <code>{id}</code> · {translate(error || pending ? "Stats unavailable" : "No attributed attempts recorded in this window.")}
+            </div>
+          ))}
         </div>
       )}
     </div>
@@ -185,6 +181,9 @@ export default function ComboStatsBadge({ entry = null, coverage = null, range =
 }
 
 ComboStatsBadge.propTypes = {
+  expanded: PropTypes.bool.isRequired,
+  onExpand: PropTypes.func.isRequired,
+  configuredModels: PropTypes.arrayOf(PropTypes.string).isRequired,
   entry: PropTypes.object,
   coverage: PropTypes.oneOf(["full", "partial", null]),
   range: PropTypes.string,

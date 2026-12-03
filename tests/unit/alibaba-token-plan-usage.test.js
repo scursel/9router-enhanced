@@ -222,6 +222,26 @@ describe("alibaba token plan cookie quota", () => {
   });
 
   describe("cookie validation", () => {
+    it.each([
+      ["alitp-intl", ".alibabacloud.com", "login_aliyunid_ticket"],
+      ["qwencloud", ".qwencloud.com", "login_qwencloud_ticket"],
+    ])("normalizes stored browser exports before fetching %s quota", async (provider, domain, name) => {
+      installGateway({ site: provider === "qwencloud" ? "QWENCLOUD" : "ALIYUN" });
+      const entry = { domain, name, value: "sample", path: "/", hostOnly: false };
+      const quotaCookie = JSON.stringify([
+        entry,
+        { ...entry, name: "outside", domain: ".example.org" },
+        { ...entry, name: "old", expirationDate: 1 },
+        { ...entry, name: "private", path: "/private" },
+        { ...entry, name: "single_host", hostOnly: true },
+      ], null, 2);
+      const { getAlibabaTokenPlanUsage } = await loadModule();
+      const result = await getAlibabaTokenPlanUsage({ provider, providerSpecificData: { quotaCookie } });
+      expect(result.status).toBe("ok");
+      const post = proxyAwareFetch.mock.calls.find(([, options]) => options.method === "POST");
+      expect(post[1].headers.Cookie).toBe(name + "=sample");
+    });
+
     it("rejects leading/trailing CRLF, embedded control bytes, >0xFF, non-strings, and blank cookies before fetch", async () => {
       const { getAlibabaTokenPlanUsage } = await loadModule();
       const badInputs = [
@@ -231,6 +251,10 @@ describe("alibaba token plan cookie quota", () => {
         "\tlogin_aliyunid_ticket=x",
         "   ",
         "Cookie:   ",
+        "[invalid json]",
+        '{"cookies":[]}',
+        "[]",
+        JSON.stringify([{ name: "login_aliyunid_ticket", value: "x;y=z", domain: ".alibabacloud.com", path: "/" }]),
         12345,
         { raw: "x" },
       ];

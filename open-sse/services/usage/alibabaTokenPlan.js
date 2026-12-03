@@ -28,7 +28,7 @@ import { proxyAwareFetch } from "../../utils/proxyFetch.js";
 import { num, resetAt } from "./quotaShared.js";
 
 const INVALID_COOKIE_MESSAGE =
-  "Cookie do console inválido: use apenas caracteres ASCII visíveis (sem quebras de linha ou bytes inválidos).";
+  "Cookie do console inválido: cole o header Cookie em uma linha ou exporte os cookies do domínio do console em JSON com o ticket de login válido.";
 const SESSION_EXPIRED_MESSAGE =
   "Sessão do console expirada. Abra o console, faça login novamente e cole um cookie novo na edição da conexão.";
 const NETWORK_ERROR_MESSAGE = "Não foi possível consultar a cota do Token Plan (falha de rede).";

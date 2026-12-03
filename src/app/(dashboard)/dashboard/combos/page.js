@@ -12,7 +12,7 @@ import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { useModelCaps } from "@/shared/hooks/useModelCaps";
 import { useComboStats } from "./components/useComboStats.js";
 import ComboStatsBadge from "./components/ComboStatsBadge.js";
-import { pickComboEntry, MEMBER_VERDICT, memberVerdictKey } from "./components/comboStats.js";
+import { pickComboEntry } from "./components/comboStats.js";
 import { aggregateComboCapabilities, resolveComboOutputPolicy } from "open-sse/providers/capabilities.js";
 import { sparseComboCapsOverride } from "@/shared/hooks/useModelCaps.js";
 import { makeComboMemberResolver } from "@/shared/utils/comboMemberResolver";
@@ -675,33 +675,17 @@ function getRouterModelStatus(routerModel, activeProviders) {
 
   const isConnected = (activeProviders || []).some((c) => c.provider === providerId && c.isActive !== false);
   if (isConnected) {
-    return { ready: true, label: "Connected", providerId };
+    return { ready: true, label: "Router account configured", providerId };
   }
 
   return { ready: false, label: "Not configured", providerId };
-}
-
-// Tells at a glance which combo members are answering. Shown only for members
-// that received requests in the stats window; a member with no traffic gets no
-// icon rather than a guess.
-function MemberVerdictIcon({ entry, model }) {
-  const member = (entry?.members || []).find((m) => m && (m.member === model || `${m.provider}/${m.model}` === model));
-  if (!member) return null;
-  const key = memberVerdictKey(member);
-  if (key === "unused") return null;
-  const verdict = MEMBER_VERDICT[key];
-  const label = translate(verdict.label);
-  return (
-    <span className={`material-symbols-outlined text-[13px] ${verdict.tone}`} role="img" aria-label={label} title={label}>
-      {verdict.icon}
-    </span>
-  );
 }
 
 function ComboCard({ combo, getCaps, comboByName = {}, resolveMember, activeProviders = [], copied, onCopy, onEdit, onDelete, strategy = {}, globalStrategy = "fallback", comboStrategies = {}, onSetStrategy, comboStats = null, comboStatsError = false, selected = false, onToggleSelect }) {
   const [showJudgeSelect, setShowJudgeSelect] = useState(false);
   const [showRouterSelect, setShowRouterSelect] = useState(false);
   const [showPolicyModal, setShowPolicyModal] = useState(false);
+  const [statsExpanded, setStatsExpanded] = useState(false);
   const statsEntry = pickComboEntry(comboStats, combo.name);
   const coverage = comboStats && comboStats.coverage ? comboStats.coverage : null;
   const current = strategy.fallbackStrategy || globalStrategy || "fallback";
@@ -743,7 +727,7 @@ function ComboCard({ combo, getCaps, comboByName = {}, resolveMember, activeProv
           </div>
           <div className="min-w-0 flex-1">
             <code className="block truncate font-mono text-sm font-medium">{combo.name}</code>
-            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1">
+            {!statsExpanded && <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1">
               {combo.models.length === 0 ? (
                 <span
                   className="inline-flex items-center rounded bg-warning/10 px-1.5 py-px text-[11px] text-warning"
@@ -754,7 +738,6 @@ function ComboCard({ combo, getCaps, comboByName = {}, resolveMember, activeProv
               ) : (
                 combo.models.slice(0, 3).map((model, index) => (
                   <code key={index} className="inline-flex items-center gap-1 rounded bg-black/5 px-1.5 py-0.5 font-mono text-xs text-text-muted dark:bg-white/5">
-                    <MemberVerdictIcon entry={statsEntry} model={model} />
                     <span>{model}</span>
                     <CapacityBadges caps={
                       comboByName[model]
@@ -771,12 +754,12 @@ function ComboCard({ combo, getCaps, comboByName = {}, resolveMember, activeProv
               {combo.models.length > 3 && (
                 <span className="text-[10px] text-text-muted">+{combo.models.length - 3} more</span>
               )}
-            </div>
+            </div>}
             {/* CB4 — discreet combo success chip; click expands an in-line
                 per-member breakdown (no new page). "—" / "parcial" are honest
                 states, never fabricated numbers. */}
             <div className="mt-1.5">
-              <ComboStatsBadge entry={statsEntry} coverage={coverage} error={comboStatsError} pending={!comboStats && !comboStatsError} />
+              <ComboStatsBadge expanded={statsExpanded} onExpand={setStatsExpanded} configuredModels={combo.models} entry={statsEntry} coverage={coverage} error={comboStatsError} pending={!comboStats && !comboStatsError} />
             </div>
             {comboCaps && (
               <div className="mt-1 flex items-center gap-2 text-[10px] text-text-muted">
@@ -824,7 +807,7 @@ function ComboCard({ combo, getCaps, comboByName = {}, resolveMember, activeProv
                     <span className="truncate">{routerModel || "Auto — oc/jev-1.13-free"}</span>
                   </button>
                   {routerStatus.ready ? (
-                    <Badge variant="success" size="sm" dot>{routerStatus.label}</Badge>
+                    <span className="text-xs text-text-muted">{translate(routerStatus.label)}</span>
                   ) : (
                     <span className="inline-flex items-center gap-1">
                       <Badge variant="error" size="sm" dot>{routerStatus.label}</Badge>

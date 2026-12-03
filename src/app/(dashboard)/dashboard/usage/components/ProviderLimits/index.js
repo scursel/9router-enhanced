@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
+import { translate } from "@/i18n/runtime";
 import ProviderIcon from "@/shared/components/ProviderIcon";
 import QuotaTable from "./QuotaTable";
 import Toggle from "@/shared/components/Toggle";
@@ -170,6 +171,7 @@ export default function ProviderLimits() {
   const [hasHydratedAutoRefresh, setHasHydratedAutoRefresh] = useState(false);
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [countdown, setCountdown] = useState(60);
+  const [connectionsError, setConnectionsError] = useState(false);
   const [connectionsLoading, setConnectionsLoading] = useState(true);
   const [deletingId, setDeletingId] = useState(null);
   const [togglingId, setTogglingId] = useState(null);
@@ -252,6 +254,7 @@ export default function ProviderLimits() {
         const nextPagination = getSafePagination(data.pagination, pageSize);
         const nextTotals = getSafeTotals(data.totals, connectionList.length);
 
+        setConnectionsError(false);
         setConnections(connectionList);
         setProviderOptions(getProviderOptions(data.providerOptions));
         setPagination(nextPagination);
@@ -259,12 +262,13 @@ export default function ProviderLimits() {
         setPage(getPaginationPageValue(data.pagination, targetPage));
         return connectionList;
       } catch (error) {
+        setConnectionsError(true);
         console.error("Error fetching connections:", error);
         setConnections([]);
         setProviderOptions([]);
         setPagination({ page: 1, pageSize, total: 0, totalPages: 1 });
         setTotals({ eligibleConnections: 0, providerFilteredConnections: 0 });
-        return [];
+        return null;
       }
     },
     [accountFilter, expiringFirst, page, pageSize, providerFilter],
@@ -569,6 +573,7 @@ export default function ProviderLimits() {
 
     try {
       const visibleConnections = await fetchConnections(page);
+      if (!visibleConnections) return;
 
       setLoading(buildLoadingState(visibleConnections));
       setErrors((prev) =>
@@ -597,6 +602,7 @@ export default function ProviderLimits() {
       setConnectionsLoading(true);
       const visibleConnections = await fetchConnections(page);
       setConnectionsLoading(false);
+      if (!visibleConnections) return;
 
       // Always fetch fresh quota on mount, no cache display
       setLoading(buildLoadingState(visibleConnections));
@@ -876,7 +882,6 @@ export default function ProviderLimits() {
 
   const selectedProviderLabel =
     providerFilter === "all" ? "All providers" : providerLabel(providerFilter);
-  const hasEligibleConnections = totals.eligibleConnections > 0;
   const hasVisibleConnections = sortedConnections.length > 0;
   const emptyState = getConnectionsEmptyMessage(
     totals,
@@ -886,43 +891,6 @@ export default function ProviderLimits() {
   const connectionsPageSummary = getConnectionsPaginationSummary(pagination);
   const isCustomPageSize = !ACCOUNT_PAGE_SIZE_OPTIONS.includes(pageSize);
   const pageSizeLabel = getPageSizeLabel(pageSize, isCustomPageSize);
-
-  if (!connectionsLoading && !hasEligibleConnections) {
-    return (
-      <Card padding="lg">
-        <div className="text-center py-12">
-          <span className="material-symbols-outlined text-[64px] text-text-muted opacity-20">
-            cloud_off
-          </span>
-          <h3 className="mt-4 text-lg font-semibold text-text-primary">
-            No Providers Connected
-          </h3>
-          <p className="mt-2 text-sm text-text-muted max-w-md mx-auto">
-            Connect to providers with OAuth to track your API quota limits and
-            usage.
-          </p>
-        </div>
-      </Card>
-    );
-  }
-
-  if (!connectionsLoading && !hasVisibleConnections) {
-    return (
-      <Card padding="lg">
-        <div className="text-center py-12">
-          <span className="material-symbols-outlined text-[64px] text-text-muted opacity-20">
-            {emptyState.icon}
-          </span>
-          <h3 className="mt-4 text-lg font-semibold text-text-primary">
-            {emptyState.title}
-          </h3>
-          <p className="mt-2 text-sm text-text-muted max-w-md mx-auto">
-            {emptyState.description}
-          </p>
-        </div>
-      </Card>
-    );
-  }
 
   return (
     <div className="space-y-6">
@@ -1141,6 +1109,23 @@ export default function ProviderLimits() {
           </button>
         </div>
       </div>
+
+      {!connectionsLoading && !hasVisibleConnections && (
+        <Card padding="lg">
+          <div className="text-center py-8">
+            <h3 className="text-lg font-semibold text-text-primary">
+              {translate(connectionsError ? "Could not load quota accounts" : emptyState.title)}
+            </h3>
+            {connectionsError ? (
+              <button type="button" disabled={refreshingAll} onClick={() => refreshAll(true)} className="mt-2 text-sm text-primary">
+                {translate("Try again")}
+              </button>
+            ) : (
+              <p className="mt-2 text-sm text-text-muted">{translate(emptyState.description)}</p>
+            )}
+          </div>
+        </Card>
+      )}
 
       {/* Provider cards: 2 columns, compact */}
       {expiringFirst && (

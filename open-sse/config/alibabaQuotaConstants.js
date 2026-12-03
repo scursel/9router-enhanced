@@ -117,6 +117,37 @@ export function isLoginRedirectUrl(urlObj) {
   return LOGIN_REDIRECT_PATH_RE.test(urlObj.pathname || "");
 }
 
+// The collector reuses one header on the console and gateway hosts. Import
+// only domain-wide root-path cookies shared by both hosts of a single site.
+function normalizeBrowserCookieExport(raw) {
+  let entries;
+  try {
+    entries = JSON.parse(raw);
+  } catch {
+    return "";
+  }
+  if (!Array.isArray(entries)) return "";
+  const headers = [];
+  for (const [domain, ticket] of [
+    ["alibabacloud.com", "login_aliyunid_ticket"],
+    ["qwencloud.com", "login_qwencloud_ticket"],
+  ]) {
+    const cookies = entries.filter((c) =>
+      (c?.domain === "." + domain || (c?.domain === domain && c.hostOnly === false)) &&
+      c.hostOnly !== true && c.path === "/" && !c.partitionKey &&
+      (c.expirationDate === undefined || c.expirationDate > Date.now() / 1000)
+    );
+    if (!cookies.some((c) => c.name === ticket && c.value)) continue;
+    if (!cookies.every((c) => typeof c.name === "string" &&
+      /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(c.name) &&
+      typeof c.value === "string" && !/[^\x20-\x7e]|;/.test(c.value) &&
+      !(c.name.startsWith("login_") && c.name.endsWith("_ticket") && c.name !== ticket)
+    )) return "";
+    headers.push(cookies.map((c) => c.name + "=" + c.value).join("; "));
+  }
+  return headers.length === 1 ? headers[0] : "";
+}
+
 /**
  * Validate raw cookie input strictly before strip/trim so control bytes or non-ASCII
  * at boundaries cannot be silently trimmed or passed to Undici Headers.
@@ -132,6 +163,10 @@ export function validateQuotaCookieInput(raw) {
   }
   if (raw === "") {
     return { kind: "empty", value: "" };
+  }
+  if (/^\s*[[{]/.test(raw)) {
+    const value = normalizeBrowserCookieExport(raw);
+    return { kind: value ? "valid" : "invalid", value };
   }
   if (/[^\x20-\x7E]/.test(raw)) {
     return { kind: "invalid", value: "" };
