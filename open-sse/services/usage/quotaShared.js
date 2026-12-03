@@ -47,27 +47,6 @@ export function balance(amount, resetAtVal = null) {
   };
 }
 
-export function localQuota(used, limit) {
-  const safeUsed = Math.max(0, num(used, 0));
-  const safeLimit = Math.max(0, num(limit, 0));
-  if (safeLimit > 0) {
-    const remaining = Math.max(0, safeLimit - safeUsed);
-    return {
-      used: safeUsed,
-      total: safeLimit,
-      remainingPercentage: (remaining / safeLimit) * 100,
-      resetAt: null,
-      unlimited: false,
-    };
-  }
-  return {
-    used: safeUsed,
-    total: 0,
-    resetAt: null,
-    unlimited: true,
-  };
-}
-
 export const QUOTA_REQUEST_TIMEOUT_MS = 10000;
 
 export async function getJson(url, token, proxyOptions, extraHeaders = null) {

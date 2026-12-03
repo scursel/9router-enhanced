@@ -10,6 +10,11 @@ import { APIKEY_PROVIDERS } from "@/shared/constants/config";
 import { AI_PROVIDERS, FREE_TIER_PROVIDERS, WEB_COOKIE_PROVIDERS, isOpenAICompatibleProvider, isAnthropicCompatibleProvider, isCustomEmbeddingProvider } from "@/shared/constants/providers";
 import { normalizeProviderId, normalizeProviderSpecificData } from "@/lib/providerNormalization";
 import { toProviderConnectionResponse } from "@/lib/providerConnectionResponse";
+import {
+  ALIBABA_QUOTA_PROVIDERS,
+  QUOTA_COOKIE_KEYS,
+  validateQuotaCookieInput,
+} from "open-sse/config/alibabaQuotaConstants.js";
 
 export const dynamic = "force-dynamic";
 
@@ -169,6 +174,26 @@ export async function POST(request) {
       connectionProxyUrl: proxyConfig.connectionProxyUrl,
       connectionNoProxy: proxyConfig.connectionNoProxy,
     };
+    delete mergedProviderSpecificData.hasQuotaCookie;
+
+    if (ALIBABA_QUOTA_PROVIDERS.has(provider)) {
+      for (const key of QUOTA_COOKIE_KEYS) {
+        if (!Object.prototype.hasOwnProperty.call(mergedProviderSpecificData, key)) continue;
+        const check = validateQuotaCookieInput(mergedProviderSpecificData[key]);
+        if (check.kind === "absent" || check.kind === "empty") {
+          delete mergedProviderSpecificData[key];
+        } else if (check.kind === "invalid" || check.kind === "blank") {
+          return NextResponse.json({ error: "Invalid console cookie format" }, { status: 400 });
+        } else if (check.kind === "valid") {
+          mergedProviderSpecificData[key] = check.value;
+          if (key === "quotaCookie") {
+            for (const alias of QUOTA_COOKIE_KEYS) {
+              if (alias !== "quotaCookie") delete mergedProviderSpecificData[alias];
+            }
+          }
+        }
+      }
+    }
 
     if (proxyPoolId !== null) {
       mergedProviderSpecificData.proxyPoolId = proxyPoolId;
@@ -211,7 +236,7 @@ export async function POST(request) {
         { status: 409 }
       );
     }
-    console.log("Error creating provider:", error);
+    console.log("Error creating provider:", error?.name || "Error");
     return NextResponse.json({ error: "Failed to create provider" }, { status: 500 });
   }
 }

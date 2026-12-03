@@ -225,6 +225,8 @@ export default function ProviderLimits() {
   const intervalRef = useRef(null);
   const countdownRef = useRef(null);
   const tickCountRef = useRef(0);
+  const quotaRequestSeqRef = useRef({});
+  const quotaAbortRef = useRef({});
 
   const fetchConnections = useCallback(
     async (targetPage = page) => {
@@ -270,6 +272,13 @@ export default function ProviderLimits() {
 
   // Fetch quota for a specific connection
   const fetchQuota = useCallback(async (connectionId, provider, { force = false } = {}) => {
+    const prevController = quotaAbortRef.current[connectionId];
+    if (prevController) prevController.abort();
+    const controller = new AbortController();
+    quotaAbortRef.current[connectionId] = controller;
+    const seq = (quotaRequestSeqRef.current[connectionId] || 0) + 1;
+    quotaRequestSeqRef.current[connectionId] = seq;
+
     setLoading((prev) => ({ ...prev, [connectionId]: true }));
     setErrors((prev) => ({ ...prev, [connectionId]: null }));
 
@@ -278,10 +287,12 @@ export default function ProviderLimits() {
         `[ProviderLimits] Fetching quota for ${provider} (${connectionId})`,
       );
       const url = `/api/usage/${connectionId}${force ? "?force=1" : ""}`;
-      const response = await fetch(url);
+      const response = await fetch(url, { signal: controller.signal });
+      if (quotaRequestSeqRef.current[connectionId] !== seq) return;
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
+        if (quotaRequestSeqRef.current[connectionId] !== seq) return;
         const errorMsg = errorData.error || response.statusText;
 
         // Handle different error types gracefully
@@ -315,6 +326,7 @@ export default function ProviderLimits() {
       }
 
       const data = await response.json();
+      if (quotaRequestSeqRef.current[connectionId] !== seq) return;
       console.log(`[ProviderLimits] Got quota for ${provider}:`, data);
 
       // Parse quota data using provider-specific parser
@@ -333,6 +345,9 @@ export default function ProviderLimits() {
       }));
       setQuotaCache(connectionId, quotaEntry);
     } catch (error) {
+      if (error?.name === "AbortError" || quotaRequestSeqRef.current[connectionId] !== seq) {
+        return;
+      }
       console.error(
         `[ProviderLimits] Error fetching quota for ${provider} (${connectionId}):`,
         error,
@@ -342,7 +357,12 @@ export default function ProviderLimits() {
         [connectionId]: error.message || "Failed to fetch quota",
       }));
     } finally {
-      setLoading((prev) => ({ ...prev, [connectionId]: false }));
+      if (quotaAbortRef.current[connectionId] === controller) {
+        delete quotaAbortRef.current[connectionId];
+      }
+      if (quotaRequestSeqRef.current[connectionId] === seq) {
+        setLoading((prev) => ({ ...prev, [connectionId]: false }));
+      }
     }
   }, []);
 
@@ -491,27 +511,30 @@ export default function ProviderLimits() {
       if (!selectedConnection?.id) return;
       const connectionId = selectedConnection.id;
       const provider = selectedConnection.provider;
-      try {
-        const res = await fetch(`/api/providers/${connectionId}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(formData),
-        });
-        if (res.ok) {
-          await fetchConnections();
-          setShowEditModal(false);
-          setSelectedConnection(null);
-          if (
-            USAGE_SUPPORTED_PROVIDERS.includes(provider) ||
-            selectedConnection?.providerSpecificData?.localBalance?.enabled ||
-            formData?.providerSpecificData?.localBalance?.enabled ||
-            formData?.localBalanceAction
-          ) {
-            await fetchQuota(connectionId, provider);
-          }
-        }
-      } catch (error) {
-        console.error("Error saving connection:", error);
+      const activeController = quotaAbortRef.current[connectionId];
+      if (activeController) activeController.abort();
+      quotaRequestSeqRef.current[connectionId] =
+        (quotaRequestSeqRef.current[connectionId] || 0) + 1;
+
+      const res = await fetch(`/api/providers/${connectionId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(formData),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.error || "Failed to update connection");
+      }
+      await fetchConnections();
+      setShowEditModal(false);
+      setSelectedConnection(null);
+      if (
+        USAGE_SUPPORTED_PROVIDERS.includes(provider) ||
+        selectedConnection?.providerSpecificData?.localBalance?.enabled ||
+        formData?.providerSpecificData?.localBalance?.enabled ||
+        formData?.localBalanceAction
+      ) {
+        await fetchQuota(connectionId, provider, { force: true });
       }
     },
     [selectedConnection, fetchConnections, fetchQuota],

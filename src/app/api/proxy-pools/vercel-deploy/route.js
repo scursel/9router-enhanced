@@ -31,6 +31,7 @@ export default async function handler(req) {
     headers: rawHeaders,
     body: req.method !== "GET" && req.method !== "HEAD" ? req.body : undefined,
     duplex: "half",
+    redirect: "manual",
   });
 
   return new Response(response.body, {

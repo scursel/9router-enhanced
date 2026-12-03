@@ -1,5 +1,5 @@
 // Guards the refactored USAGE_HANDLERS dispatch: unsupported → message, supported → routed.
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest";
 
 // Stub network so handlers don't hit real APIs; each call resolves an empty 200.
 vi.mock("../../open-sse/utils/proxyFetch.js", () => ({
@@ -21,11 +21,20 @@ const SUPPORTED = [
   "qoder", "qoder-cn", "iflow", "ollama", "glm", "glm-cn",
   "minimax", "minimax-cn", "minimax-code", "minimax-code-global", "vercel-ai-gateway", "grok-cli", "kimi",
   "deepseek", "opencode-go", "zed", "commandcode", "synthetic", "deeprelay", "opendesign-go", "mistral",
+  "alitp-intl", "qwencloud",
 ];
 
 // The first case imports the usage-provider graph, which exceeds the 5s default under
 // full-suite load (it passes in isolation).
 describe("usage dispatch", { timeout: 20_000 }, () => {
+  beforeAll(() => {
+    vi.stubEnv("ALIBABA_QUOTA_COOKIE", "");
+    vi.stubEnv("QWEN_CLOUD_COOKIE", "");
+  });
+  afterAll(() => {
+    vi.unstubAllEnvs();
+  });
+
   beforeEach(() => vi.clearAllMocks());
 
   it("unsupported provider → not-implemented message", async () => {

@@ -67,6 +67,8 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
     sessionToken: "",
   }));
   const [clearAwsSessionToken, setClearAwsSessionToken] = useState(false);
+  const [quotaCookie, setQuotaCookie] = useState("");
+  const [clearQuotaCookie, setClearQuotaCookie] = useState(false);
   const [region, setRegion] = useState(() => (
     providerCfg?.regions
       ? (psd.region || providerCfg.defaultRegion || providerCfg.regions[0]?.id || "")
@@ -81,11 +83,15 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
   const [validating, setValidating] = useState(false);
   const [validationResult, setValidationResult] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(null);
 
   const isOAuth = connection?.authType === "oauth";
   const isAzure = connection?.provider === "azure";
   const isCloudflareAi = connection?.provider === "cloudflare-ai";
   const usesAwsCredentialForm = AI_PROVIDERS?.[connection?.provider]?.credentialForm === "aws";
+  const isAlibabaConsoleQuota =
+    connection?.provider === "alitp-intl" || connection?.provider === "qwencloud";
+  const hasSavedQuotaCookie = connection?.hasQuotaCookie === true;
   const isCompatible = connection
     ? (isOpenAICompatibleProvider(connection.provider) || isAnthropicCompatibleProvider(connection.provider))
     : false;
@@ -214,6 +220,7 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
         ? { fxRate: parsedFx }
         : {}),
     };
+    setSaveError(null);
     setSaving(true);
     try {
       await onSave({ localBalanceAction: actionPayload });
@@ -252,6 +259,7 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
       }
     }
 
+    setSaveError(null);
     setSaving(true);
     try {
       const updates = {
@@ -312,6 +320,12 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
       if (providerRegions && region) {
         nextPsd.region = region;
       }
+      if (isAlibabaConsoleQuota) {
+        const trimmedQuotaCookie = quotaCookie.trim();
+        if (clearQuotaCookie || trimmedQuotaCookie.length > 0) {
+          nextPsd.quotaCookie = clearQuotaCookie ? null : trimmedQuotaCookie;
+        }
+      }
       if (nextLocalBalancePatch !== undefined) {
         nextPsd.localBalance = nextLocalBalancePatch;
       }
@@ -320,6 +334,8 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
       }
 
       await onSave(updates);
+    } catch (err) {
+      setSaveError(err?.message || "Failed to save connection");
     } finally {
       setSaving(false);
     }
@@ -348,7 +364,11 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
 
         {!isOAuth && (
           <>
-            <div className="flex gap-2">
+            {saveError && (
+          <p className="text-xs text-red-500">{saveError}</p>
+        )}
+
+        <div className="flex gap-2">
               <Input
                 label="API Key"
                 type="password"
@@ -462,6 +482,66 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
             onChange={(e) => setRegion(e.target.value)}
             options={providerRegions.map((r) => ({ value: r.id, label: r.label }))}
           />
+        )}
+
+        {isAlibabaConsoleQuota && (
+          <div className="bg-sidebar/50 p-4 rounded-lg border border-black/10 dark:border-white/10 flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-semibold text-sm">Cookie do Console (Cota)</h3>
+              {hasSavedQuotaCookie && (
+                <Badge variant="success" size="sm">
+                  Cookie salvo
+                </Badge>
+              )}
+            </div>
+            <Input
+              label="Header Cookie da sessão web"
+              type="password"
+              value={quotaCookie}
+              onChange={(e) => setQuotaCookie(e.target.value)}
+              placeholder={
+                connection?.provider === "qwencloud"
+                  ? "login_qwencloud_ticket=..."
+                  : "login_aliyunid_ticket=..."
+              }
+              hint={
+                hasSavedQuotaCookie
+                  ? "Deixe em branco para manter o cookie salvo ou informe um novo para substituí-lo."
+                  : "Cole o valor completo do header Cookie da sua sessão autenticada no console."
+              }
+              disabled={clearQuotaCookie || saving}
+            />
+            <label className="flex items-center gap-2 text-sm text-text-muted">
+              <input
+                type="checkbox"
+                checked={clearQuotaCookie}
+                disabled={saving}
+                onChange={(e) => {
+                  setClearQuotaCookie(e.target.checked);
+                  if (e.target.checked) setQuotaCookie("");
+                }}
+              />
+              Remover cookie salvo
+            </label>
+            <p className="text-[11px] leading-relaxed text-text-muted">
+              {connection?.provider === "qwencloud" ? (
+                <>
+                  Abra <code className="font-mono">home.qwencloud.com</code> autenticado na página do Token Plan, abra o DevTools (aba Network), filtre por{" "}
+                  <code className="font-mono">cs-data.qwencloud.com</code> (<code className="font-mono">/data/api.json</code>) e copie o valor do Request Header{" "}
+                  <code className="font-mono">Cookie</code>.
+                </>
+              ) : (
+                <>
+                  Abra <code className="font-mono">modelstudio.console.alibabacloud.com</code> autenticado na página do Token Plan, abra o DevTools (aba Network), filtre por{" "}
+                  <code className="font-mono">bailian-singapore-cs.alibabacloud.com</code> (<code className="font-mono">/data/api.json</code>) e copie o valor do Request Header{" "}
+                  <code className="font-mono">Cookie</code>.
+                </>
+              )}
+            </p>
+            <p className="text-[11px] leading-relaxed text-text-muted">
+              O cookie é salvo apenas no banco local (incluído em backups/exports do DB) e trafega exclusivamente por HTTPS (incluindo relay HTTPS se configurado na conexão).
+            </p>
+          </div>
         )}
 
         {!isOAuth && (
@@ -657,6 +737,10 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
           </div>
         )}
 
+        {saveError && (
+          <p className="text-xs text-red-500">{saveError}</p>
+        )}
+
         <div className="flex gap-2">
           <Button onClick={handleSubmit} fullWidth disabled={saving}>{saving ? "Saving..." : "Save"}</Button>
           <Button onClick={onClose} variant="ghost" fullWidth>Cancel</Button>
@@ -691,6 +775,7 @@ EditConnectionModal.propTypes = {
     priority: PropTypes.number,
     authType: PropTypes.string,
     provider: PropTypes.string,
+    hasQuotaCookie: PropTypes.bool,
     providerSpecificData: PropTypes.object,
   }),
   proxyPools: PropTypes.arrayOf(PropTypes.shape({

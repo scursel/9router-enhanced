@@ -32,8 +32,7 @@
  *    surfaces as an error in the payload.
  *  • `attempts === 0` ⇒ rate is `null`, never a fabricated 0%/100%.
  *  • json_extract is guarded by json_valid() so a malformed legacy meta blob
- *    can never throw the whole window query (same extension already relied on
- *    by services/usage/alibabaTokenPlan.js).
+ *    can never throw the whole window query.
  */
 import { getAdapter } from "@/lib/db/driver.js";
 import { isFailureUsageStatus } from "@/lib/db/repos/usageRepo.js";

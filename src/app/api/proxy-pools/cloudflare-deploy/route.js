@@ -20,6 +20,7 @@ export default {
     const newRequestInit = {
       method: request.method,
       headers: new Headers(request.headers),
+      redirect: "manual",
     };
 
     if (request.method !== "GET" && request.method !== "HEAD") {

@@ -35,6 +35,7 @@ const KNOWN_PUBLIC_KEYS = [
 ];
 
 const CONTENT_PATTERNS = [
+  { re: /\blogin_(?:aliyunid|qwencloud)_ticket=[A-Za-z0-9_-]{16,}/, label: "Alibaba/QwenCloud console session ticket" },
   { re: /\bsk-(?:proj|ant|svcacct)-[A-Za-z0-9_-]{10,}/, label: "OpenAI/Anthropic-style API key" },
   { re: /\bsk-[A-Za-z0-9]{20,}\b/, label: "OpenAI-style API key" },
   {
@@ -128,7 +129,7 @@ function scanText(relPath, lines, lineOffset) {
       if (!re.test(line)) continue;
       if (allow && allow(line)) continue;
       const no = lineOffset ? `${lineOffset + i}` : `${i + 1}`;
-      violations.push(`${relPath}:${no}: ${label} -> ${line.trim().slice(0, 120)}`);
+      violations.push(`${relPath}:${no}: ${label}`);
       break; // one finding per line is enough
     }
   }

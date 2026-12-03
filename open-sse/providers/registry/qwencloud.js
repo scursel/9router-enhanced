@@ -55,6 +55,10 @@ export default {
       auth: { combined: true, header: "Authorization", scheme: "bearer" },
     },
   ],
+  features: {
+    usage: true,
+    usageApikey: true,
+  },
   models: [
     { id: "auto", name: "Auto" },
     { id: "qwen4-max", name: "Qwen4 Max" },

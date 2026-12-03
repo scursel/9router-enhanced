@@ -117,10 +117,8 @@ const USAGE_HANDLERS = {
   openrouter: (c) => getOpenRouterUsage(c.apiKey, c.proxyOptions),
   commandcode: (c) => getCommandCodeUsage(c.apiKey, c.proxyOptions),
   "xiaomi-mimo": (c) => getXiaomiMimoCombinedUsage(c),
-  // Official alitp-intl ships connection and transport but no usage API, so the
-  // weekly window (no more 5h quota) is metered locally from usageHistory.
   "alitp-intl": (c) => getAlibabaTokenPlanUsage(c),
-  "qwen-cloud-token-plan": (c) => getAlibabaTokenPlanUsage(c),
+  qwencloud: (c) => getAlibabaTokenPlanUsage(c),
   synthetic: (c) => getSyntheticUsage(c.apiKey, c.proxyOptions),
   deeprelay: (c) => getDeepRelayUsage(c.apiKey, c.proxyOptions),
   // OpenDesign Go reads quota with the control-plane key from

@@ -540,7 +540,17 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
 
   // Vercel/Cloudflare/Deno/Netlify relay: forward request via relay headers
   const vercelRelayUrl = normalizeString(proxyOptions?.vercelRelayUrl);
+  const suppressLogs = proxyOptions?.suppressErrorLogs === true || options?.suppressErrorLogs === true;
   if (vercelRelayUrl) {
+    if (proxyOptions?.requireHttpsRelay === true || options?.requireHttpsRelay === true) {
+      let relayProto = "";
+      try {
+        relayProto = new URL(vercelRelayUrl).protocol;
+      } catch {}
+      if (relayProto !== "https:") {
+        throw new Error("[ProxyFetch] HTTPS relay URL is required (strictProxy=true)");
+      }
+    }
     const parsed = new URL(targetUrl);
     const baseHeaders = options.headers instanceof Headers
       ? Object.fromEntries(options.headers.entries())
@@ -559,14 +569,18 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     if (isCfAccessLoginResponse(res)) {
       try { await res.body?.cancel?.(); } catch { }
       throw new Error(
-        `[ProxyFetch] Cloudflare Access blocked relay request (${vercelRelayUrl}): redirected to Access login`
+        suppressLogs
+          ? "[ProxyFetch] Cloudflare Access blocked relay request"
+          : `[ProxyFetch] Cloudflare Access blocked relay request (${vercelRelayUrl}): redirected to Access login`
       );
     }
     return res;
   }
 
   const connectionProxyUrl = resolveConnectionProxyUrl(targetUrl, proxyOptions);
-  const envProxyUrl = connectionProxyUrl ? null : normalizeProxyUrl(getEnvProxyUrl(targetUrl));
+  const envProxyUrl = (connectionProxyUrl || proxyOptions?.disableEnvFallback === true)
+    ? null
+    : normalizeProxyUrl(getEnvProxyUrl(targetUrl));
   const proxyUrl = connectionProxyUrl || envProxyUrl;
   const forceFreshSocket = proxyOptions?.forceFreshSocket === true || options?.forceFreshSocket === true;
 
@@ -584,7 +598,11 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       return res;
     } catch (err) {
       if (proxyOptions?.strictProxy === true) {
-        throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${err.message}`);
+        throw new Error(
+          suppressLogs
+            ? "[ProxyFetch] Proxy required but failed (strictProxy=true)"
+            : `[ProxyFetch] Proxy required but failed (strictProxy=true): ${err.message}`
+        );
       }
       throw err;
     }
@@ -598,9 +616,15 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
         return await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket);
       } catch (proxyError) {
         if (proxyOptions?.strictProxy === true) {
-          throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`);
+          throw new Error(
+            suppressLogs
+              ? "[ProxyFetch] Proxy required but failed (strictProxy=true)"
+              : `[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`
+          );
         }
-        console.warn(`[ProxyFetch] Proxy failed, falling back to direct bypass: ${proxyError.message}`);
+        if (!suppressLogs) {
+          console.warn(`[ProxyFetch] Proxy failed, falling back to direct bypass: ${proxyError.message}`);
+        }
       }
     }
     // No proxy — manually resolve real IP to bypass DNS spoof
@@ -609,7 +633,9 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       const realIP = await resolveRealIP(parsedUrl.hostname);
       if (realIP) return await createBypassRequest(parsedUrl, realIP, options);
     } catch (error) {
-      console.warn(`[ProxyFetch] MITM bypass failed: ${error.message}`);
+      if (!suppressLogs) {
+        console.warn(`[ProxyFetch] MITM bypass failed: ${error.message}`);
+      }
     }
   }
 
@@ -619,9 +645,15 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     } catch (proxyError) {
       // If strictProxy is enabled, fail hard instead of falling back to direct
       if (proxyOptions?.strictProxy === true) {
-        throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`);
+        throw new Error(
+          suppressLogs
+            ? "[ProxyFetch] Proxy required but failed (strictProxy=true)"
+            : `[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`
+        );
       }
-      console.warn(`[ProxyFetch] Proxy failed, falling back to direct: ${proxyError.message}`);
+      if (!suppressLogs) {
+        console.warn(`[ProxyFetch] Proxy failed, falling back to direct: ${proxyError.message}`);
+      }
       return fetchWithTlsFallback(url, options, null, forceFreshSocket);
     }
   }
@@ -636,7 +668,10 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
   // strictProxy to mean "do not replay this request directly if the proxy
   // fails" (a replayed COSY signature returns 403), not "a proxy is required".
   // With nothing configured they must keep working.
-  const proxyIntended = proxyOptions?.proxyPoolId
+  const proxyIntended = proxyOptions?.proxyIntended === true
+    || proxyOptions?.unresolvedRequiredProxy === true
+    || proxyOptions?.proxySource === "error"
+    || proxyOptions?.proxyPoolId
     || proxyOptions?.enabled === true
     || proxyOptions?.connectionProxyEnabled === true
     || !!normalizeString(proxyOptions?.url ?? proxyOptions?.connectionProxyUrl);

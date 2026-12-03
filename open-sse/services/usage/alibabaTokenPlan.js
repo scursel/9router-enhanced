@@ -1,365 +1,1202 @@
-import { getAdapter } from "@/lib/db/driver.js";
-import { num, localQuota } from "./quotaShared.js";
+import { createHash, randomUUID } from "node:crypto";
 
-const WEEK_MS = 7 * 86400 * 1000;
+import {
+  ALIBABA_QUOTA_PROVIDERS,
+  API_PREFIX,
+  COMMODITY_CODE,
+  EMPTY_TOKEN_RETRY_TTL_MS,
+  GATEWAY_ACTION,
+  GATEWAY_PRODUCT,
+  GATEWAY_REGION,
+  LAST_GOOD_TTL_MS,
+  MAP_CAP,
+  MAX_RESPONSE_BYTES,
+  NEGATIVE_TTL_MS,
+  OVERALL_DEADLINE_MS,
+  QUOTA_COOKIE_KEYS,
+  REQUEST_TIMEOUT_MS,
+  SAFE_TIER_RE,
+  SITE,
+  TIER_TTL_MS,
+  USAGE_TTL_MS,
+  USER_AGENT,
+  WINDOW_SPECS,
+  isLoginRedirectUrl,
+  validateQuotaCookieInput,
+} from "../../config/alibabaQuotaConstants.js";
+import { proxyAwareFetch } from "../../utils/proxyFetch.js";
+import { num, resetAt } from "./quotaShared.js";
 
-/** Credits per dollar: the plan sells credits at $0.002 each. */
-export const ALIBABA_USD_PER_CREDIT = 0.002;
+const INVALID_COOKIE_MESSAGE =
+  "Cookie do console inválido: use apenas caracteres ASCII visíveis (sem quebras de linha ou bytes inválidos).";
+const SESSION_EXPIRED_MESSAGE =
+  "Sessão do console expirada. Abra o console, faça login novamente e cole um cookie novo na edição da conexão.";
+const NETWORK_ERROR_MESSAGE = "Não foi possível consultar a cota do Token Plan (falha de rede).";
+const PROXY_CONFIG_ERROR_MESSAGE =
+  "Não foi possível consultar a cota do Token Plan (configuração de proxy ou relay inválida).";
+const H8_MESSAGE =
+  "Nenhuma assinatura Personal/Solo do Token Plan internacional encontrada (Team/China não suportados)";
+const TEMP_UNAVAILABLE_NOTICE = "Dados de cota temporariamente indisponíveis";
 
-/**
- * Plan basket rates — USD per 1M tokens.
- *
- * CACHE READS ARE FREE on this plan. Charging them was measured wrong on
- * 2026-09-20 against the vendor console: at 20:53Z the console read
- * "7 Days Usage Limit … Remaining 39.7%" (1,507.5 of 2,500 credits used) while
- * this meter — charging cache reads at the qwen3.8 list rate — already showed
- * 10.8% remaining. One day of a 94.4% cache-hit workload cannot consume a whole
- * 7-day plan, so the cache-read term was the bug. Same rows, cache reads at
- * zero: 1,138.7 credits at that instant.
- *
- * These coefficients are a MODEL-NORMALIZED basket, NOT per-model list prices.
- * The plan states credits are "dynamically determined by model type, token
- * usage, thinking mode and tool calls", and the same reading proves it: pricing
- * those rows with their own list prices (deepseek-v4.1-flash at $0.14/$0.28 per
- * 1M, its share of the traffic) lands near 635 credits — less than half the
- * vendor's 1,507.5. List prices are the wrong ruler here; the normalized basket
- * is the closest single-coefficient fit to the console.
- */
-export const ALIBABA_TOKEN_PLAN_RATES = {
-  uncachedInput: 2,
-  output: 6,
-  cacheRead: 0,
-};
+const TOKEN_ERROR_RE =
+  /BailianGateway\.Workspace\.NotAuthorised|PostonlyOrTokenError|tokenerror|request has expired/i;
+const SESSION_ERROR_RE = /NotLogined|NeedLogin/i;
+const BENIGN_ENVELOPE_CODES = new Set(["200", "OK", "SUCCESS"]);
 
-/**
- * Per-model overrides of the basket rates above, keyed by lowercase model id.
- *
- * Intentionally EMPTY: the vendor does not publish its credit coefficients, and
- * one console reading identifies exactly one unknown, so no per-model
- * coefficient can be derived from it. Every model therefore uses the calibrated
- * basket. Add an entry ONLY from a console measurement of that model in
- * isolation — a guessed coefficient makes the meter look precise while being
- * wrong, which is how the cache-read error survived this long.
- */
-export const ALIBABA_TOKEN_PLAN_MODEL_RATES = {};
-
-export function getAlibabaModelRates(model, overrides = ALIBABA_TOKEN_PLAN_MODEL_RATES) {
-  const key = String(model || "").trim().toLowerCase();
-  const override = key ? overrides?.[key] : null;
-  return override ? { ...ALIBABA_TOKEN_PLAN_RATES, ...override } : ALIBABA_TOKEN_PLAN_RATES;
-}
-
-/** Timestamp of a usageHistory row, in ms, or NaN when unusable. */
-function recordTime(record) {
-  if (typeof record?.timestamp === "number") return record.timestamp;
-  if (record?.timestamp) return new Date(record.timestamp).getTime();
-  return NaN;
-}
-
-export function getAlibabaPlanLimits(limits = {}) {
-  // Token Plan no longer ships a 5-hour window — quota is weekly only
-  // (measured in credits). Lite = 2500 credits / 7d.
-  const plans = {
-    lite: { name: "Lite", limit7d: 2500 },
-    standard: { name: "Standard", limit7d: 10000 },
-    pro: { name: "Pro", limit7d: 40000 },
-  };
-  const key = String(limits.plan || limits.tier || limits.tokenPlan || "lite")
-    .toLowerCase()
-    .replace(/[^a-z]/g, "");
-  return plans[key] || plans.lite;
-}
-
-export function estimateAlibabaCredits(record, rates = ALIBABA_TOKEN_PLAN_RATES) {
-  let prompt = num(record?.promptTokens, 0);
-  let completion = num(record?.completionTokens, 0);
-  let cached = 0;
-  let raw = record?.tokens;
-  if (typeof raw === "string") {
-    try {
-      raw = JSON.parse(raw);
-    } catch {
-      raw = null;
-    }
+function getCacheStore() {
+  if (!globalThis.__9rAlibabaQuotaCache) {
+    globalThis.__9rAlibabaQuotaCache = {
+      usage: new Map(),
+      tier: new Map(),
+      secToken: new Map(),
+      inflight: new Map(),
+      negative: new Map(),
+      lastGood: new Map(),
+      epoch: new Map(),
+      controllers: new Map(),
+    };
   }
-  if (raw && typeof raw === "object") {
-    prompt = num(raw.prompt_tokens ?? raw.promptTokens, prompt);
-    completion = num(raw.completion_tokens ?? raw.completionTokens, completion);
-    cached = num(raw.cached_tokens ?? raw.cachedTokens, 0);
+  const store = globalThis.__9rAlibabaQuotaCache;
+  if (!store.epoch) store.epoch = new Map();
+  if (!store.controllers) store.controllers = new Map();
+  return store;
+}
+
+function pruneMap(map, ttlForEntry) {
+  const now = Date.now();
+  for (const [key, entry] of map) {
+    const ttl = typeof ttlForEntry === "function" ? ttlForEntry(entry) : ttlForEntry;
+    if (!entry?.fetchedAt || now - entry.fetchedAt > ttl) map.delete(key);
   }
-  const uncached = Math.max(0, prompt - cached);
-  const basket = {
-    uncachedInput: num(rates?.uncachedInput, ALIBABA_TOKEN_PLAN_RATES.uncachedInput),
-    output: num(rates?.output, ALIBABA_TOKEN_PLAN_RATES.output),
-    cacheRead: num(rates?.cacheRead, ALIBABA_TOKEN_PLAN_RATES.cacheRead),
-  };
-  const usd =
-    (uncached * basket.uncachedInput +
-      completion * basket.output +
-      cached * basket.cacheRead) /
-    1e6;
-  return usd / ALIBABA_USD_PER_CREDIT;
-}
-
-/**
- * The plan's 7-day counter resets on a FIXED weekly cadence — it is not a
- * window anchored on the first request the router happens to see. On 2026-09-20
- * the console read "Reset time 2026-09-26 15:05:00" while the local rows only
- * began at 19:03Z that same day, so anchoring locally both moved the reset
- * ~1.3 days late and let a previous bucket's traffic count in the new one.
- *
- * One observed instant projects every later bucket (reset + k·7d), which keeps
- * the window correct week after week without the vendor exposing a quota API.
- */
-export function resolveAlibabaWeeklyBucket(resetHint, now = Date.now()) {
-  // `new Date(null).getTime()` is 0, not NaN — a missing hint must return null
-  // (fall back to the anchored window), never an epoch-gridded bucket.
-  if (resetHint == null || resetHint === "" || typeof resetHint === "boolean") return null;
-  const hinted = typeof resetHint === "number" ? resetHint : new Date(resetHint).getTime();
-  if (!Number.isFinite(hinted) || hinted <= 0 || !Number.isFinite(now)) return null;
-  let end = hinted;
-  if (end <= now) end += (Math.floor((now - end) / WEEK_MS) + 1) * WEEK_MS;
-  // A hint far in the future (typo, or a reset read from a different plan)
-  // must still yield the bucket that CONTAINS now — never an empty future one,
-  // which would silently meter zero usage.
-  while (end - WEEK_MS > now) end -= WEEK_MS;
-  return { start: end - WEEK_MS, end };
-}
-
-/** Reset hint accepted from the connection's providerSpecificData. */
-function resetHintOf(limits) {
-  return limits?.alitpResetAt ?? limits?.quotaResetAt ?? limits?.resetAtHint ?? null;
-}
-
-/** Credits/tokens recorded inside a known weekly bucket. */
-export function alibabaBucketMeta(records, bucket, useCredits, now = Date.now()) {
-  let used = 0;
-  if (Array.isArray(records) && bucket) {
-    for (const record of records) {
-      const t = recordTime(record);
-      if (!Number.isFinite(t) || t < bucket.start || t >= bucket.end || t > now) continue;
-      used += useCredits
-        ? estimateAlibabaCredits(record, getAlibabaModelRates(record?.model))
-        : num(record?.promptTokens, 0) + num(record?.completionTokens, 0);
-    }
+  while (map.size > MAP_CAP) {
+    const first = map.keys().next().value;
+    if (first === undefined) break;
+    map.delete(first);
   }
-  return { used, start: bucket?.start ?? null, end: bucket?.end ?? null };
 }
 
-export function alibabaWindowMeta(records, windowMs, now, useCredits) {
-  const items = [];
-  if (Array.isArray(records)) {
-    for (const r of records) {
-      const t = recordTime(r);
-      if (!Number.isFinite(t) || t > now) continue;
-      const amount = useCredits
-        ? estimateAlibabaCredits(r, getAlibabaModelRates(r?.model))
-        : num(r?.promptTokens, 0) + num(r?.completionTokens, 0);
-      items.push({ t, amount });
-    }
+function capSimpleMap(map) {
+  while (map.size > MAP_CAP) {
+    const first = map.keys().next().value;
+    if (first === undefined) break;
+    map.delete(first);
   }
-  items.sort((a, b) => a.t - b.t);
-  let start = null;
-  let end = null;
-  for (const item of items) {
-    if (start === null || item.t >= end) {
-      start = item.t;
-      end = item.t + windowMs;
-    }
-  }
-  if (start === null || now >= end) return { used: 0, start: null, end: null };
-  let used = 0;
-  for (const item of items) {
-    if (item.t >= start && item.t < end) used += item.amount;
-  }
-  return { used, start, end };
 }
 
-export function alibabaWindowUsage(records, windowMs, now, useCredits) {
-  return alibabaWindowMeta(records, windowMs, now, useCredits).used;
+function cacheKey(connectionId, keyFingerprint) {
+  return JSON.stringify([connectionId, keyFingerprint]);
 }
 
-export function alibabaUntracked7d(limits, windowStart) {
-  const extra = num(limits?.untrackedCredits7d ?? limits?.quotaUsed7dOffset, 0);
-  if (extra <= 0) return 0;
-  const raw = limits?.untrackedCredits7dWindowStart ?? limits?.quotaUsed7dWindowStart;
-  if (raw == null || raw === "") return extra;
-  const hintedStart = typeof raw === "number" ? raw : new Date(raw).getTime();
-  if (!Number.isFinite(hintedStart) || !Number.isFinite(windowStart)) return 0;
-  return Math.abs(hintedStart - windowStart) < 2000 ? extra : 0;
+function fingerprintOf(cookie, siteKey, proxyOptions, secTokenOverride) {
+  const proxySummary = proxyOptions
+    ? [
+        proxyOptions.proxyPoolId || "",
+        proxyOptions.proxySource || "",
+        proxyOptions.connectionProxyEnabled === true ? "1" : "0",
+        proxyOptions.connectionProxyUrl || proxyOptions.url || "",
+        proxyOptions.connectionNoProxy || proxyOptions.noProxy || "",
+        proxyOptions.vercelRelayUrl || "",
+        proxyOptions.strictProxy === true ? "1" : "0",
+      ].join("|")
+    : "";
+  return createHash("sha256")
+    .update(`${siteKey}\n${cookie}\n${proxySummary}\n${secTokenOverride}`)
+    .digest("hex");
 }
 
-export function calcSlidingWindowUsage(records, now = Date.now(), limits = {}) {
-  const cutoff7d = now - WEEK_MS;
-  const useCredits = String(limits?.unit || "").toLowerCase() === "credits";
-  const plan = getAlibabaPlanLimits(limits);
-  // A known vendor reset instant makes the weekly bucket exact; without one the
-  // meter falls back to the older anchored window (first record seen starts it).
-  const bucket = resolveAlibabaWeeklyBucket(resetHintOf(limits), now);
-
-  let sevenDayUsed = 0;
-  let sevenDayEnd = null;
-  if (useCredits) {
-    const meta = bucket
-      ? alibabaBucketMeta(records, bucket, true, now)
-      : alibabaWindowMeta(records, WEEK_MS, now, true);
-    sevenDayUsed = meta.used + alibabaUntracked7d(limits, meta.start);
-    sevenDayEnd = meta.end;
-  } else if (bucket) {
-    const meta = alibabaBucketMeta(records, bucket, false, now);
-    sevenDayUsed = meta.used;
-    sevenDayEnd = meta.end;
-  } else if (Array.isArray(records)) {
-    for (const r of records) {
-      const t = recordTime(r);
-      if (!Number.isFinite(t) || t < cutoff7d || t > now) continue;
-      sevenDayUsed += num(r?.promptTokens, 0) + num(r?.completionTokens, 0);
-    }
-  }
-
-  const limit7d = num(
-    limits?.limit7d || limits?.quotaLimit7d || limits?.sevenDayLimit,
-    useCredits ? plan.limit7d : 0,
-  );
-  const name7d = useCredits ? "Créditos 7d (estimado)" : "Consumo 7d (medido local)";
-  const quota7d = localQuota(sevenDayUsed, limit7d);
-  if (sevenDayEnd) quota7d.resetAt = new Date(sevenDayEnd).toISOString();
-  const quotas = {
-    [name7d]: quota7d,
-  };
-
-  return {
-    plan: useCredits
-      ? `Alibaba Token Plan ${plan.name} (créditos estimados)`
-      : "Alibaba Token Plan (medido pelo router)",
-    status: "ok",
-    source: "router-local",
-    fetchedAt: new Date(now).toISOString(),
-    quotas,
-  };
-}
-
-// The plan's credit coefficients are not published (the console says credits
-// "are dynamically determined by model type, token usage, thinking mode and
-// tool calls"), so the local estimate can land far below the real drawdown —
-// e.g. a plan the vendor already paused read 22% used here. A fresh vendor 429
-// is therefore authoritative: it proves the 7-day window is exhausted and
-// carries the reset instant.
-const QUOTA_EXHAUSTED_RE = /token-plan[^"]*quota has been exhausted/i;
-const QUOTA_RESET_RE = /reset at (\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) UTC/i;
-
-export function parseAlibabaResetAt(message, now = Date.now()) {
-  const m = QUOTA_RESET_RE.exec(String(message || ""));
-  if (!m) return null;
-  const [, mm, dd, hh, mi, ss] = m;
-  const year = new Date(now).getUTCFullYear();
-  const build = (y) => Date.UTC(y, Number(mm) - 1, Number(dd), Number(hh), Number(mi), Number(ss));
-  // The vendor prints no year: a reset that is already behind us belongs to the
-  // next one.
-  return new Date(build(year) > now - 86400000 ? build(year) : build(year + 1)).toISOString();
-}
-
-export function alibabaQuotaExhaustion(lastError, lastErrorAt, now = Date.now()) {
-  const message = String(lastError || "");
-  if (!QUOTA_EXHAUSTED_RE.test(message)) return null;
-  const at =
-    typeof lastErrorAt === "number"
-      ? lastErrorAt
-      : lastErrorAt
-        ? new Date(lastErrorAt).getTime()
-        : NaN;
-  if (!Number.isFinite(at) || at > now) return null;
-  if (now - at > WEEK_MS) return null;
-  return { at, resetAt: parseAlibabaResetAt(message, now) };
-}
-
-export function applyAlibabaQuotaExhaustion(result, ctx = {}, records = [], now = Date.now()) {
-  const signal = alibabaQuotaExhaustion(ctx?.lastError, ctx?.lastErrorAt, now);
-  if (!signal) return result;
-  // A call that succeeded after the 429 means the account was restored (plan
-  // upgrade, Extra Bundle, vendor quota reset) — stop reporting it exhausted.
-  if (
-    Array.isArray(records) &&
-    records.some((r) => {
-      const t = recordTime(r);
-      return (
-        Number.isFinite(t) &&
-        t > signal.at &&
-        num(r?.promptTokens, 0) + num(r?.completionTokens, 0) > 0
-      );
-    })
-  ) {
-    return result;
-  }
-  const quota = result?.quotas?.[Object.keys(result.quotas)[0]];
-  if (!quota || !(quota.total > 0)) return result;
-  quota.used = quota.total;
-  quota.remainingPercentage = 0;
-  if (signal.resetAt) quota.resetAt = signal.resetAt;
-  return result;
-}
-
-function parseConnectionData(raw) {
-  if (typeof raw !== "string" || !raw) return null;
+function hasHttpsProtocol(rawUrl) {
   try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : null;
+    return new URL(String(rawUrl || "").trim()).protocol === "https:";
   } catch {
+    return false;
+  }
+}
+
+function quotaProxyOptionsOf(proxyOptions) {
+  if (!proxyOptions) return null;
+  const relayUrl = String(proxyOptions.vercelRelayUrl || "").trim();
+  const proxyUrl = String(proxyOptions.connectionProxyUrl ?? proxyOptions.url ?? "").trim();
+  const intended =
+    proxyOptions.proxyIntended === true ||
+    proxyOptions.unresolvedRequiredProxy === true ||
+    proxyOptions.proxySource === "error" ||
+    Boolean(proxyOptions.proxyPoolId) ||
+    proxyOptions.enabled === true ||
+    proxyOptions.connectionProxyEnabled === true ||
+    Boolean(proxyUrl) ||
+    Boolean(relayUrl);
+  const strictProxy = proxyOptions.strictProxy === true || intended;
+  const unresolvedRequiredProxy = Boolean(
+    proxyOptions.unresolvedRequiredProxy === true ||
+      (strictProxy && intended && !proxyUrl && !relayUrl) ||
+      (relayUrl && !hasHttpsProtocol(relayUrl)),
+  );
+  return {
+    ...proxyOptions,
+    strictProxy,
+    proxyIntended: intended,
+    unresolvedRequiredProxy,
+    requireHttpsRelay: true,
+    disableEnvFallback: intended,
+    suppressErrorLogs: true,
+  };
+}
+
+function readCookie(psd) {
+  for (const key of QUOTA_COOKIE_KEYS) {
+    const check = validateQuotaCookieInput(psd?.[key]);
+    if (check.kind === "absent" || check.kind === "empty") continue;
+    if (check.kind === "invalid" || check.kind === "blank") {
+      return { kind: "invalid", value: "" };
+    }
+    return { kind: "valid", value: check.value };
+  }
+  return { kind: "absent", value: "" };
+}
+
+function isAsciiCookie(cookie) {
+  return typeof cookie === "string" && cookie.length > 0 && /^[\x20-\x7E]+$/.test(cookie);
+}
+
+function parseCookiePair(cookie, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(?:^|;\\s*)${escaped}=([^;]*)`);
+  const m = re.exec(cookie);
+  if (!m) return "";
+  const raw = m[1].trim();
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+export function resolveConsoleSite(cookie, provider) {
+  const hasAli = /(?:^|;\s*)login_aliyunid_ticket=[^;\s]/.test(cookie);
+  const hasQc = /(?:^|;\s*)login_qwencloud_ticket=[^;\s]/.test(cookie);
+  if (hasAli && !hasQc) return SITE.ALIYUN;
+  if (hasQc && !hasAli) return SITE.QWENCLOUD;
+  if (provider === "qwencloud") return SITE.QWENCLOUD;
+  return SITE.ALIYUN;
+}
+
+export function extractSecToken(html) {
+  const match = /SEC_?TOKEN["']?\s*[:=]\s*["']([^"']+)["']/i.exec(String(html || ""));
+  return match ? match[1] : null;
+}
+
+function toRecord(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+
+function tryParseJson(value) {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return value;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return value;
+  }
+}
+
+function expandEmbeddedJson(value, depth = 0) {
+  if (depth > 8) return value;
+  const parsed = tryParseJson(value);
+  if (parsed !== value) return expandEmbeddedJson(parsed, depth + 1);
+  if (!parsed || typeof parsed !== "object") return parsed;
+  if (Array.isArray(parsed)) return parsed.map((item) => expandEmbeddedJson(item, depth + 1));
+  const out = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    out[k] = expandEmbeddedJson(v, depth + 1);
+  }
+  return out;
+}
+
+function findFirstStringForKeys(obj, keys, depth = 0) {
+  if (depth > 8 || obj == null) return null;
+  if (Array.isArray(obj)) {
+    for (const item of obj) {
+      const found = findFirstStringForKeys(item, keys, depth + 1);
+      if (found) return found;
+    }
     return null;
   }
+  if (typeof obj !== "object") return null;
+  for (const key of keys) {
+    if (typeof obj[key] === "string" && obj[key].trim()) return obj[key].trim();
+  }
+  for (const val of Object.values(obj)) {
+    const found = findFirstStringForKeys(val, keys, depth + 1);
+    if (found) return found;
+  }
+  return null;
 }
 
-export async function getAlibabaTokenPlanUsage(ctx = {}, now = Date.now()) {
-  let connId = String(ctx?.connectionId || ctx?.id || "").trim();
-  const psd = ctx?.providerSpecificData || {};
-  const cutoff7dIso = new Date(now - WEEK_MS).toISOString();
+function innerFrame(data) {
+  const root = toRecord(expandEmbeddedJson(data));
+  const d = toRecord(root.data);
+  const v2 = toRecord(d.DataV2);
+  return toRecord(expandEmbeddedJson(v2.data ?? v2));
+}
 
-  let rows = [];
-  let connData = null;
+function extractFrameError(frame) {
+  const rec = toRecord(frame);
+  const rawErrorCode = String(rec.errorCode || rec.Code || "").trim();
+  const rawCode = String(rec.code || "").trim();
+  const code =
+    rawErrorCode || (rawCode && !BENIGN_ENVELOPE_CODES.has(rawCode.toUpperCase()) ? rawCode : "");
+  const msg = String(rec.errorMsg || rec.Message || rec.message || "").trim();
+  if (code || msg) return { code, msg };
+  return null;
+}
+
+function frameErrors(data) {
+  const root = toRecord(expandEmbeddedJson(data));
+  const d = toRecord(root.data);
+  const v2 = toRecord(d.DataV2);
+  const inner = toRecord(expandEmbeddedJson(v2.data ?? v2));
+  const candidates = [];
+  for (const frame of [inner, v2, d, root]) {
+    const err = extractFrameError(frame);
+    if (err) candidates.push(err);
+  }
+  const actionable = candidates.find(
+    (e) =>
+      TOKEN_ERROR_RE.test(`${e.code} ${e.msg}`) ||
+      SESSION_ERROR_RE.test(`${e.code} ${e.msg}`),
+  );
+  if (actionable) return actionable;
+  const withCode = candidates.find((e) => Boolean(e.code));
+  if (withCode) return withCode;
+  return candidates[0] || { code: "", msg: "" };
+}
+
+function isTokenError(code, msg) {
+  return TOKEN_ERROR_RE.test(`${code || ""} ${msg || ""}`);
+}
+
+function isLoginHtml(text) {
+  const raw = String(text || "");
+  if (!/(?:<!doctype\s+html|<html)/i.test(raw)) return false;
+  return /(?:<form[^>]+(?:login|signin)|account\.alibabacloud\.com|passport\.aliyun\.com|login\.qwencloud\.com|login-box|signin-form|please\s+sign\s+in)/i.test(
+    raw,
+  );
+}
+
+function classifySessionError(code, msg, status, bodyText) {
+  const combined = `${String(code || "")} ${String(msg || "")}`;
+  const notLogined = /\bNotLogined\b/i.test(combined);
+  if (notLogined || /\bNeedLogin\b/i.test(combined)) {
+    return { isSession: true, notLogined };
+  }
+  if (status === 401 || status === 403) {
+    return { isSession: true, notLogined: false };
+  }
+  if (isLoginHtml(bodyText)) {
+    return { isSession: true, notLogined: false };
+  }
+  return { isSession: false, notLogined: false };
+}
+
+function innerSuccess(inner) {
+  return inner.success === true || inner.success === "true";
+}
+
+export function parseAlibabaGatewayEnvelope(raw) {
+  const root = expandEmbeddedJson(raw);
+  if (root?.successResponse === false) {
+    return { ok: false, error: frameErrors(root), payload: null };
+  }
+  const inner = innerFrame(root);
+  if (!innerSuccess(inner)) {
+    return { ok: false, error: frameErrors(root), payload: null };
+  }
+  const payload = inner.data ?? inner;
+  return { ok: true, error: { code: "", msg: "" }, payload };
+}
+
+function toFiniteRatio(raw) {
+  if (raw === null || raw === undefined || typeof raw === "boolean" || typeof raw === "object") {
+    return NaN;
+  }
+  if (typeof raw === "string" && raw.trim() === "") return NaN;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function buildCornerstone(site, consoleSite, cookie) {
+  const cornerstone = {
+    feTraceId: randomUUID().toLowerCase(),
+    feURL: site.dashboardUrl,
+    protocol: "V2",
+    console: "ONE_CONSOLE",
+    productCode: "p_efm",
+    domain: site.domain,
+    consoleSite,
+    xsp_lang: "en-US",
+  };
+  if (site.includeUserFields) {
+    cornerstone.switchUserType = 3;
+    cornerstone.userNickName = "";
+    cornerstone.userPrincipalName = "";
+  }
+  const cna = parseCookiePair(cookie, "cna");
+  if (cna && isAsciiCookie(cna)) cornerstone["X-Anonymous-Id"] = cna;
+  return cornerstone;
+}
+
+function buildGatewayParams(endpoint, site, consoleSite, cookie, includeCommodity) {
+  const data = { cornerstoneParam: buildCornerstone(site, consoleSite, cookie) };
+  if (includeCommodity) data.commodityCode = COMMODITY_CODE;
+  return JSON.stringify({
+    Api: `${API_PREFIX}${endpoint}`,
+    V: "1.0",
+    Data: data,
+  });
+}
+
+function buildGatewayHeaders(site, cookie) {
+  const headers = {
+    Cookie: cookie,
+    "Content-Type": "application/x-www-form-urlencoded",
+    Accept: "application/json, text/plain, */*",
+    Origin: `https://${site.domain}`,
+    Referer: site.refererUrl,
+    "User-Agent": USER_AGENT,
+    "X-Requested-With": "XMLHttpRequest",
+  };
+  const csrf = parseCookiePair(cookie, "login_aliyunid_csrf") || parseCookiePair(cookie, "csrf");
+  if (csrf && isAsciiCookie(csrf)) {
+    headers["x-xsrf-token"] = csrf;
+    headers["x-csrf-token"] = csrf;
+  }
+  return headers;
+}
+
+function combinedSignal(deadlineSignal, deadlineAt) {
+  const remaining = Math.max(100, deadlineAt - Date.now());
+  const timeoutMs = Math.min(REQUEST_TIMEOUT_MS, remaining);
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  if (deadlineSignal && typeof AbortSignal.any === "function") {
+    return AbortSignal.any([deadlineSignal, timeoutSignal]);
+  }
+  return timeoutSignal;
+}
+
+async function readBoundedText(response) {
+  const lenHeader = response.headers?.get?.("content-length");
+  if (lenHeader) {
+    const len = Number(lenHeader);
+    if (Number.isFinite(len) && len > MAX_RESPONSE_BYTES) {
+      await response.body?.cancel?.().catch(() => {});
+      throw new Error("Response exceeded byte limit");
+    }
+  }
+  const text = await response.text();
+  if (Buffer.byteLength(text, "utf8") > MAX_RESPONSE_BYTES) {
+    throw new Error("Response exceeded byte limit");
+  }
+  return text;
+}
+
+function readLocationHeader(response) {
+  return response.headers?.get?.("location") || response.headers?.get?.("Location") || "";
+}
+
+async function gatewayPost(
+  endpoint,
+  site,
+  consoleSite,
+  cookie,
+  secToken,
+  quotaProxyOptions,
+  includeCommodity,
+  deadlineSignal,
+  deadlineAt,
+) {
+  const api = `${API_PREFIX}${endpoint}`;
+  const url = `${site.gatewayHost}/data/api.json?product=${GATEWAY_PRODUCT}&action=${GATEWAY_ACTION}&api=${encodeURIComponent(api)}`;
+  const body = new URLSearchParams({
+    product: GATEWAY_PRODUCT,
+    action: GATEWAY_ACTION,
+    region: GATEWAY_REGION,
+    language: "en-US",
+    params: buildGatewayParams(endpoint, site, consoleSite, cookie, includeCommodity),
+  });
+  if (secToken) body.set("sec_token", secToken);
+
+  let response;
+  let text = "";
   try {
-    const db = await getAdapter();
-    if (db && typeof db.get === "function") {
-      // The dispatcher hands handlers a narrowed ctx, so read the vendor error
-      // (lastError/lastErrorAt) straight from the connection row.
-      const connRow = connId
-        ? db.get("SELECT data FROM providerConnections WHERE id = ?", [connId])
-        : ctx?.apiKey
-          ? db.get(
-              "SELECT id, data FROM providerConnections WHERE provider IN ('alitp-intl', 'qwen-cloud-token-plan') AND json_extract(data, '$.apiKey') = ?",
-              [String(ctx.apiKey)]
-            )
-          : null;
-      connId = String(connRow?.id || connId).trim();
-      connData = parseConnectionData(connRow?.data);
+    response = await proxyAwareFetch(
+      url,
+      {
+        method: "POST",
+        headers: buildGatewayHeaders(site, cookie),
+        body: body.toString(),
+        redirect: "manual",
+        strictTls: true,
+        signal: combinedSignal(deadlineSignal, deadlineAt),
+      },
+      quotaProxyOptions,
+    );
+
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel?.().catch(() => {});
+      const loc = readLocationHeader(response);
+      if (loc) {
+        try {
+          const target = new URL(loc, url);
+          if (isLoginRedirectUrl(target)) {
+            return { ok: false, kind: "session", notLogined: false, status: response.status, parsed: null, text: "" };
+          }
+        } catch {}
+      }
+      return { ok: false, kind: "error", status: response.status, parsed: null, text: "" };
     }
-    if (db && typeof db.all === "function" && connId) {
-      rows = db.all(
-        // Combo attempt-failure rows (D13) live in usageHistory too: zero
-        // tokens, but their timestamp could ANCHOR the 7d window start. Same
-        // NULL-safe twin of usageRepo's isFailureUsageStatus gate (open-sse
-        // must not import src/lib — duplicated clause by boundary, as in
-        // src/lib/comboStats/aggregate.js).
-        "SELECT promptTokens, completionTokens, tokens, timestamp, model FROM usageHistory WHERE connectionId = ? AND timestamp >= ? AND (status IS NULL OR status NOT LIKE 'error%')",
-        [connId, cutoff7dIso]
-      );
+
+    if (response.status === 401 || response.status === 403) {
+      await response.body?.cancel?.().catch(() => {});
+      return { ok: false, kind: "session", notLogined: false, status: response.status, parsed: null, text: "" };
     }
-  } catch (err) {
-    console.warn("[LocalQuotaMeter] DB query error:", err);
+
+    text = await readBoundedText(response);
+  } catch {
+    return { ok: false, kind: "network", status: 0, parsed: null, text: "" };
   }
 
-  const lastError = ctx?.lastError ?? connData?.lastError;
-  const lastErrorAt = ctx?.lastErrorAt ?? connData?.lastErrorAt;
-  // The vendor's own reset instant is the only source of truth for the weekly
-  // bucket: it comes from providerSpecificData when someone read it off the
-  // console, or from a FRESH 429 (a stale one would project the wrong week, so
-  // it goes through the same freshness gate the exhaustion path uses).
-  const resetAtHint =
-    resetHintOf(psd) ?? alibabaQuotaExhaustion(lastError, lastErrorAt, now)?.resetAt ?? null;
+  if (response.status !== 200) {
+    if (isLoginHtml(text)) {
+      return { ok: false, kind: "session", notLogined: false, status: response.status, parsed: null, text };
+    }
+    return { ok: false, kind: "error", status: response.status, parsed: null, text };
+  }
 
-  const result = calcSlidingWindowUsage(rows, now, {
-    ...psd,
-    unit: psd.unit || psd.quotaUnit || "credits",
-    resetAtHint,
+  let parsed = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+
+  if (!parsed) {
+    if (isLoginHtml(text)) {
+      return { ok: false, kind: "session", notLogined: false, status: response.status, parsed: null, text };
+    }
+    return { ok: false, kind: "error", status: response.status, parsed: null, text };
+  }
+
+  const envelope = parseAlibabaGatewayEnvelope(parsed);
+  if (!envelope.ok) {
+    const err = envelope.error || { code: "", msg: "" };
+    if (isTokenError(err.code, err.msg)) {
+      return { ok: false, kind: "token", status: response.status, parsed, text };
+    }
+    const sess = classifySessionError(err.code, err.msg, response.status, text);
+    if (sess.isSession) {
+      return {
+        ok: false,
+        kind: "session",
+        notLogined: sess.notLogined,
+        status: response.status,
+        parsed,
+        text,
+      };
+    }
+    return { ok: false, kind: "error", status: response.status, parsed, text, err };
+  }
+
+  return { ok: true, kind: "ok", status: response.status, payload: envelope.payload, parsed, text };
+}
+
+async function followSameOriginRedirects(
+  initialUrl,
+  cookie,
+  quotaProxyOptions,
+  deadlineSignal,
+  deadlineAt,
+  maxHops = 3,
+) {
+  let url = initialUrl;
+  const origin = new URL(initialUrl);
+  for (let hop = 0; hop <= maxHops; hop++) {
+    let response;
+    try {
+      response = await proxyAwareFetch(
+        url,
+        {
+          method: "GET",
+          headers: {
+            Cookie: cookie,
+            Accept: "text/html",
+            "User-Agent": USER_AGENT,
+            Referer: `https://${origin.host}/`,
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Dest": "document",
+          },
+          redirect: "manual",
+          strictTls: true,
+          signal: combinedSignal(deadlineSignal, deadlineAt),
+        },
+        quotaProxyOptions,
+      );
+    } catch {
+      return { html: "", sessionExpired: false };
+    }
+
+    const status = response.status;
+    if (status >= 300 && status < 400) {
+      await response.body?.cancel?.().catch(() => {});
+      if (hop >= maxHops) return { html: "", sessionExpired: false };
+      const location = readLocationHeader(response);
+      if (!location) return { html: "", sessionExpired: false };
+      let target;
+      try {
+        target = new URL(location, url);
+      } catch {
+        return { html: "", sessionExpired: false };
+      }
+      if (target.origin !== origin.origin || target.protocol !== "https:") {
+        return { html: "", sessionExpired: isLoginRedirectUrl(target) };
+      }
+      url = target.toString();
+      continue;
+    }
+
+    if (status !== 200) {
+      await response.body?.cancel?.().catch(() => {});
+      return { html: "", sessionExpired: false };
+    }
+
+    try {
+      const html = await readBoundedText(response);
+      return { html, sessionExpired: false };
+    } catch {
+      return { html: "", sessionExpired: false };
+    }
+  }
+  return { html: "", sessionExpired: false };
+}
+
+function readSiteSecTokenOverride(psd, site) {
+  const raw = String(psd?.[site.secTokenKey] ?? "").trim();
+  return raw && isAsciiCookie(raw) ? raw : "";
+}
+
+async function resolveSecToken(
+  site,
+  cookie,
+  psd,
+  cacheK,
+  connectionId,
+  store,
+  quotaProxyOptions,
+  {
+    ignoreOverride = false,
+    rejectedTokens = new Set(),
+    isCurrentEpoch = () => true,
+    deadlineSignal,
+    deadlineAt = Date.now() + OVERALL_DEADLINE_MS,
+  } = {},
+) {
+  const cached = store.secToken.get(cacheK);
+  if (cached) {
+    const ttl = cached.isEmpty ? EMPTY_TOKEN_RETRY_TTL_MS : TIER_TTL_MS;
+    if (Date.now() - cached.fetchedAt < ttl && !rejectedTokens.has(cached.token)) {
+      return { sessionExpired: false, token: cached.token };
+    }
+  }
+
+  const cacheToken = (token, isEmpty = false) => {
+    if (isCurrentEpoch()) {
+      store.secToken.set(cacheK, {
+        connectionId,
+        token,
+        isEmpty,
+        fetchedAt: Date.now(),
+      });
+      pruneMap(store.secToken, (e) => (e?.isEmpty ? EMPTY_TOKEN_RETRY_TTL_MS : TIER_TTL_MS));
+    }
+  };
+
+  if (!ignoreOverride) {
+    const override = readSiteSecTokenOverride(psd, site);
+    if (override && !rejectedTokens.has(override)) {
+      cacheToken(override, false);
+      return { sessionExpired: false, token: override };
+    }
+  }
+
+  const { html, sessionExpired } = await followSameOriginRedirects(
+    site.dashboardUrl,
+    cookie,
+    quotaProxyOptions,
+    deadlineSignal,
+    deadlineAt,
+  );
+  if (sessionExpired) return { sessionExpired: true, token: "" };
+
+  const scraped = extractSecToken(html);
+  if (scraped && isAsciiCookie(scraped) && !rejectedTokens.has(scraped)) {
+    cacheToken(scraped, false);
+    return { sessionExpired: false, token: scraped };
+  }
+
+  const fromCookie = parseCookiePair(cookie, "sec_token");
+  if (fromCookie && isAsciiCookie(fromCookie) && !rejectedTokens.has(fromCookie)) {
+    cacheToken(fromCookie, false);
+    return { sessionExpired: false, token: fromCookie };
+  }
+
+  try {
+    const infoUrl = `https://${site.domain}/tool/user/info.json`;
+    const response = await proxyAwareFetch(
+      infoUrl,
+      {
+        method: "GET",
+        headers: {
+          Cookie: cookie,
+          Accept: "application/json, text/plain, */*",
+          Referer: `https://${site.domain}/`,
+          "User-Agent": USER_AGENT,
+        },
+        redirect: "manual",
+        strictTls: true,
+        signal: combinedSignal(deadlineSignal, deadlineAt),
+      },
+      quotaProxyOptions,
+    );
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel?.().catch(() => {});
+      const loc = readLocationHeader(response);
+      if (loc) {
+        try {
+          if (isLoginRedirectUrl(new URL(loc, infoUrl))) {
+            return { sessionExpired: true, token: "" };
+          }
+        } catch {}
+      }
+    } else if (response.status === 401 || response.status === 403) {
+      await response.body?.cancel?.().catch(() => {});
+      return { sessionExpired: true, token: "" };
+    } else if (response.status === 200) {
+      const text = await readBoundedText(response);
+      const parsed = tryParseJson(text);
+      const expanded = parsed && typeof parsed === "object" ? expandEmbeddedJson(parsed) : null;
+      const token = expanded ? findFirstStringForKeys(expanded, ["secToken", "sec_token"]) : "";
+      if (token && isAsciiCookie(token) && !rejectedTokens.has(token)) {
+        cacheToken(token, false);
+        return { sessionExpired: false, token };
+      }
+    } else {
+      await response.body?.cancel?.().catch(() => {});
+    }
+  } catch {
+    // best-effort
+  }
+
+  cacheToken("", true);
+  return { sessionExpired: false, token: "" };
+}
+
+function tierLimitFor(spec, tierLimits) {
+  for (const key of spec.tierKeys) {
+    const val = num(tierLimits?.[key], NaN);
+    if (Number.isFinite(val) && val > 0) return val;
+  }
+  return null;
+}
+
+function buildQuotaRows(usagePayload, tierLimits) {
+  const obj = toRecord(usagePayload);
+  const quotas = {};
+  for (const spec of WINDOW_SPECS) {
+    for (const [pctField, resetField] of spec.pairs) {
+      const rawRatio = toFiniteRatio(obj[pctField]);
+      if (!Number.isFinite(rawRatio)) continue;
+      const clamped = Math.min(Math.max(rawRatio, 0), 1);
+      const tierLimit = tierLimitFor(spec, tierLimits);
+      const total = tierLimit ?? 100;
+      const used = Math.round(clamped * total * 100) / 100;
+      quotas[spec.label] = {
+        used,
+        total,
+        remainingPercentage: Math.round((1 - clamped) * 1000) / 10,
+        resetAt: resetAt(obj[resetField]),
+        unlimited: false,
+        limitReached: rawRatio >= 1,
+        unit: tierLimit ? "credits" : "%",
+      };
+      break;
+    }
+  }
+  return { quotas };
+}
+
+function sanitizeTierLabel(specCode) {
+  const trimmed = String(specCode || "").trim();
+  if (!trimmed || !SAFE_TIER_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+function planLabel(site, tier) {
+  const safeTier = sanitizeTierLabel(tier);
+  if (safeTier) return `${site.planLabel} (${safeTier})`;
+  return site.planLabel;
+}
+
+function resolveTier(subscriptionPayload) {
+  const raw = Array.isArray(subscriptionPayload)
+    ? subscriptionPayload[0]
+    : (subscriptionPayload?.list?.[0] ?? subscriptionPayload?.subscriptions?.[0] ?? subscriptionPayload);
+  const sub = toRecord(raw);
+  return (
+    String(sub.specCode || sub.spec_code || sub.planName || sub.plan_name || "").trim() || null
+  );
+}
+
+function resolveTierLimits(quotaConfigPayload, specCode) {
+  const config = toRecord(quotaConfigPayload);
+  const map = toRecord(config.configMap || config);
+  let tierRaw = specCode ? map[specCode] : null;
+  if (!tierRaw && specCode) {
+    const lower = specCode.toLowerCase();
+    const matched = Object.entries(map).find(([k]) => k.toLowerCase() === lower);
+    if (matched) tierRaw = matched[1];
+  }
+  const tier = toRecord(tierRaw);
+  return {
+    five_hour: num(tier.five_hour ?? tier.fiveHour, NaN),
+    fiveHour: num(tier.fiveHour ?? tier.five_hour, NaN),
+    weekly: num(tier.weekly, NaN),
+    monthly: num(tier.monthly, NaN),
+  };
+}
+
+function sessionExpiredResult() {
+  return { message: SESSION_EXPIRED_MESSAGE, quotas: {} };
+}
+
+function rememberNegative(store, cacheK, connectionId) {
+  store.negative.set(cacheK, { connectionId, fetchedAt: Date.now() });
+  pruneMap(store.negative, NEGATIVE_TTL_MS);
+}
+
+function abortConnectionRequests(store, connectionId) {
+  const set = store.controllers.get(connectionId);
+  if (!set) return;
+  for (const ctrl of set) {
+    try {
+      ctrl.abort();
+    } catch {}
+  }
+  store.controllers.delete(connectionId);
+}
+
+function clearConnectionCaches(store, connectionId, { retainNegative = false, bumpEpoch = false } = {}) {
+  if (bumpEpoch) {
+    store.epoch.set(connectionId, (store.epoch.get(connectionId) || 0) + 1);
+    capSimpleMap(store.epoch);
+    abortConnectionRequests(store, connectionId);
+  }
+  const maps = retainNegative
+    ? [store.usage, store.tier, store.secToken, store.inflight, store.lastGood]
+    : [store.usage, store.tier, store.secToken, store.inflight, store.negative, store.lastGood];
+  for (const map of maps) {
+    for (const [key, entry] of [...map.entries()]) {
+      if (entry?.connectionId === connectionId) map.delete(key);
+    }
+  }
+}
+
+export function invalidateAlibabaTokenPlanCache(connectionId) {
+  const id = String(connectionId || "").trim();
+  if (!id) return;
+  clearConnectionCaches(getCacheStore(), id, { bumpEpoch: true });
+}
+
+function getFreshLastGood(store, cacheK) {
+  const last = store.lastGood.get(cacheK);
+  if (!last?.result || !last.fetchedAt) return null;
+  if (Date.now() - last.fetchedAt > LAST_GOOD_TTL_MS) {
+    store.lastGood.delete(cacheK);
+    return null;
+  }
+  return last.result;
+}
+
+async function postUsage(
+  siteRef,
+  consoleSiteVal,
+  cookieVal,
+  secTokenVal,
+  proxyOpts,
+  deadlineSignal,
+  deadlineAt,
+) {
+  return gatewayPost(
+    "usage",
+    siteRef,
+    consoleSiteVal,
+    cookieVal,
+    secTokenVal,
+    proxyOpts,
+    true,
+    deadlineSignal,
+    deadlineAt,
+  );
+}
+
+async function postUsageWithFallback(
+  site,
+  activeConsoleSite,
+  cookie,
+  secToken,
+  quotaProxyOptions,
+  deadlineSignal,
+  deadlineAt,
+) {
+  const res = await postUsage(
+    site,
+    activeConsoleSite,
+    cookie,
+    secToken,
+    quotaProxyOptions,
+    deadlineSignal,
+    deadlineAt,
+  );
+  if (
+    res.kind === "session" &&
+    res.notLogined === true &&
+    site.key === "ALIYUN" &&
+    activeConsoleSite === site.consoleSitePrimary
+  ) {
+    const fallbackRes = await postUsage(
+      site,
+      site.consoleSiteFallback,
+      cookie,
+      secToken,
+      quotaProxyOptions,
+      deadlineSignal,
+      deadlineAt,
+    );
+    if (fallbackRes.kind === "network" || fallbackRes.kind === "error") {
+      return { res, consoleSite: activeConsoleSite };
+    }
+    return {
+      res: fallbackRes,
+      consoleSite: fallbackRes.kind !== "session" ? site.consoleSiteFallback : activeConsoleSite,
+    };
+  }
+  return { res, consoleSite: activeConsoleSite };
+}
+
+async function fetchUsageWithTier(ctx, site, cookie, cacheK, store, quotaProxyOptions, force) {
+  const connectionId = String(ctx.connectionId || ctx.id || "unknown").trim();
+  const emptyDelay = Math.max(0, Math.min(2000, num(ctx.emptyUsageRetryDelayMs, 500)));
+
+  if (!force) {
+    const neg = store.negative.get(cacheK);
+    if (neg && Date.now() - neg.fetchedAt < NEGATIVE_TTL_MS) return sessionExpiredResult();
+    const hit = store.usage.get(cacheK);
+    if (hit && Date.now() - hit.fetchedAt < USAGE_TTL_MS) return hit.result;
+  }
+
+  const startEpoch = store.epoch.get(connectionId) || 0;
+  const existingInflight = store.inflight.get(cacheK);
+  if (existingInflight && (!force || (existingInflight.force && existingInflight.epoch === startEpoch))) {
+    return existingInflight.promise;
+  }
+
+  if (!existingInflight && store.inflight.size >= MAP_CAP) {
+    return { message: TEMP_UNAVAILABLE_NOTICE, quotas: {} };
+  }
+
+  const isCurrentEpoch = () => (store.epoch.get(connectionId) || 0) === startEpoch;
+  const controller = new AbortController();
+  const deadlineAt = Date.now() + OVERALL_DEADLINE_MS;
+  let connSet = store.controllers.get(connectionId);
+  if (!connSet) {
+    connSet = new Set();
+    store.controllers.set(connectionId, connSet);
+    capSimpleMap(store.controllers);
+  }
+  connSet.add(controller);
+
+  const work = (async () => {
+    const rejectedTokens = new Set();
+    let tokenRetried = false;
+
+    const refreshTokenAfterReject = async (badToken) => {
+      tokenRetried = true;
+      if (badToken) rejectedTokens.add(badToken);
+      if (isCurrentEpoch()) store.secToken.delete(cacheK);
+      return resolveSecToken(
+        site,
+        cookie,
+        ctx.providerSpecificData || {},
+        cacheK,
+        connectionId,
+        store,
+        quotaProxyOptions,
+        {
+          ignoreOverride: true,
+          rejectedTokens,
+          isCurrentEpoch,
+          deadlineSignal: controller.signal,
+          deadlineAt,
+        },
+      );
+    };
+
+    const handleSessionFailure = () => {
+      if (isCurrentEpoch()) {
+        rememberNegative(store, cacheK, connectionId);
+        clearConnectionCaches(store, connectionId, { retainNegative: true });
+      }
+      return sessionExpiredResult();
+    };
+
+    let sec = await resolveSecToken(
+      site,
+      cookie,
+      ctx.providerSpecificData || {},
+      cacheK,
+      connectionId,
+      store,
+      quotaProxyOptions,
+      {
+        rejectedTokens,
+        isCurrentEpoch,
+        deadlineSignal: controller.signal,
+        deadlineAt,
+      },
+    );
+    if (sec?.sessionExpired) return handleSessionFailure();
+    let secToken = sec.token;
+
+    let activeConsoleSite = site.consoleSitePrimary;
+    let attempt = await postUsageWithFallback(
+      site,
+      activeConsoleSite,
+      cookie,
+      secToken,
+      quotaProxyOptions,
+      controller.signal,
+      deadlineAt,
+    );
+    let usageRes = attempt.res;
+    activeConsoleSite = attempt.consoleSite;
+
+    if (usageRes.kind === "token" && !tokenRetried) {
+      sec = await refreshTokenAfterReject(secToken);
+      if (sec?.sessionExpired) return handleSessionFailure();
+      secToken = sec.token;
+      attempt = await postUsageWithFallback(
+        site,
+        activeConsoleSite,
+        cookie,
+        secToken,
+        quotaProxyOptions,
+        controller.signal,
+        deadlineAt,
+      );
+      usageRes = attempt.res;
+      activeConsoleSite = attempt.consoleSite;
+    }
+
+    if (usageRes.kind === "session") return handleSessionFailure();
+
+    if (usageRes.kind === "network" || !usageRes.ok) {
+      const last = getFreshLastGood(store, cacheK);
+      if (last) return { ...last, notice: TEMP_UNAVAILABLE_NOTICE };
+      return { message: NETWORK_ERROR_MESSAGE, quotas: {} };
+    }
+
+    let usagePayload = usageRes.payload;
+    let initialRows = buildQuotaRows(usagePayload, null);
+    let usageConfirmedEmpty = false;
+
+    if (Object.keys(initialRows.quotas).length === 0) {
+      await new Promise((r) => setTimeout(r, emptyDelay));
+      let retry = await postUsage(
+        site,
+        activeConsoleSite,
+        cookie,
+        secToken,
+        quotaProxyOptions,
+        controller.signal,
+        deadlineAt,
+      );
+      if (retry.kind === "token" && !tokenRetried) {
+        sec = await refreshTokenAfterReject(secToken);
+        if (sec?.sessionExpired) return handleSessionFailure();
+        secToken = sec.token;
+        retry = await postUsage(
+          site,
+          activeConsoleSite,
+          cookie,
+          secToken,
+          quotaProxyOptions,
+          controller.signal,
+          deadlineAt,
+        );
+      }
+      if (retry.kind === "session") return handleSessionFailure();
+      if (retry.ok) {
+        const retryRows = buildQuotaRows(retry.payload, null);
+        if (Object.keys(retryRows.quotas).length > 0) {
+          usagePayload = retry.payload;
+          initialRows = retryRows;
+        } else {
+          usageConfirmedEmpty = true;
+        }
+      }
+    }
+
+    const callMetadata = async (endpoint, includeCommodity) => {
+      let res = await gatewayPost(
+        endpoint,
+        site,
+        activeConsoleSite,
+        cookie,
+        secToken,
+        quotaProxyOptions,
+        includeCommodity,
+        controller.signal,
+        deadlineAt,
+      );
+      if (res.kind === "token" && !tokenRetried) {
+        sec = await refreshTokenAfterReject(secToken);
+        if (sec?.sessionExpired) return { kind: "session" };
+        secToken = sec.token;
+        res = await gatewayPost(
+          endpoint,
+          site,
+          activeConsoleSite,
+          cookie,
+          secToken,
+          quotaProxyOptions,
+          includeCommodity,
+          controller.signal,
+          deadlineAt,
+        );
+      }
+      return res;
+    };
+
+    if (Object.keys(initialRows.quotas).length === 0) {
+      if (usageConfirmedEmpty) {
+        const tierCached = store.tier.get(cacheK);
+        const cachedSpec =
+          tierCached && Date.now() - tierCached.fetchedAt < TIER_TTL_MS ? tierCached.specCode : undefined;
+        if (cachedSpec === null) {
+          return { message: H8_MESSAGE, quotas: {} };
+        }
+        if (cachedSpec === undefined) {
+          const subRes = await callMetadata("subscription", true);
+          if (subRes.kind === "session") return handleSessionFailure();
+          if (subRes.ok && !resolveTier(subRes.payload)) {
+            return { message: H8_MESSAGE, quotas: {} };
+          }
+        }
+      }
+      const last = getFreshLastGood(store, cacheK);
+      if (last) return { ...last, notice: TEMP_UNAVAILABLE_NOTICE };
+      return { message: TEMP_UNAVAILABLE_NOTICE, quotas: {} };
+    }
+
+    const tierCached = store.tier.get(cacheK);
+    let tierInfo = tierCached && Date.now() - tierCached.fetchedAt < TIER_TTL_MS ? tierCached : null;
+
+    if (!tierInfo) {
+      const [configRes, subRes] = await Promise.all([
+        callMetadata("quota-config", site.includeCommodityOnQuotaConfig === true),
+        callMetadata("subscription", true),
+      ]);
+      if (configRes.kind === "session" || subRes.kind === "session") {
+        return handleSessionFailure();
+      }
+      const specCode = resolveTier(subRes.ok ? subRes.payload : null);
+      const tierLimits = resolveTierLimits(configRes.ok ? configRes.payload : null, specCode);
+      tierInfo = { connectionId, specCode, tierLimits, subOk: subRes.ok, fetchedAt: Date.now() };
+      if (subRes.ok && configRes.ok && isCurrentEpoch()) {
+        store.tier.set(cacheK, tierInfo);
+        pruneMap(store.tier, TIER_TTL_MS);
+      }
+    }
+
+    const { quotas } = buildQuotaRows(usagePayload, tierInfo.tierLimits);
+    const result = {
+      plan: planLabel(site, tierInfo.specCode),
+      status: "ok",
+      source: "console-cookie",
+      fetchedAt: new Date().toISOString(),
+      quotas,
+    };
+
+    if (isCurrentEpoch()) {
+      store.negative.delete(cacheK);
+      store.usage.set(cacheK, { connectionId, result, fetchedAt: Date.now() });
+      store.lastGood.set(cacheK, { connectionId, result, fetchedAt: Date.now() });
+      pruneMap(store.usage, USAGE_TTL_MS);
+      pruneMap(store.lastGood, LAST_GOOD_TTL_MS);
+    }
+    return result;
+  })();
+
+  store.inflight.set(cacheK, {
+    connectionId,
+    promise: work,
+    force,
+    epoch: startEpoch,
+    fetchedAt: Date.now(),
   });
-  return applyAlibabaQuotaExhaustion(result, { lastError, lastErrorAt }, rows, now);
+  try {
+    return await work;
+  } finally {
+    const activeSet = store.controllers.get(connectionId);
+    if (activeSet) {
+      activeSet.delete(controller);
+      if (activeSet.size === 0) store.controllers.delete(connectionId);
+    }
+    if (store.inflight.get(cacheK)?.promise === work) {
+      store.inflight.delete(cacheK);
+    }
+  }
+}
+
+export async function getAlibabaTokenPlanUsage(ctx = {}) {
+  const provider = String(ctx.provider || "").trim();
+  if (!ALIBABA_QUOTA_PROVIDERS.has(provider)) {
+    return { message: `Coletor de cota Alibaba não disponível para ${provider}.`, quotas: {} };
+  }
+
+  const psd = ctx.providerSpecificData || {};
+  const cookieRes = readCookie(psd);
+  if (cookieRes.kind === "absent") {
+    const site = resolveConsoleSite("", provider);
+    return { message: site.missingCookieMessage, quotas: {} };
+  }
+  if (cookieRes.kind !== "valid") {
+    return { message: INVALID_COOKIE_MESSAGE, quotas: {} };
+  }
+
+  const quotaProxyOptions = quotaProxyOptionsOf(ctx.proxyOptions);
+  if (quotaProxyOptions?.unresolvedRequiredProxy) {
+    return { message: PROXY_CONFIG_ERROR_MESSAGE, quotas: {} };
+  }
+
+  const cookie = cookieRes.value;
+  const site = resolveConsoleSite(cookie, provider);
+  const connectionId = String(ctx.connectionId || ctx.id || "unknown").trim();
+  const secOverride = readSiteSecTokenOverride(psd, site);
+  const hash = fingerprintOf(cookie, site.key, quotaProxyOptions, secOverride);
+  const cacheK = cacheKey(connectionId, hash);
+  const store = getCacheStore();
+  const force = ctx.force === true;
+
+  return fetchUsageWithTier(ctx, site, cookie, cacheK, store, quotaProxyOptions, force);
 }

@@ -3,6 +3,7 @@ import { getProviderConnections } from "@/lib/localDb";
 import { backfillCodexEmails } from "@/lib/oauth/providers";
 import { USAGE_SUPPORTED_PROVIDERS } from "@/shared/constants/providers";
 import { isUsageEligible } from "@/lib/usageEligibility";
+import { hasQuotaCookieInPsd } from "@/lib/providerConnectionResponse";
 
 const SAFE_FIELDS = [
   "id", "provider", "authType", "name", "email", "displayName",
@@ -41,6 +42,7 @@ function sanitize(c) {
     }
     safe.providerSpecificData = psd;
   }
+  safe.hasQuotaCookie = hasQuotaCookieInPsd(c.providerSpecificData);
   return safe;
 }
 

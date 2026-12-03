@@ -10,6 +10,7 @@ import { USAGE_APIKEY_PROVIDERS } from "@/shared/constants/providers";
 import { hasLocalBalanceConfigured } from "open-sse/services/usage/localBalance.js";
 import { fetchUsdToBrlRate } from "@/lib/fxRate.js";
 import { isLeaseConnection } from "open-sse/services/minimaxCodeLease.js";
+import { ALIBABA_QUOTA_PROVIDERS } from "open-sse/config/alibabaQuotaConstants.js";
 
 // Detect auth-expired messages returned by usage providers instead of throwing
 const AUTH_EXPIRED_PATTERNS = ["expired", "authentication", "unauthorized", "401", "re-authorize"];
@@ -162,15 +163,46 @@ export async function GET(request, { params }) {
       return Response.json({ message: "Usage not available for this connection" });
     }
 
-    // Resolve connection proxy config; force strictProxy=false so quota/refresh fall back to direct on failure
-    const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData);
-    const proxyOptions = {
-      connectionProxyEnabled: proxyConfig.connectionProxyEnabled === true,
-      connectionProxyUrl: proxyConfig.connectionProxyUrl || "",
-      connectionNoProxy: proxyConfig.connectionNoProxy || "",
-      vercelRelayUrl: proxyConfig.vercelRelayUrl || "",
-      strictProxy: false,
+    // Resolve connection proxy config; force strictProxy=false so OAuth refresh falls back to direct on failure,
+    // except for cookie-based console quota collectors which must never leak session cookies over direct IP.
+    const isAlibabaQuota = ALIBABA_QUOTA_PROVIDERS.has(connection.provider);
+    const buildQuotaProxyOptions = (conn, cfg) => {
+      const rawPoolId = typeof conn?.providerSpecificData?.proxyPoolId === "string"
+        ? conn.providerSpecificData.proxyPoolId.trim()
+        : "";
+      const hasRawPoolId = Boolean(rawPoolId && rawPoolId !== "__none__");
+      const proxyIntended =
+        Boolean(cfg?.proxyPoolId) ||
+        hasRawPoolId ||
+        cfg?.connectionProxyEnabled === true ||
+        Boolean(cfg?.vercelRelayUrl) ||
+        cfg?.source === "error";
+      const strictProxy = isAlibabaQuota
+        ? (cfg?.strictProxy === true || proxyIntended)
+        : false;
+      const base = {
+        proxyPoolId: cfg?.proxyPoolId || (hasRawPoolId ? rawPoolId : null),
+        proxySource: cfg?.source || "none",
+        connectionProxyEnabled: cfg?.connectionProxyEnabled === true,
+        connectionProxyUrl: cfg?.connectionProxyUrl || "",
+        connectionNoProxy: cfg?.connectionNoProxy || "",
+        vercelRelayUrl: cfg?.vercelRelayUrl || "",
+        strictProxy,
+      };
+      if (!isAlibabaQuota) return base;
+      return {
+        ...base,
+        proxyIntended,
+        requireHttpsRelay: true,
+        disableEnvFallback: proxyIntended,
+        suppressErrorLogs: true,
+        unresolvedRequiredProxy:
+          proxyIntended && !base.connectionProxyUrl && !base.vercelRelayUrl,
+      };
     };
+
+    let proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData);
+    let proxyOptions = buildQuotaProxyOptions(connection, proxyConfig);
 
     // Refresh credentials only for OAuth connections (apikey has no token refresh)
     if (isOAuth) {
@@ -200,6 +232,20 @@ export async function GET(request, { params }) {
       }
     }
 
+    // Re-read connection snapshot before dispatching cookie quota calls so a concurrent
+    // PUT/DELETE during proxy/FX awaits cannot send a revoked cookie or stale proxy.
+    if (isAlibabaQuota) {
+      const latest = await getProviderConnectionById(connectionId);
+      if (!latest) {
+        return Response.json({ error: "Connection not found" }, { status: 404 });
+      }
+      if (latest.updatedAt !== connection.updatedAt) {
+        connection = latest;
+        proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData);
+        proxyOptions = buildQuotaProxyOptions(connection, proxyConfig);
+      }
+    }
+
     // Fetch usage from provider API (connection.id originates from DB connection record / route params)
     let usage = await getUsageForProvider(
       { ...connection, id: connection.id || connectionId },
@@ -226,7 +272,7 @@ export async function GET(request, { params }) {
     return Response.json(usage);
   } catch (error) {
     const provider = connection?.provider ?? "unknown";
-    console.warn(`[Usage] ${provider}: ${error.message}`);
-    return Response.json({ error: error.message }, { status: 500 });
+    console.warn(`[Usage] ${provider}: ${error?.name || "Error"}`);
+    return Response.json({ error: "Failed to fetch usage" }, { status: 500 });
   }
 }

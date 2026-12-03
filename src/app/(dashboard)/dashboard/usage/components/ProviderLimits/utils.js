@@ -33,6 +33,7 @@ export function getConnectionQuotaRemaining(connection, quotaData) {
   const quota = quotaData[connection.id]?.quotas?.[0];
   if (!quota) return Number.POSITIVE_INFINITY;
   if (typeof quota.remaining === "number") return quota.remaining;
+  if (typeof quota.remainingPercentage === "number") return quota.remainingPercentage;
   return Number.POSITIVE_INFINITY;
 }
 
@@ -963,6 +964,7 @@ export function parseQuotaData(provider, data) {
               resetAt: quota.resetAt || null,
               emptyMessage: quota.emptyMessage || null,
               unlimited: quota.unlimited,
+              limitReached: quota.limitReached === true,
               unit: quota.unit,
               isCreditBalance: quota.isCreditBalance,
             });

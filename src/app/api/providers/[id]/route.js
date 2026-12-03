@@ -8,6 +8,13 @@ import {
 import { toProviderConnectionResponse, SECRET_PROVIDER_SPECIFIC_KEYS } from "@/lib/providerConnectionResponse";
 import { validateLocalBalancePatch } from "open-sse/services/usage/localBalance.js";
 import { invalidateLocalBalanceCache } from "@/lib/localBalanceGuard.js";
+import { invalidateAlibabaTokenPlanCache } from "open-sse/services/usage/alibabaTokenPlan.js";
+import {
+  ALIBABA_QUOTA_PROVIDERS,
+  ALIBABA_SEC_TOKEN_KEYS,
+  QUOTA_COOKIE_KEYS,
+  validateQuotaCookieInput,
+} from "open-sse/config/alibabaQuotaConstants.js";
 
 function normalizeProxyConfig(body = {}) {
   const hasAnyProxyField =
@@ -58,6 +65,36 @@ async function normalizeProxyPoolUpdate(proxyPoolIdInput) {
   return { hasProxyPoolField: true, proxyPoolId };
 }
 
+function normalizeIncomingAlibabaCookies(provider, rawIncoming, mergedPsd) {
+  if (!ALIBABA_QUOTA_PROVIDERS.has(provider)) return null;
+  for (const key of QUOTA_COOKIE_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(rawIncoming, key)) continue;
+    const rawVal = rawIncoming[key];
+    if (rawVal === null) {
+      if (key === "quotaCookie") {
+        for (const alias of QUOTA_COOKIE_KEYS) delete mergedPsd[alias];
+        for (const secKey of ALIBABA_SEC_TOKEN_KEYS) delete mergedPsd[secKey];
+      }
+      continue;
+    }
+    if (rawVal === "") continue;
+    const check = validateQuotaCookieInput(rawVal);
+    if (check.kind === "invalid" || check.kind === "blank") {
+      return "Invalid console cookie format";
+    }
+    if (check.kind === "valid") {
+      mergedPsd[key] = check.value;
+      if (key === "quotaCookie") {
+        for (const alias of QUOTA_COOKIE_KEYS) {
+          if (alias !== "quotaCookie") delete mergedPsd[alias];
+        }
+        for (const secKey of ALIBABA_SEC_TOKEN_KEYS) delete mergedPsd[secKey];
+      }
+    }
+  }
+  return null;
+}
+
 function shouldMergeProviderSpecificData(existing, incoming, hasLegacyProxy, hasProxyPoolField) {
   return existing !== undefined || incoming !== undefined || hasLegacyProxy || hasProxyPoolField;
 }
@@ -99,6 +136,27 @@ export async function PUT(request, { params }) {
     } = body;
 
     if (localBalanceAction !== undefined) {
+      const hasOtherUpdateFields =
+        name !== undefined ||
+        priority !== undefined ||
+        globalPriority !== undefined ||
+        defaultModel !== undefined ||
+        isActive !== undefined ||
+        apiKey !== undefined ||
+        testStatus !== undefined ||
+        lastError !== undefined ||
+        lastErrorAt !== undefined ||
+        providerSpecificData !== undefined ||
+        Object.prototype.hasOwnProperty.call(body, "connectionProxyEnabled") ||
+        Object.prototype.hasOwnProperty.call(body, "connectionProxyUrl") ||
+        Object.prototype.hasOwnProperty.call(body, "connectionNoProxy") ||
+        Object.prototype.hasOwnProperty.call(body, "proxyPoolId");
+      if (hasOtherUpdateFields) {
+        return NextResponse.json(
+          { error: "localBalanceAction cannot be combined with connection fields" },
+          { status: 400 },
+        );
+      }
       if (!localBalanceAction || typeof localBalanceAction !== "object" || Array.isArray(localBalanceAction)) {
         return NextResponse.json({ error: "Invalid localBalanceAction" }, { status: 400 });
       }
@@ -180,95 +238,120 @@ export async function PUT(request, { params }) {
       return NextResponse.json({ error: proxyPoolResult.error }, { status: 400 });
     }
 
-    const updateData = {};
-    if (name !== undefined) updateData.name = name;
-    if (priority !== undefined) updateData.priority = priority;
-    if (globalPriority !== undefined) updateData.globalPriority = globalPriority;
-    if (defaultModel !== undefined) updateData.defaultModel = defaultModel;
-    if (isActive !== undefined) updateData.isActive = isActive;
-    if (apiKey && existing.authType === "apikey") updateData.apiKey = apiKey;
-    if (testStatus !== undefined) updateData.testStatus = testStatus;
-    if (lastError !== undefined) updateData.lastError = lastError;
-    if (lastErrorAt !== undefined) updateData.lastErrorAt = lastErrorAt;
+    let validationError = null;
+    let validationStatus = 400;
+    const updated = await updateProviderConnection(id, (liveExisting) => {
+      if (!liveExisting) return null;
+      const patch = {};
+      if (name !== undefined) patch.name = name;
+      if (priority !== undefined) patch.priority = priority;
+      if (globalPriority !== undefined) patch.globalPriority = globalPriority;
+      if (defaultModel !== undefined) patch.defaultModel = defaultModel;
+      if (isActive !== undefined) patch.isActive = isActive;
+      if (apiKey && liveExisting.authType === "apikey") patch.apiKey = apiKey;
+      if (testStatus !== undefined) patch.testStatus = testStatus;
+      if (lastError !== undefined) patch.lastError = lastError;
+      if (lastErrorAt !== undefined) patch.lastErrorAt = lastErrorAt;
 
-    if (
-      shouldMergeProviderSpecificData(
-        existing.providerSpecificData,
-        providerSpecificData,
-        proxyConfig.hasAnyProxyField,
-        proxyPoolResult.hasProxyPoolField
-      )
-    ) {
-      const incomingProviderSpecificData = { ...(providerSpecificData || {}) };
-      // The edit form cannot read stored secrets back (they are redacted from the
-      // response). An empty field means keep the saved credential; null explicitly
-      // removes it.
-      for (const key of SECRET_PROVIDER_SPECIFIC_KEYS) {
-        if (incomingProviderSpecificData[key] === "") delete incomingProviderSpecificData[key];
-      }
-      updateData.providerSpecificData = {
-        ...(existing.providerSpecificData || {}),
-        ...incomingProviderSpecificData,
-      };
-      for (const key of SECRET_PROVIDER_SPECIFIC_KEYS) {
-        if (incomingProviderSpecificData[key] === null) delete updateData.providerSpecificData[key];
-      }
+      if (
+        shouldMergeProviderSpecificData(
+          liveExisting.providerSpecificData,
+          providerSpecificData,
+          proxyConfig.hasAnyProxyField,
+          proxyPoolResult.hasProxyPoolField
+        )
+      ) {
+        const rawIncoming =
+          providerSpecificData && typeof providerSpecificData === "object" && !Array.isArray(providerSpecificData)
+            ? providerSpecificData
+            : {};
+        const incomingProviderSpecificData = { ...rawIncoming };
+        delete incomingProviderSpecificData.hasQuotaCookie;
+        // The edit form cannot read stored secrets back (they are redacted from the
+        // response). An empty field means keep the saved credential; null explicitly
+        // removes it.
+        for (const key of SECRET_PROVIDER_SPECIFIC_KEYS) {
+          if (incomingProviderSpecificData[key] === "") delete incomingProviderSpecificData[key];
+        }
+        patch.providerSpecificData = {
+          ...(liveExisting.providerSpecificData || {}),
+          ...incomingProviderSpecificData,
+        };
+        delete patch.providerSpecificData.hasQuotaCookie;
+        for (const key of SECRET_PROVIDER_SPECIFIC_KEYS) {
+          if (incomingProviderSpecificData[key] === null) delete patch.providerSpecificData[key];
+        }
 
-      if (Object.prototype.hasOwnProperty.call(incomingProviderSpecificData, "localBalance")) {
-        if (incomingProviderSpecificData.localBalance === null) {
-          delete updateData.providerSpecificData.localBalance;
-        } else {
-          const rawLb = incomingProviderSpecificData.localBalance;
-          const existingLb = existing.providerSpecificData?.localBalance;
-          const candidate =
-            rawLb &&
-            typeof rawLb === "object" &&
-            !Array.isArray(rawLb) &&
-            rawLb.since === undefined &&
-            existingLb?.enabled === true &&
-            existingLb?.since
-              ? { ...rawLb, since: existingLb.since }
-              : rawLb;
-          const check = validateLocalBalancePatch(candidate);
-          if (!check.valid) {
-            return NextResponse.json({ error: check.error }, { status: 400 });
+        const cookieError = normalizeIncomingAlibabaCookies(
+          liveExisting.provider,
+          rawIncoming,
+          patch.providerSpecificData,
+        );
+        if (cookieError) {
+          validationError = cookieError;
+          return null;
+        }
+
+        if (Object.prototype.hasOwnProperty.call(incomingProviderSpecificData, "localBalance")) {
+          if (incomingProviderSpecificData.localBalance === null) {
+            delete patch.providerSpecificData.localBalance;
+          } else {
+            const rawLb = incomingProviderSpecificData.localBalance;
+            const existingLb = liveExisting.providerSpecificData?.localBalance;
+            const candidate =
+              rawLb &&
+              typeof rawLb === "object" &&
+              !Array.isArray(rawLb) &&
+              rawLb.since === undefined &&
+              existingLb?.enabled === true &&
+              existingLb?.since
+                ? { ...rawLb, since: existingLb.since }
+                : rawLb;
+            const check = validateLocalBalancePatch(candidate);
+            if (!check.valid) {
+              validationError = check.error;
+              return null;
+            }
+            patch.providerSpecificData.localBalance = check.value;
           }
-          updateData.providerSpecificData.localBalance = check.value;
+        }
+
+        if (proxyConfig.hasAnyProxyField) {
+          patch.providerSpecificData.connectionProxyEnabled = proxyConfig.connectionProxyEnabled;
+          patch.providerSpecificData.connectionProxyUrl = proxyConfig.connectionProxyUrl;
+          patch.providerSpecificData.connectionNoProxy = proxyConfig.connectionNoProxy;
+        }
+
+        if (proxyPoolResult.hasProxyPoolField) {
+          if (proxyPoolResult.proxyPoolId === null) {
+            delete patch.providerSpecificData.proxyPoolId;
+          } else {
+            patch.providerSpecificData.proxyPoolId = proxyPoolResult.proxyPoolId;
+          }
         }
       }
+      return patch;
+    });
 
-      if (proxyConfig.hasAnyProxyField) {
-        updateData.providerSpecificData.connectionProxyEnabled = proxyConfig.connectionProxyEnabled;
-        updateData.providerSpecificData.connectionProxyUrl = proxyConfig.connectionProxyUrl;
-        updateData.providerSpecificData.connectionNoProxy = proxyConfig.connectionNoProxy;
-      }
-
-      if (proxyPoolResult.hasProxyPoolField) {
-        if (proxyPoolResult.proxyPoolId === null) {
-          delete updateData.providerSpecificData.proxyPoolId;
-        } else {
-          updateData.providerSpecificData.proxyPoolId = proxyPoolResult.proxyPoolId;
-        }
-      }
+    if (validationError) {
+      return NextResponse.json({ error: validationError }, { status: validationStatus });
     }
-
-    const updated = await updateProviderConnection(id, updateData);
 
     // T1.5 §B2: the row can be deleted between the `existing` snapshot above
     // and this write — updateProviderConnection then returns null and
     // `{...updated}` used to spread it into `{}` → 200 {connection:{}}.
-    // The lost-update on providerSpecificData inside the same read-merge-write
-    // window stays a documented, accepted trade-off (T3.3 reduced its surface);
-    // full optimistic locking is deliberately NOT introduced here.
     if (!updated) {
       return NextResponse.json({ error: "Connection not found" }, { status: 404 });
     }
 
     invalidateLocalBalanceCache(id);
+    if (ALIBABA_QUOTA_PROVIDERS.has(updated.provider)) {
+      invalidateAlibabaTokenPlanCache(id);
+    }
 
     return NextResponse.json({ connection: toProviderConnectionResponse(updated) });
   } catch (error) {
-    console.log("Error updating connection:", error);
+    console.log("Error updating connection:", error?.name || "Error");
     return NextResponse.json({ error: "Failed to update connection" }, { status: 500 });
   }
 }
@@ -282,10 +365,11 @@ export async function DELETE(request, { params }) {
     if (!deleted) {
       return NextResponse.json({ error: "Connection not found" }, { status: 404 });
     }
+    invalidateAlibabaTokenPlanCache(id);
 
     return NextResponse.json({ message: "Connection deleted successfully" });
   } catch (error) {
-    console.log("Error deleting connection:", error);
+    console.log("Error deleting connection:", error?.name || "Error");
     return NextResponse.json({ error: "Failed to delete connection" }, { status: 500 });
   }
 }

@@ -56,6 +56,7 @@ export const NETLIFY_RELAY_FUNCTION_CODE = `exports.handler = async (event) => {
     const upstream = await fetch(targetUrl, {
       method: event.httpMethod,
       headers: forwardHeaders,
+      redirect: "manual",
       body: event.httpMethod !== "GET" && event.httpMethod !== "HEAD" && event.body
         ? event.isBase64Encoded
           ? Buffer.from(event.body, "base64")
