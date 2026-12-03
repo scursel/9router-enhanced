@@ -4,6 +4,7 @@ import { backfillCodexEmails } from "@/lib/oauth/providers";
 import { USAGE_SUPPORTED_PROVIDERS } from "@/shared/constants/providers";
 import { isUsageEligible } from "@/lib/usageEligibility";
 import { hasQuotaCookieInPsd } from "@/lib/providerConnectionResponse";
+import { ALIBABA_QUOTA_PROVIDERS } from "open-sse/config/alibabaQuotaConstants.js";
 
 const SAFE_FIELDS = [
   "id", "provider", "authType", "name", "email", "displayName",
@@ -42,7 +43,9 @@ function sanitize(c) {
     }
     safe.providerSpecificData = psd;
   }
-  safe.hasQuotaCookie = hasQuotaCookieInPsd(c.providerSpecificData);
+  if (ALIBABA_QUOTA_PROVIDERS.has(c.provider)) {
+    safe.hasQuotaCookie = hasQuotaCookieInPsd(c.providerSpecificData, c.provider);
+  }
   return safe;
 }
 

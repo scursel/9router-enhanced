@@ -1,5 +1,9 @@
 import { AI_PROVIDERS } from "@/shared/constants/providers";
-import { QUOTA_COOKIE_KEYS, validateQuotaCookieInput } from "open-sse/config/alibabaQuotaConstants.js";
+import {
+  ALIBABA_QUOTA_PROVIDERS,
+  QUOTA_COOKIE_KEYS,
+  validateQuotaCookieInput,
+} from "open-sse/config/alibabaQuotaConstants.js";
 
 export function usesAwsCredentialForm(provider) {
   return AI_PROVIDERS[provider]?.credentialForm === "aws";
@@ -20,7 +24,8 @@ export const SECRET_PROVIDER_SPECIFIC_KEYS = new Set([
   "qwenCloudSecToken",
 ]);
 
-export function hasQuotaCookieInPsd(providerSpecificData) {
+export function hasQuotaCookieInPsd(providerSpecificData, provider) {
+  if (provider !== undefined && !ALIBABA_QUOTA_PROVIDERS.has(provider)) return false;
   if (!providerSpecificData || typeof providerSpecificData !== "object") return false;
   return QUOTA_COOKIE_KEYS.some(
     (k) => validateQuotaCookieInput(providerSpecificData[k]).kind === "valid",
@@ -40,5 +45,13 @@ export function toProviderConnectionResponse(connection) {
     }
   }
 
-  return { ...safe, hasQuotaCookie: hasQuotaCookieInPsd(providerSpecificData), ...(sanitizedProviderSpecificData && Object.keys(sanitizedProviderSpecificData).length > 0 ? { providerSpecificData: sanitizedProviderSpecificData } : {}) };
+  return {
+    ...safe,
+    ...(ALIBABA_QUOTA_PROVIDERS.has(connection.provider)
+      ? { hasQuotaCookie: hasQuotaCookieInPsd(providerSpecificData, connection.provider) }
+      : {}),
+    ...(sanitizedProviderSpecificData && Object.keys(sanitizedProviderSpecificData).length > 0
+      ? { providerSpecificData: sanitizedProviderSpecificData }
+      : {}),
+  };
 }

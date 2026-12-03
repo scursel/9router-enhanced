@@ -224,6 +224,8 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
     setSaving(true);
     try {
       await onSave({ localBalanceAction: actionPayload });
+    } catch (err) {
+      setSaveError(err?.message || "Failed to update local balance");
     } finally {
       setSaving(false);
     }
@@ -364,11 +366,7 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
 
         {!isOAuth && (
           <>
-            {saveError && (
-          <p className="text-xs text-red-500">{saveError}</p>
-        )}
-
-        <div className="flex gap-2">
+            <div className="flex gap-2">
               <Input
                 label="API Key"
                 type="password"

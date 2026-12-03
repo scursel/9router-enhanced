@@ -272,7 +272,13 @@ export async function GET(request, { params }) {
     return Response.json(usage);
   } catch (error) {
     const provider = connection?.provider ?? "unknown";
-    console.warn(`[Usage] ${provider}: ${error?.name || "Error"}`);
-    return Response.json({ error: "Failed to fetch usage" }, { status: 500 });
+    const redactError = !connection || ALIBABA_QUOTA_PROVIDERS.has(provider);
+    if (redactError) {
+      console.warn(`[Usage] ${provider}: ${error?.name || "Error"}`);
+      return Response.json({ error: "Failed to fetch usage" }, { status: 500 });
+    }
+    const message = error?.message || "Failed to fetch usage";
+    console.warn(`[Usage] ${provider}: ${message}`);
+    return Response.json({ error: message }, { status: 500 });
   }
 }

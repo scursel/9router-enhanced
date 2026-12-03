@@ -403,5 +403,46 @@ describe("generic provider probe fallback", () => {
       expect(result.valid).toBe(false);
       expect(result.error).toBe("No access token");
     });
+
+    it("llm7 blocks non-public or non-http baseUrl without calling fetch", async () => {
+      for (const baseUrl of [
+        "http://169.254.169.254/latest",
+        "http://127.0.0.1:8080/v1",
+        "http://10.0.0.5/v1",
+        "file:///etc/passwd",
+      ]) {
+        mocks.getProviderConnectionById.mockResolvedValue(
+          connectionFor("llm7", { providerSpecificData: { baseUrl } }),
+        );
+        global.fetch = vi.fn();
+
+        const result = await testSingleConnection("llm7-conn");
+
+        expect(result, baseUrl).toMatchObject({ valid: false, error: "Invalid base URL" });
+        expect(global.fetch, baseUrl).not.toHaveBeenCalled();
+      }
+    });
+
+    it("llm7 probes the default host and valid public custom baseUrl", async () => {
+      mocks.getProviderConnectionById.mockResolvedValue(connectionFor("llm7"));
+      global.fetch = vi.fn().mockResolvedValue(jsonRes({ data: [{ id: "model-1" }] }));
+
+      const defaultRes = await testSingleConnection("llm7-conn");
+      expect(defaultRes).toMatchObject({ valid: true, error: null });
+      expect(global.fetch).toHaveBeenCalledWith("https://api.llm7.io/v1/models", expect.objectContaining({
+        headers: { Authorization: "Bearer sk-test" },
+      }));
+
+      mocks.getProviderConnectionById.mockResolvedValue(
+        connectionFor("llm7", { providerSpecificData: { baseUrl: "https://llm7.example.com/v1/" } }),
+      );
+      global.fetch = vi.fn().mockResolvedValue(jsonRes({ data: [{ id: "model-1" }] }));
+
+      const customRes = await testSingleConnection("llm7-conn");
+      expect(customRes).toMatchObject({ valid: true, error: null });
+      expect(global.fetch).toHaveBeenCalledWith("https://llm7.example.com/v1/models", expect.objectContaining({
+        headers: { Authorization: "Bearer sk-test" },
+      }));
+    });
   });
 });

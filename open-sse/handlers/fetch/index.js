@@ -117,7 +117,16 @@ export async function handleFetchCore({ url, format, maxCharacters, provider, pr
 
   try {
     if (provider === "firecrawl") {
-      return await runFirecrawl({ url, fmt, timeoutMs, apiKey, maxCharacters, costPerQuery, startedAt });
+      return await runFirecrawl({
+        url,
+        fmt,
+        timeoutMs,
+        apiKey,
+        maxCharacters,
+        costPerQuery,
+        startedAt,
+        baseUrl: providerConfig?.baseUrl,
+      });
     }
     if (provider === "jina-reader") {
       return await runJina({ url, fmt, timeoutMs, apiKey, maxCharacters, costPerQuery, startedAt });
@@ -190,9 +199,17 @@ async function runTinyfish({ url, fmt, timeoutMs, apiKey, maxCharacters, costPer
   };
 }
 
-async function runFirecrawl({ url, fmt, timeoutMs, apiKey, maxCharacters, costPerQuery, startedAt }) {
+async function runFirecrawl({ url, fmt, timeoutMs, apiKey, maxCharacters, costPerQuery, startedAt, baseUrl }) {
+  if (!["markdown", "html"].includes(fmt)) {
+    return {
+      success: false,
+      status: HTTP_STATUS.BAD_REQUEST,
+      error: "Unsupported format for firecrawl. Supported: markdown, html",
+    };
+  }
   const upstreamStart = Date.now();
-  const r = await tryFetch("https://api.firecrawl.dev/v1/scrape", {
+  const endpoint = baseUrl || "https://api.firecrawl.dev/v2/scrape";
+  const r = await tryFetch(endpoint, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -205,12 +222,22 @@ async function runFirecrawl({ url, fmt, timeoutMs, apiKey, maxCharacters, costPe
     return { success: false, status: r.timeout ? 504 : 502, error: r.error };
   }
   const upstreamMs = Date.now() - upstreamStart;
-  const { json } = await readJsonOrText(r.res);
+  const { json, text: rawText } = await readJsonOrText(r.res);
   if (!r.res.ok) {
-    return { success: false, status: r.res.status, error: json?.error || `Firecrawl error: ${r.res.status}` };
+    return {
+      success: false,
+      status: r.res.status,
+      error: json?.error || rawText?.slice(0, 500) || `Firecrawl error: ${r.res.status}`,
+    };
+  }
+  if (json?.success === false) {
+    return { success: false, status: 502, error: json?.error || "Firecrawl scrape failed" };
   }
   const d = json?.data || {};
-  const text = truncate(d.markdown || d.html || d.text || "", maxCharacters);
+  const content = fmt === "html"
+    ? (d.html || d.markdown || "")
+    : (d.markdown || d.html || "");
+  const text = truncate(content, maxCharacters);
   const title = d.metadata?.title || null;
   return {
     success: true,

@@ -1308,9 +1308,13 @@ async function testApiKeyConnection(connection, effectiveProxy = null) {
         );
         return { valid: exRes.ok, error: exRes.ok ? null : "Invalid Personal Access Token" };
       }
-case "llm7": {
-        const baseUrl = connection.providerSpecificData?.baseUrl || "https://api.llm7.io/v1";
-        const res = await fetchWithConnectionProxy(`${baseUrl.replace(/\/$/, "")}/models`, {
+      case "llm7": {
+        const customBaseUrl = connection.providerSpecificData?.baseUrl;
+        if (customBaseUrl && !isProbeableBaseUrl(connection.provider, customBaseUrl)) {
+          return { valid: false, error: "Invalid base URL" };
+        }
+        const baseUrl = customBaseUrl ? String(customBaseUrl).trim() : "https://api.llm7.io/v1";
+        const res = await fetchWithConnectionProxy(`${baseUrl.replace(/\/+$/, "")}/models`, {
           headers: { Authorization: `Bearer ${connection.apiKey}` },
         }, effectiveProxy);
         return { valid: res.ok, error: res.ok ? null : "Invalid API key or base URL" };

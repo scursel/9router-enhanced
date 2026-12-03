@@ -371,6 +371,43 @@ describe("toProviderConnectionResponse secrets redaction", () => {
       expect(JSON.stringify(body)).not.toContain("login_aliyunid_ticket");
     });
 
+    it("omits hasQuotaCookie for non-Alibaba web-cookie providers while still redacting cookie secrets", async () => {
+      const direct = toProviderConnectionResponse({
+        id: "iflow-1",
+        provider: "iflow",
+        authType: "apikey",
+        providerSpecificData: {
+          cookie: "secret-web-cookie",
+          hasQuotaCookie: true,
+          baseUrl: "https://api.iflow.com",
+        },
+      });
+      expect("hasQuotaCookie" in direct).toBe(false);
+      expect(direct.providerSpecificData).toEqual({ baseUrl: "https://api.iflow.com" });
+
+      const { getProviderConnections } = await import("@/lib/localDb");
+      getProviderConnections.mockResolvedValue([
+        {
+          id: "iflow-1",
+          provider: "iflow",
+          authType: "apikey",
+          providerSpecificData: {
+            cookie: "secret-web-cookie",
+            hasQuotaCookie: true,
+            baseUrl: "https://api.iflow.com",
+          },
+        },
+      ]);
+      const { GET } = await import("../../src/app/api/providers/client/route.js");
+      const res = await GET({ url: "http://localhost/api/providers/client" });
+      const body = await res.json();
+      const row = body.connections.find((c) => c.id === "iflow-1");
+      expect("hasQuotaCookie" in row).toBe(false);
+      expect(row.providerSpecificData.hasQuotaCookie).toBeUndefined();
+      expect(row.providerSpecificData.cookie).toBeUndefined();
+      expect(JSON.stringify(body)).not.toContain("secret-web-cookie");
+    });
+
     async function putAlibaba(body, initialPsd = { quotaCookie: "login_aliyunid_ticket=x", region: "ap-southeast-1" }) {
       const { getProviderConnectionById, updateProviderConnection } = await import("@/models");
       updateProviderConnection.mockReset();
@@ -598,22 +635,44 @@ describe("toProviderConnectionResponse secrets redaction", () => {
       expect(getUsage.mock.calls[0][1].strictProxy).toBe(false);
     });
 
-    it("returns a generic 500 without leaking error.message or cookie", async () => {
-      const getUsage = await setup("alitp-intl", {
+    it.each(["alitp-intl", "qwencloud"])("returns a generic 500 without leaking error.message or cookie for %s", async (provider) => {
+      const getUsage = await setup(provider, {
         source: "none",
         connectionProxyEnabled: false,
         connectionProxyUrl: "",
       });
       getUsage.mockRejectedValue(new Error("Headers.append: login_aliyunid_ticket=x is an invalid header value"));
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      const res = await call();
-      const text = await res.text();
-      expect(res.status).toBe(500);
-      expect(JSON.parse(text)).toEqual({ error: "Failed to fetch usage" });
-      expect(text).not.toContain("login_aliyunid_ticket");
-      expect(JSON.stringify(warn.mock.calls)).not.toContain("login_aliyunid_ticket");
-      expect(warn).toHaveBeenCalledWith("[Usage] alitp-intl: Error");
-      warn.mockRestore();
+      try {
+        const res = await call();
+        const text = await res.text();
+        expect(res.status).toBe(500);
+        expect(JSON.parse(text)).toEqual({ error: "Failed to fetch usage" });
+        expect(text).not.toContain("login_aliyunid_ticket");
+        expect(JSON.stringify(warn.mock.calls)).not.toContain("login_aliyunid_ticket");
+        expect(warn).toHaveBeenCalledWith(`[Usage] ${provider}: Error`);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("preserves error.message on 500 for non-Alibaba providers", async () => {
+      const getUsage = await setup("glm", {
+        source: "none",
+        connectionProxyEnabled: false,
+        connectionProxyUrl: "",
+      });
+      getUsage.mockRejectedValue(new Error("upstream timeout"));
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const res = await call();
+        const body = await res.json();
+        expect(res.status).toBe(500);
+        expect(body).toEqual({ error: "upstream timeout" });
+        expect(warn).toHaveBeenCalledWith("[Usage] glm: upstream timeout");
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 });
