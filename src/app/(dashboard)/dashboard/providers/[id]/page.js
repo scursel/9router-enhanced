@@ -31,7 +31,6 @@ import {
   modelCandidates,
   buildComboIndex,
   comboNamesForCandidates,
-  splitModelsByComboUsage,
 } from "@/shared/utils/comboModelLinks.js";
 import ComboImpactModal from "./ComboImpactModal";
 import CustomConfigCard from "./CustomConfigCard";
@@ -1398,20 +1397,19 @@ export default function ProviderDetailPage() {
       ...kiloFreeModels.filter((fm) => !models.some((m) => m.id === fm.id)),
     ].filter((m) => { const k = getModelKind(m); return !k || k === "llm"; });
     const disabledSet = new Set(disabledModelIds);
-    // A model a combo uses stays in the main list even while disabled — hiding
-    // it would leave the combo pointing at something absent from every list.
-    const { visible: displayModels, hidden: disabledDisplayModels } = splitModelsByComboUsage(
-      allModels,
-      disabledSet,
-      (m) => comboNamesFor(candidatesForModelId(m.id)),
-    );
+    const displayModels = allModels.filter(model => !disabledSet.has(model.id));
     const customModelRows = getProviderCustomModelRows({
       customModels,
       modelAliases,
       providerAlias: providerStorageAlias,
       builtInModels: models,
       type: "llm",
-    });
+    }).filter(model => !disabledSet.has(model.id));
+
+    const disabledDisplayModels = [...disabledSet].map(id => ({
+      id,
+      combos: comboNamesFor(candidatesForModelId(id)),
+    }));
 
     return (
       <div className="flex flex-wrap gap-3">
@@ -1555,7 +1553,7 @@ export default function ProviderDetailPage() {
           ]);
           const hardcodedIds = new Set(models.map((m) => m.id));
           const notAdded = suggestedModels.filter(
-            (m) => !addedFullModels.has(`${providerStorageAlias}/${m.id}`) && !hardcodedIds.has(m.id)
+            (m) => !disabledSet.has(m.id) && !addedFullModels.has(`${providerStorageAlias}/${m.id}`) && !hardcodedIds.has(m.id)
           );
           if (notAdded.length === 0) return null;
           return (
@@ -1582,8 +1580,8 @@ export default function ProviderDetailPage() {
 
         {/* Disabled models — restorable */}
         {disabledDisplayModels.length > 0 && (
-          <div className="w-full mt-2">
-            <p className="text-xs text-text-muted mb-2">Disabled models ({disabledDisplayModels.length}):</p>
+          <details className="w-full mt-2">
+            <summary className="cursor-pointer text-xs text-text-muted mb-2">{translate("Disabled models")} ({disabledDisplayModels.length})</summary>
             <div className="flex flex-wrap gap-2">
               {disabledDisplayModels.map((m) => (
                 <button
@@ -1593,11 +1591,11 @@ export default function ProviderDetailPage() {
                   title="Restore model"
                 >
                   <span className="material-symbols-outlined text-[13px]">add</span>
-                  {m.id}
+                  {m.id}{m.combos.length > 0 && ` · ${m.combos.join(", ")}`}
                 </button>
               ))}
             </div>
-          </div>
+          </details>
         )}
       </div>
     );

@@ -1,3 +1,7 @@
+# v0.5.123-enhanced.10 (2026-12-03)
+
+- A página do provedor separa modelos disponíveis dos desativados, que podem ser restaurados em uma seção recolhida.
+
 # v0.5.123-enhanced.9 (2026-12-03)
 
 - O painel de combos distingue tentativas por modelo, rotas do histórico e configuração do roteador.
