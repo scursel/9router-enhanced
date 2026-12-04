@@ -1,3 +1,4 @@
+import { isVibeKey } from "open-sse/executors/mistral-vibe.js";
 import { NextResponse } from "next/server";
 import { ACCEPT_ENCODING } from "open-sse/utils/zstdCompat.js";
 import { getProviderNodeById } from "@/models";
@@ -428,6 +429,9 @@ export async function POST(request) {
           break;
         }
 
+        case "mistral-vibe":
+          isValid = await isVibeKey(apiKey);
+          break;
         case "deepseek":
         case "groq":
         case "xai":

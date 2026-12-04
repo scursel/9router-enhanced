@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import PropTypes from "prop-types";
 import { Button, Badge, Input, Modal, Select } from "@/shared/components";
 import { AI_PROVIDERS } from "@/shared/constants/providers";
@@ -79,6 +79,15 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
       setCliDetecting(false);
     }
   };
+  const [mistralSources, setMistralSources] = useState([]);
+  useEffect(() => {
+    if (!isOpen || provider !== "mistral-vibe") return;
+    const abort = new AbortController();
+    fetch("/api/providers", { signal: abort.signal }).then(r => r.json()).then(data => {
+      setMistralSources((data.connections || []).filter(c => c.provider === "mistral" && c.isActive));
+    }).catch(() => {});
+    return () => abort.abort();
+  }, [isOpen, provider]);
   const bulkPlaceholder = isCloudflareAi
     ? `name1|sk-key1|acc123456\nname2|sk-key2|def789012\nsk-key-only-auto-named`
     : provider === "qoder" || provider === "qoder-cn"
@@ -248,6 +257,13 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
   return (
     <Modal isOpen={isOpen} title={`Add ${providerName || provider} ${credentialLabel}`} onClose={onClose}>
       <div className="flex flex-col gap-4">
+        {provider === "mistral-vibe" && mistralSources.map(source => (
+          <Button key={source.id} variant="secondary" disabled={saving} onClick={async () => {
+            setSaving(true);
+            try { await onSave({ sourceConnectionId: source.id, name: source.name || "Vibe" }); }
+            finally { setSaving(false); }
+          }}>Use existing Mistral connection · {source.name}</Button>
+        ))}
         {/* Mode switcher. Hidden for AWS credentials: bulk lines carry only a key, so a
             Bedrock entry would be saved with no access key id or profile and never work. */}
         {!usesAwsCredentialForm && (

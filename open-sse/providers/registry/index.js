@@ -155,7 +155,10 @@ import p157 from "./deeprelay.js";
 import p158 from "./qwencloud.js";
 // Fork-only providers start after upstream's last slot (p158 = upstream qwencloud).
 import p159 from "./orcarouter.js";
+import p160 from "./mistral-vibe.js";
+
 export default [
+  p160,
   p0,
   p1,
   p2,

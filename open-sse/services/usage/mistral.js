@@ -124,7 +124,7 @@ function formatPlanName(subscriptionData, whoamiData) {
   return basePlan || undefined;
 }
 
-export async function getMistralUsage(apiKey = null, proxyOptions = null) {
+export async function getMistralUsage(apiKey = null, proxyOptions = null, includeBothMeters = false) {
   if (!apiKey || typeof apiKey !== "string" || !apiKey.trim()) {
     return {
       message: "Mistral API key not available. Add a key to view usage.",
@@ -159,7 +159,7 @@ export async function getMistralUsage(apiKey = null, proxyOptions = null) {
     ? whoami.data.plan_type.trim().toLowerCase()
     : "";
   const showVibe = planType !== "api";
-  const showApi = planType !== "chat";
+  const showApi = includeBothMeters || planType !== "chat";
 
   const quotas = {};
   if (showVibe) {

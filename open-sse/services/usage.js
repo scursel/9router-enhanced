@@ -127,6 +127,7 @@ const USAGE_HANDLERS = {
   cursor: (c) => getCursorUsage(c.accessToken, c.providerSpecificData, c.proxyOptions),
   // OAuth WorkOS JWT (workos: prefix) or plain ClinePass API key — same usage-limits URL.
   clinepass: (c) => getClinepassUsage(c.accessToken, c.apiKey, c.proxyOptions),
+  "mistral-vibe": (c) => getMistralUsage(c.apiKey, c.proxyOptions, true),
   mistral: (c) => getMistralUsage(c.apiKey || c.accessToken, c.proxyOptions),
 };
 

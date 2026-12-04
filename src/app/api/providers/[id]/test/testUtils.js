@@ -1,3 +1,4 @@
+import { isVibeKey } from "open-sse/executors/mistral-vibe.js";
 import { getProviderConnectionById, updateProviderConnection } from "@/lib/localDb";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { testProxyUrl } from "@/lib/network/proxyTest";
@@ -1131,6 +1132,10 @@ async function testApiKeyConnection(connection, effectiveProxy = null) {
       case "groq": {
         const res = await fetchWithConnectionProxy("https://api.groq.com/openai/v1/models", { headers: { Authorization: `Bearer ${connection.apiKey}` } }, effectiveProxy);
         return { valid: res.ok, error: res.ok ? null : "Invalid API key" };
+      }
+      case "mistral-vibe": {
+        const valid = await isVibeKey(connection.apiKey, (url, init) => fetchWithConnectionProxy(url, init, effectiveProxy));
+        return { valid, error: valid ? null : "A Mistral Vibe plan key is required" };
       }
       case "mistral": {
         const res = await fetchWithConnectionProxy("https://api.mistral.ai/v1/models", { headers: { Authorization: `Bearer ${connection.apiKey}` } }, effectiveProxy);
