@@ -1,3 +1,4 @@
+import { isVibeKey, requiresVibeProxy, VIBE_PROXY_ERROR } from "open-sse/executors/mistral-vibe.js";
 import { NextResponse } from "next/server";
 import {
   getProviderConnectionById,
@@ -228,6 +229,14 @@ export async function PUT(request, { params }) {
       return NextResponse.json({ error: "Connection not found" }, { status: 404 });
     }
 
+    if (existing.provider === "mistral-vibe") {
+      if ([body, providerSpecificData, ...(apiKey !== undefined ? [existing.providerSpecificData] : [])].some(requiresVibeProxy)) {
+        return NextResponse.json({ error: VIBE_PROXY_ERROR }, { status: 400 });
+      }
+      if (apiKey !== undefined && !await isVibeKey(apiKey)) {
+        return NextResponse.json({ error: "A Mistral Vibe plan key is required" }, { status: 400 });
+      }
+    }
     const proxyConfig = normalizeProxyConfig(body);
     if (proxyConfig.error) {
       return NextResponse.json({ error: proxyConfig.error }, { status: 400 });

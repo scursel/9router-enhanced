@@ -146,7 +146,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
       const res = await fetch("/api/providers/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider, apiKey: formData.apiKey, providerSpecificData: buildProviderSpecificData() }),
+        body: JSON.stringify({ provider, proxyPoolId: formData.proxyPoolId, apiKey: formData.apiKey, providerSpecificData: buildProviderSpecificData() }),
       });
       const data = await res.json();
       setValidationResult(data.valid ? "success" : "failed");
@@ -175,7 +175,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
         const res = await fetch("/api/providers/validate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ provider, apiKey: formData.apiKey, providerSpecificData: buildProviderSpecificData() }),
+          body: JSON.stringify({ provider, proxyPoolId: formData.proxyPoolId, apiKey: formData.apiKey, providerSpecificData: buildProviderSpecificData() }),
         });
         const data = await res.json();
         isValid = !!data.valid;
@@ -260,7 +260,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
         {provider === "mistral-vibe" && mistralSources.map(source => (
           <Button key={source.id} variant="secondary" disabled={saving} onClick={async () => {
             setSaving(true);
-            try { await onSave({ sourceConnectionId: source.id, name: source.name || "Vibe" }); }
+            try { await onSave({ sourceConnectionId: source.id, proxyPoolId: formData.proxyPoolId, name: source.name || "Vibe" }); }
             finally { setSaving(false); }
           }}>Use existing Mistral connection · {source.name}</Button>
         ))}

@@ -1,4 +1,4 @@
-import { isVibeKey } from "open-sse/executors/mistral-vibe.js";
+import { isVibeKey, requiresVibeProxy, VIBE_PROXY_ERROR } from "open-sse/executors/mistral-vibe.js";
 import { NextResponse } from "next/server";
 import { ACCEPT_ENCODING } from "open-sse/utils/zstdCompat.js";
 import { getProviderNodeById } from "@/models";
@@ -110,6 +110,9 @@ export async function POST(request) {
   try {
     const body = await request.json();
     const provider = normalizeProviderId(body.provider);
+    if (provider === "mistral-vibe" && [body, body.providerSpecificData].some(requiresVibeProxy)) {
+      return NextResponse.json({ error: VIBE_PROXY_ERROR }, { status: 400 });
+    }
     const { apiKey, providerSpecificData } = body;
 
     const isNoAuth = AI_PROVIDERS[provider]?.noAuth === true;

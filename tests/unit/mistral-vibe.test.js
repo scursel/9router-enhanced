@@ -31,6 +31,7 @@ const send = o => console.log(JSON.stringify(o));
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const { id } = JSON.parse(line);
   if (id === 3) {
+    if (process.platform !== "win32") require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { stdio: ["ignore", "inherit", "ignore"] });
     fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify([process.pid, process.env.HOME]));
     fs.mkdirSync(process.env.HOME + "/readonly", { mode: 0o500 });
     send({ method: "session/update", params: {sessionId: "s", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hello" } } } });
@@ -48,4 +49,42 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     expect(() => process.kill(pid, 0)).toThrow();
     await expect(access(home)).rejects.toThrow();
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it.each([{ strictProxy: true }, { proxyPoolId: "pool" }, { vercelRelayUrl: "https://relay.invalid" }, { connectionProxyEnabled: true }])("refuses proxy configuration before authentication", async proxyOptions => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  expect((await executor.execute({ ...options, proxyOptions })).response.status).toBe(400);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("preserves client cancellation during plan verification", async () => {
+  const controller = new AbortController();
+  vi.stubGlobal("fetch", async () => { controller.abort(); controller.signal.throwIfAborted(); });
+  await expect(executor.execute({ ...options, signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+});
+
+it.skipIf(process.platform === "win32")("aborts a pending first chunk even when a descendant holds stdout open", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "vibe-abort-"));
+  const binary = path.join(dir, "fixture");
+  const marker = path.join(dir, "ready");
+  const controller = new AbortController();
+  try {
+    await writeFile(binary, `#!${process.execPath}
+require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { stdio: ["ignore", "inherit", "ignore"] });
+require("node:fs").writeFileSync(${JSON.stringify(marker)}, process.env.HOME);
+process.stdin.resume();
+`, { mode: 0o700 });
+    vi.stubEnv("VIBE_ACP_BIN", binary);
+    vi.stubGlobal("fetch", async () => Response.json({ plan_type: "CHAT" }));
+    const pending = executor.execute({ ...options, signal: controller.signal });
+    await vi.waitFor(() => access(marker));
+    const home = await readFile(marker, "utf8");
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await expect(access(home)).rejects.toThrow();
+  } finally {
+    controller.abort();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

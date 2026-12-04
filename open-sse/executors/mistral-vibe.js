@@ -8,11 +8,23 @@ import { BaseExecutor } from "./base.js";
 import registry from "../providers/registry/mistral-vibe.js";
 import mistral from "../providers/registry/mistral.js";
 
+export const VIBE_PROXY_ERROR = "Vibe ACP cannot enforce this proxy configuration";
+export function requiresVibeProxy(options) {
+  return !!(options?.connectionProxyEnabled || options?.strictProxy || options?.vercelRelayUrl ||
+    (options?.proxyPoolId && options.proxyPoolId !== "__none__") || options?.connectionProxyPoolId);
+}
+
 export async function isVibeKey(key, fetcher = fetch, signal = AbortSignal.timeout(10000)) {
+  if (typeof key !== "string" || !key.trim()) return false;
   const response = await fetcher(mistral.transport.usage.whoamiUrl, {
     headers: { Authorization: `Bearer ${key}` }, signal, redirect: "error",
   });
-  return response.ok && (await response.json()).plan_type?.toUpperCase() === "CHAT";
+  if (!response.ok) {
+    if ([401, 403].includes(response.status)) return false;
+    throw new Error("Mistral plan verification unavailable");
+  }
+  const plan = (await response.json())?.plan_type;
+  return typeof plan === "string" && plan.toUpperCase() === "CHAT";
 }
 
 // The CLI stores immutable plugin packages under VIBE_HOME, including read-only directories.
@@ -24,23 +36,38 @@ async function makeDirectoriesRemovable(directory) {
 }
 
 async function* promptSession(prompt, key, signal) {
+  signal.throwIfAborted();
   const home = await mkdtemp(path.join(tmpdir(), "9router-vibe-"));
   const cwd = path.join(home, "workspace");
   let child;
   let closed;
+  let lines;
+  function terminate() {
+    if (child?.pid && process.platform !== "win32") {
+      try { process.kill(-child.pid, "SIGKILL"); }
+      catch (error) { if (error.code !== "ESRCH") throw error; }
+    } else {
+      child?.kill("SIGKILL");
+    }
+    lines?.close();
+    child?.stdout.destroy();
+    child?.stdin.destroy();
+  }
   try {
     await mkdir(cwd);
     await writeFile(path.join(home, "config.toml"), 'disabled_tools = ["*"]\n', { mode: 0o600 });
+    signal.throwIfAborted();
     child = spawn(process.env.VIBE_ACP_BIN || "vibe-acp", [], {
       cwd, env: { HOME: home, VIBE_HOME: home, PATH: process.env.PATH, MISTRAL_API_KEY: key },
       detached: process.platform !== "win32",
-      stdio: ["pipe", "pipe", "ignore"], signal, killSignal: "SIGKILL",
+      stdio: ["pipe", "pipe", "ignore"],
     });
     let failed = false;
     child.on("error", () => { failed = true; });
     child.stdin.on("error", () => { failed = true; });
     closed = new Promise(resolve => child.once("close", resolve));
-    const lines = createInterface({ input: child.stdout });
+    signal.addEventListener("abort", terminate, { once: true });
+    lines = createInterface({ input: child.stdout });
     const iterator = lines[Symbol.asyncIterator]();
     const send = packet => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...packet }) + "\n");
     let sessionId;
@@ -67,12 +94,8 @@ async function* promptSession(prompt, key, signal) {
       }
     }
   } finally {
-    if (child?.pid && process.platform !== "win32") {
-      try { process.kill(-child.pid, "SIGKILL"); }
-      catch (error) { if (error.code !== "ESRCH") throw error; }
-    } else {
-      child?.kill("SIGKILL");
-    }
+    signal.removeEventListener("abort", terminate);
+    terminate();
     await closed;
     await makeDirectoriesRemovable(home);
     await rm(home, { recursive: true, force: true });
@@ -82,12 +105,14 @@ async function* promptSession(prompt, key, signal) {
 export class MistralVibeExecutor extends BaseExecutor {
   constructor() { super(registry.id, registry.transport); }
 
-  async execute({ model, body, stream, credentials, signal }) {
+  async execute({ model, body, stream, credentials, signal, proxyOptions }) {
     const wrap = response => ({ response, url: registry.transport.baseUrl, headers: {}, transformedBody: { model } });
     const error = (message, status) => wrap(Response.json({ error: { message } }, { status }));
+    signal?.throwIfAborted();
+    if ([proxyOptions, credentials?.providerSpecificData].some(requiresVibeProxy)) return error(VIBE_PROXY_ERROR, 400);
     const messages = body?.messages;
-    if (model !== "default" || body.tools?.length || !Array.isArray(messages) || !messages.length ||
-        messages.some(m => !["system", "developer", "user", "assistant"].includes(m.role) ||
+    if (model !== "default" || body?.tools?.length || !Array.isArray(messages) || !messages.length ||
+        messages.some(m => !m || !["system", "developer", "user", "assistant"].includes(m.role) ||
           !(typeof m.content === "string" || (Array.isArray(m.content) && m.content.every(c => c?.type === "text" && typeof c.text === "string"))))) {
       return error("Mistral Vibe supports the default CLI model and text conversations only", 400);
     }
@@ -126,6 +151,7 @@ export class MistralVibeExecutor extends BaseExecutor {
         async cancel() { stop.abort(); await session.return(); },
       }), { headers: { "Content-Type": "text/event-stream" } }));
     } catch {
+      signal?.throwIfAborted();
       return error("Mistral Vibe ACP failed. Check the Vibe session and vibe-acp installation.", 502);
     }
   }
