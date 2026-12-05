@@ -127,18 +127,36 @@ function formatPlanName(subscriptionData, whoamiData) {
 
 // Same whoami the usage meter reads. CHAT is a Vibe plan key; API is Studio.
 // A non-401/403 failure is an outage (status 503), not a rejected key.
+function planVerificationUnavailable() {
+  const unavailable = new Error("Mistral plan verification unavailable");
+  unavailable.status = 503;
+  return unavailable;
+}
+
 export async function isVibeKey(key, fetcher = fetch, signal = AbortSignal.timeout(VIBE_WHOAMI_TIMEOUT_MS)) {
   if (typeof key !== "string" || !key.trim()) return false;
-  const response = await fetcher(U("mistral").whoamiUrl, {
-    headers: { Authorization: `Bearer ${key}` }, signal, redirect: "error",
-  });
+  let response;
+  try {
+    response = await fetcher(U("mistral").whoamiUrl, {
+      headers: { Authorization: `Bearer ${key}` }, signal, redirect: "error",
+    });
+  } catch (error) {
+    // A caller abort or the whoami timeout is the caller's business; anything
+    // else (network, DNS, TLS) is a whoami outage, not an ACP-installation problem.
+    if (error?.name === "AbortError" || error?.name === "TimeoutError") throw error;
+    throw planVerificationUnavailable();
+  }
   if (!response.ok) {
     if ([401, 403].includes(response.status)) return false;
-    const unavailable = new Error("Mistral plan verification unavailable");
-    unavailable.status = 503;
-    throw unavailable;
+    throw planVerificationUnavailable();
   }
-  const plan = (await response.json())?.plan_type;
+  let plan;
+  try {
+    plan = (await response.json())?.plan_type;
+  } catch {
+    // 200 with a non-JSON body (captive portal, proxy page) is an outage too.
+    throw planVerificationUnavailable();
+  }
   return typeof plan === "string" && plan.toUpperCase() === "CHAT";
 }
 

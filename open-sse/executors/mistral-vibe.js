@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
-import { VIBE_STALL_TIMEOUT_MS, VIBE_WHOAMI_TIMEOUT_MS } from "../config/runtimeConfig.js";
+import { VIBE_STALL_TIMEOUT_MS, VIBE_WHOAMI_TIMEOUT_MS, HTTP_STATUS } from "../config/runtimeConfig.js";
 
 // The exported constants are fixed at process start (registry snapshot, pipeline).
 // A positive env override is read again here so a test can shorten the window
@@ -61,6 +61,7 @@ async function* promptSession(prompt, key, signal, model) {
   let lines;
   let terminating = null;
   let stallTimer = null;
+  let stalled = false;
   const clearStall = () => {
     if (stallTimer) clearTimeout(stallTimer);
     stallTimer = null;
@@ -69,7 +70,7 @@ async function* promptSession(prompt, key, signal, model) {
   // cancel(), so the session has to notice silence itself or the private home leaks.
   const armStall = () => {
     clearStall();
-    stallTimer = setTimeout(() => { terminate(); }, positiveMs("VIBE_STALL_TIMEOUT_MS", VIBE_STALL_TIMEOUT_MS));
+    stallTimer = setTimeout(() => { stalled = true; terminate(); }, positiveMs("VIBE_STALL_TIMEOUT_MS", VIBE_STALL_TIMEOUT_MS));
   };
   // One in-flight kill. Windows taskkill /T is async; POSIX still signals the group.
   // Callers (abort, stall, finally) share the promise so cleanup waits for the tree.
@@ -125,7 +126,13 @@ async function* promptSession(prompt, key, signal, model) {
     for (;;) {
       const line = await iterator.next();
       armStall();
-      if (line.done || failed) throw fail("Vibe ACP unavailable or session interrupted", 502);
+      if (line.done || failed) {
+        // A stall is the ACP going silent mid-session (killed by the timer
+        // above): a gateway timeout with its own message, distinct from a
+        // session that died or was interrupted for other reasons.
+        throw fail(stalled ? "Vibe session stalled without output" : "Vibe ACP unavailable or session interrupted",
+          stalled ? HTTP_STATUS.GATEWAY_TIMEOUT : 502);
+      }
       let packet;
       try { packet = JSON.parse(line.value); }
       catch { throw fail("Vibe ACP unavailable or session interrupted", 502); }

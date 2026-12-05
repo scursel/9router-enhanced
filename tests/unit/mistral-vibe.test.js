@@ -81,27 +81,22 @@ it("preserves client cancellation during plan verification", async () => {
 
 it("aborts a session that never emits a line within the stall window", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "vibe-stall-"));
-  const binary = path.join(dir, "fixture");
-  await writeFile(binary, `#!${process.execPath}
-process.stdin.resume();
-setTimeout(() => {}, 30000);
-`, { mode: 0o700 });
+  const binary = await writeAcpLauncher(dir, "process.stdin.resume();\nsetTimeout(() => {}, 30000);\n");
   try {
     vi.stubEnv("VIBE_STALL_TIMEOUT_MS", "200");
     vi.stubEnv("VIBE_ACP_BIN", binary);
     vi.stubGlobal("fetch", async () => Response.json({ plan_type: "CHAT" }));
     const started = Date.now();
     const { response } = await executor.execute(options);
-    expect(response.status).toBe(502);
+    expect(response.status).toBe(504);
+    expect(await response.json()).toEqual({ error: { message: "Vibe session stalled without output" } });
     expect(Date.now() - started).toBeLessThan(5000);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 it("keeps a session whose tokens arrive inside the stall window", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "vibe-slow-"));
-  const binary = path.join(dir, "fixture");
-  await writeFile(binary, `#!${process.execPath}
-const send = o => console.log(JSON.stringify(o));
+  const binary = await writeAcpLauncher(dir, `const send = o => console.log(JSON.stringify(o));
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const { id } = JSON.parse(line);
   if (id !== 3) return send({ id, result: { sessionId: "s" } });
@@ -109,7 +104,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   chunk("hel");
   setTimeout(() => { chunk("lo"); setTimeout(() => send({ id, result: { stopReason: "end_turn" } }), 400); }, 400);
 });
-`, { mode: 0o700 });
+`);
   try {
     vi.stubEnv("VIBE_STALL_TIMEOUT_MS", "500");
     vi.stubEnv("VIBE_ACP_BIN", binary);
@@ -143,16 +138,28 @@ it("reports plan verification outages as 503", async () => {
   expect(await response.json()).toEqual({ error: { message: "Mistral plan verification unavailable" } });
 });
 
+it("reports whoami network failures as 503, not as an ACP installation problem", async () => {
+  vi.stubGlobal("fetch", async () => { throw new TypeError("fetch failed"); });
+  const { response } = await executor.execute(options);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: { message: "Mistral plan verification unavailable" } });
+});
+
+it("reports a 200 whoami with a non-JSON body as 503", async () => {
+  vi.stubGlobal("fetch", async () => new Response("<html>captive portal</html>", { status: 200 }));
+  const { response } = await executor.execute(options);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: { message: "Mistral plan verification unavailable" } });
+});
+
 async function runFixture(script, extra = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "vibe-fail-"));
-  const binary = path.join(dir, "fixture");
-  await writeFile(binary, `#!${process.execPath}
-const send = o => console.log(JSON.stringify(o));
+  const binary = await writeAcpLauncher(dir, `const send = o => console.log(JSON.stringify(o));
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const packet = JSON.parse(line);
   ${script}
 });
-`, { mode: 0o700 });
+`);
   try {
     vi.stubEnv("VIBE_ACP_BIN", binary);
     vi.stubGlobal("fetch", async () => Response.json({ plan_type: "CHAT" }));
@@ -189,8 +196,7 @@ it("reports an unexpected stop reason", async () => {
 
 it("reports a session that dies before the first chunk", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "vibe-die-"));
-  const binary = path.join(dir, "fixture");
-  await writeFile(binary, `#!${process.execPath}\nprocess.exit(0);\n`, { mode: 0o700 });
+  const binary = await writeAcpLauncher(dir, "process.exit(0);\n");
   try {
     vi.stubEnv("VIBE_ACP_BIN", binary);
     vi.stubGlobal("fetch", async () => Response.json({ plan_type: "CHAT" }));
