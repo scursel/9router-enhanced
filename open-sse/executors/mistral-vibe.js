@@ -28,7 +28,7 @@ import { ROLE } from "../translator/schema/roles.js";
 import { CLAUDE_STOP, OPENAI_FINISH } from "../translator/schema/finishReasons.js";
 
 export const VIBE_PROXY_ERROR = "Vibe ACP cannot enforce this proxy configuration";
-export function requiresVibeProxy(options) {
+export function hasIncompatibleVibeProxy(options) {
   return !!(options?.connectionProxyEnabled || options?.strictProxy || options?.vercelRelayUrl ||
     (options?.proxyPoolId && options.proxyPoolId !== "__none__") || options?.connectionProxyPoolId);
 }
@@ -174,7 +174,7 @@ export class MistralVibeExecutor extends BaseExecutor {
     const wrap = response => ({ response, url: registry.transport.baseUrl, headers: {}, transformedBody: { model } });
     const error = (message, status) => wrap(Response.json({ error: { message } }, { status }));
     signal?.throwIfAborted();
-    if ([proxyOptions, credentials?.providerSpecificData].some(requiresVibeProxy)) return error(VIBE_PROXY_ERROR, 400);
+    if ([proxyOptions, credentials?.providerSpecificData].some(hasIncompatibleVibeProxy)) return error(VIBE_PROXY_ERROR, 400);
     const messages = body?.messages;
     if (!registry.models.some(entry => entry.id === model) || body?.tools?.length || !Array.isArray(messages) || !messages.length ||
         messages.some(m => !m || ![ROLE.SYSTEM, ROLE.DEVELOPER, ROLE.USER, ROLE.ASSISTANT].includes(m.role) ||

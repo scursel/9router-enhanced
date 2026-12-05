@@ -151,7 +151,7 @@
 
 **Arquivos:** `open-sse/executors/mistral-vibe.js`, as rotas, testes.
 
-- [ ] Rename da função e dos usos (rotas importam). Comportamento idêntico. Suíte + gates verdes; commit.
+- [x] Rename da função e dos usos (rotas importam). Comportamento idêntico. Suíte + gates verdes; commit.
 
 ## Tarefa 11 — `refactor(mistral-vibe): move vibe plan-key check beside mistral whoami logic`
 

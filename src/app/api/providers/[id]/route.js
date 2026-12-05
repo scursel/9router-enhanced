@@ -1,4 +1,4 @@
-import { isVibeKey, requiresVibeProxy, VIBE_PROXY_ERROR } from "open-sse/executors/mistral-vibe.js";
+import { isVibeKey, hasIncompatibleVibeProxy, VIBE_PROXY_ERROR } from "open-sse/executors/mistral-vibe.js";
 import { NextResponse } from "next/server";
 import {
   getProviderConnectionById,
@@ -260,7 +260,7 @@ export async function PUT(request, { params }) {
     }
 
     if (existing.provider === "mistral-vibe") {
-      if (requiresVibeProxy(resultingVibeConfig(existing, body, providerSpecificData))) {
+      if (hasIncompatibleVibeProxy(resultingVibeConfig(existing, body, providerSpecificData))) {
         return NextResponse.json({ error: VIBE_PROXY_RECOVERY }, { status: 400 });
       }
       if (apiKey !== undefined && !await isVibeKey(apiKey)) {
