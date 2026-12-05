@@ -90,8 +90,8 @@
 
 **Arquivos:** `open-sse/AGENTS.md`.
 
-- [ ] Atualizar "How to add → Provider" (remove o passo de `config/providerModels.js`; models vêm do `registry/{id}.js`) e o bullet do directory map de `providerModels.js` se stale.
-- [ ] Commit.
+- [x] Atualizar "How to add → Provider" (remove o passo de `config/providerModels.js`; models vêm do `registry/{id}.js`) e o bullet do directory map de `providerModels.js` se stale.
+- [x] Commit.
 
 ## Tarefa 4 — `refactor(mistral-vibe): use schema constants for roles and finish reasons`
 
