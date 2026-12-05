@@ -113,12 +113,12 @@
 
 **Arquivos:** `open-sse/config/runtimeConfig.js`, `open-sse/providers/registry/mistral-vibe.js`, `open-sse/executors/mistral-vibe.js`, `tests/unit/mistral-vibe.test.js`.
 
-- [ ] Adicionar `VIBE_STALL_TIMEOUT_MS = envMs("VIBE_STALL_TIMEOUT_MS", STREAM_STALL_TIMEOUT_MS)` no runtimeConfig.
-- [ ] Remover `AbortSignal.timeout(180000)` da lista de sinais do execute (fica `stop.signal` + sinal do cliente).
-- [ ] **Whoami com timeout composto (bloqueador da auditoria):** o execute passa `lifetime` explícito ao `isVibeKey` (executor:130) — sem o cap de 180s, o whoami fica sem prazo. Na chamada, compor: `AbortSignal.any([AbortSignal.timeout(VIBE_WHOAMI_TIMEOUT_MS), lifetime])`.
-- [ ] No gerador da sessão: stall-timer resetado a cada linha lida do ACP; ao expirar, terminar o processo — a leitura pendente falha, o erro superfura e o `finally` (remoção do home) roda. Limpar o timer no `finally`. **Não depender da pipeline:** no stall dela, o `streamController` é abortado por sinal (terminal 504 via `onAbortTerminal`, `streamingHandler.js:89-98`) e o `cancel()` do executor NÃO é chamado — o cleanup depende do gerador avançar, e o stall-timer interno é o que garante isso nos dois caminhos.
-- [ ] Declarar `stallTimeoutMs` na entrada do provider no registry para a pipeline usar o mesmo valor. **Regenerar o snapshot de providers no mesmo commit.**
-- [ ] Testes: sessão que nunca emite linha aborta dentro da janela (env com janela curta no teste); sessão com tokens lentos não é morta; whoami respeita o próprio timeout mesmo com sinal externo nunca disparado. Suíte + gates verdes; commit.
+- [x] Adicionar `VIBE_STALL_TIMEOUT_MS = envMs("VIBE_STALL_TIMEOUT_MS", STREAM_STALL_TIMEOUT_MS)` no runtimeConfig.
+- [x] Remover `AbortSignal.timeout(180000)` da lista de sinais do execute (fica `stop.signal` + sinal do cliente).
+- [x] **Whoami com timeout composto (bloqueador da auditoria):** o execute passa `lifetime` explícito ao `isVibeKey` (executor:130) — sem o cap de 180s, o whoami fica sem prazo. Na chamada, compor: `AbortSignal.any([AbortSignal.timeout(VIBE_WHOAMI_TIMEOUT_MS), lifetime])`.
+- [x] No gerador da sessão: stall-timer resetado a cada linha lida do ACP; ao expirar, terminar o processo — a leitura pendente falha, o erro superfura e o `finally` (remoção do home) roda. Limpar o timer no `finally`. **Não depender da pipeline:** no stall dela, o `streamController` é abortado por sinal (terminal 504 via `onAbortTerminal`, `streamingHandler.js:89-98`) e o `cancel()` do executor NÃO é chamado — o cleanup depende do gerador avançar, e o stall-timer interno é o que garante isso nos dois caminhos.
+- [x] Declarar `stallTimeoutMs` na entrada do provider no registry para a pipeline usar o mesmo valor. **Regenerar o snapshot de providers no mesmo commit.**
+- [x] Testes: sessão que nunca emite linha aborta dentro da janela (env com janela curta no teste); sessão com tokens lentos não é morta; whoami respeita o próprio timeout mesmo com sinal externo nunca disparado. Suíte + gates verdes; commit.
 
 ## Tarefa 7 — `fix(mistral-vibe): surface plan, model-selection and session failures distinctly`
 

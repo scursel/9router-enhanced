@@ -60,6 +60,10 @@ export const STREAM_FIRST_CHUNK_TIMEOUT_MS = envMs("STREAM_FIRST_CHUNK_TIMEOUT_M
 // Env: VIBE_WHOAMI_TIMEOUT_MS.
 export const VIBE_WHOAMI_TIMEOUT_MS = envMs("VIBE_WHOAMI_TIMEOUT_MS", 10 * 1000);
 
+// Idle gap between Vibe ACP lines. Defaults to the shared stream stall so a long
+// chat is not capped, while a silent session still ends. Env: VIBE_STALL_TIMEOUT_MS.
+export const VIBE_STALL_TIMEOUT_MS = envMs("VIBE_STALL_TIMEOUT_MS", STREAM_STALL_TIMEOUT_MS);
+
 // Budget for a combo member (one with a next member left) to produce its first
 // output before the combo falls over to the next one. Shorter than the
 // first-chunk timeout above, which still applies to the last member and to

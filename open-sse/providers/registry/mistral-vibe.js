@@ -1,3 +1,5 @@
+import { VIBE_STALL_TIMEOUT_MS } from "../../config/runtimeConfig.js";
+
 export default {
   id: "mistral-vibe",
   alias: "mistral-vibe",
@@ -9,7 +11,7 @@ export default {
     textIcon: "MV",
     notice: { text: "Use a Mistral Vibe plan key. Requires vibe-acp on the router host. Text chat only." },
   },
-  transport: { baseUrl: "acp://mistral-vibe", format: "openai" },
+  transport: { baseUrl: "acp://mistral-vibe", format: "openai", stallTimeoutMs: VIBE_STALL_TIMEOUT_MS },
   models: [
     { id: "default", name: "Vibe CLI default" },
     { id: "mistral-large-4-0", name: "Mistral Large 4" },

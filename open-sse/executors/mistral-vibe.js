@@ -4,7 +4,17 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
-import { VIBE_WHOAMI_TIMEOUT_MS } from "../config/runtimeConfig.js";
+import { VIBE_STALL_TIMEOUT_MS, VIBE_WHOAMI_TIMEOUT_MS } from "../config/runtimeConfig.js";
+
+// The exported constants are fixed at process start (registry snapshot, pipeline).
+// A positive env override is read again here so a test can shorten the window
+// without re-importing the module (that drops the stubbed fetch).
+function positiveMs(name, fallback) {
+  const raw = process.env[name];
+  if (raw == null || raw === "") return fallback;
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
 import { BaseExecutor } from "./base.js";
 import registry from "../providers/registry/mistral-vibe.js";
 import mistral from "../providers/registry/mistral.js";
@@ -45,7 +55,23 @@ async function* promptSession(prompt, key, signal, model) {
   let child;
   let closed;
   let lines;
+  let stopped = false;
+  let stallTimer = null;
+  const clearStall = () => {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = null;
+  };
+  // The pipeline aborts its own stream on stall and does not call this generator's
+  // cancel(), so the session has to notice silence itself or the private home leaks.
+  const armStall = () => {
+    clearStall();
+    stallTimer = setTimeout(() => {
+      try { terminate(); } catch { /* the pending read fails; finally removes the home */ }
+    }, positiveMs("VIBE_STALL_TIMEOUT_MS", VIBE_STALL_TIMEOUT_MS));
+  };
   function terminate() {
+    if (stopped) return;
+    stopped = true;
     if (child?.pid && process.platform !== "win32") {
       try { process.kill(-child.pid, "SIGKILL"); }
       catch (error) { if (error.code !== "ESRCH") throw error; }
@@ -76,8 +102,10 @@ async function* promptSession(prompt, key, signal, model) {
     let sessionId;
     const sendPrompt = () => send({ id: 3, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: prompt }] } });
     send({ id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } });
+    armStall();
     for (;;) {
       const line = await iterator.next();
+      armStall();
       if (line.done || failed) throw new Error("Vibe ACP unavailable or session interrupted");
       const packet = JSON.parse(line.value);
       if (packet.method && packet.id != null) {
@@ -103,6 +131,7 @@ async function* promptSession(prompt, key, signal, model) {
       }
     }
   } finally {
+    clearStall();
     signal.removeEventListener("abort", terminate);
     terminate();
     await closed;
@@ -126,11 +155,15 @@ export class MistralVibeExecutor extends BaseExecutor {
       return error("Mistral Vibe requires a listed CLI model and text messages", 400);
     }
     const stop = new AbortController();
-    const signals = [stop.signal, AbortSignal.timeout(180000)];
+    const signals = [stop.signal];
     if (signal) signals.push(signal);
     const lifetime = AbortSignal.any(signals);
     try {
-      if (!await isVibeKey(credentials.apiKey, fetch, lifetime)) return error("A Mistral Vibe plan key is required", 403);
+      const whoamiSignal = AbortSignal.any([
+        AbortSignal.timeout(positiveMs("VIBE_WHOAMI_TIMEOUT_MS", VIBE_WHOAMI_TIMEOUT_MS)),
+        lifetime,
+      ]);
+      if (!await isVibeKey(credentials.apiKey, fetch, whoamiSignal)) return error("A Mistral Vibe plan key is required", 403);
       const prompt = messages.map(m => ({ role: m.role, content: typeof m.content === "string" ? m.content : m.content.map(c => c.text).join("") }));
       const session = promptSession(prompt.length === 1 && prompt[0].role === ROLE.USER ? prompt[0].content :
         "Continue this conversation as the assistant:\n" + JSON.stringify(prompt), credentials.apiKey, lifetime, model);

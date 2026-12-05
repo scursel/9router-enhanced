@@ -1485,6 +1485,7 @@
   },
   "mistral-vibe": {
     "baseUrl": "acp://mistral-vibe",
-    "format": "openai"
+    "format": "openai",
+    "stallTimeoutMs": 360000
   }
 }

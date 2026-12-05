@@ -65,6 +65,62 @@ it("preserves client cancellation during plan verification", async () => {
   await expect(executor.execute({ ...options, signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
 });
 
+it("aborts a session that never emits a line within the stall window", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "vibe-stall-"));
+  const binary = path.join(dir, "fixture");
+  await writeFile(binary, `#!${process.execPath}
+process.stdin.resume();
+setTimeout(() => {}, 30000);
+`, { mode: 0o700 });
+  try {
+    vi.stubEnv("VIBE_STALL_TIMEOUT_MS", "200");
+    vi.stubEnv("VIBE_ACP_BIN", binary);
+    vi.stubGlobal("fetch", async () => Response.json({ plan_type: "CHAT" }));
+    const started = Date.now();
+    const { response } = await executor.execute(options);
+    expect(response.status).toBe(502);
+    expect(Date.now() - started).toBeLessThan(5000);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("keeps a session whose tokens arrive inside the stall window", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "vibe-slow-"));
+  const binary = path.join(dir, "fixture");
+  await writeFile(binary, `#!${process.execPath}
+const send = o => console.log(JSON.stringify(o));
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { id } = JSON.parse(line);
+  if (id !== 3) return send({ id, result: { sessionId: "s" } });
+  const chunk = text => send({ method: "session/update", params: { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+  chunk("hel");
+  setTimeout(() => { chunk("lo"); setTimeout(() => send({ id, result: { stopReason: "end_turn" } }), 400); }, 400);
+});
+`, { mode: 0o700 });
+  try {
+    vi.stubEnv("VIBE_STALL_TIMEOUT_MS", "500");
+    vi.stubEnv("VIBE_ACP_BIN", binary);
+    vi.stubGlobal("fetch", async () => Response.json({ plan_type: "CHAT" }));
+    const { response } = await executor.execute(options);
+    expect(response.status).toBe(200);
+    expect((await response.json()).choices[0].message.content).toBe("hello");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("times out plan verification on its own when the caller signal stays open", async () => {
+  vi.stubEnv("VIBE_WHOAMI_TIMEOUT_MS", "150");
+  vi.stubGlobal("fetch", (_url, init) => new Promise((_resolve, reject) => {
+    const signal = init?.signal;
+    if (signal?.aborted) reject(signal.reason ?? new Error("aborted"));
+    else signal?.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), { once: true });
+  }));
+  const controller = new AbortController();
+  const started = Date.now();
+  const { response } = await executor.execute({ ...options, signal: controller.signal });
+  expect(controller.signal.aborted).toBe(false);
+  expect(response.status).toBe(502);
+  expect(Date.now() - started).toBeLessThan(5000);
+});
+
 it.skipIf(process.platform === "win32")("aborts a pending first chunk even when a descendant holds stdout open", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "vibe-abort-"));
   const binary = path.join(dir, "fixture");
