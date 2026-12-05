@@ -29,7 +29,8 @@ it("terminates ACP and removes its private home when the reader cancels", async 
 const fs = require("node:fs");
 const send = o => console.log(JSON.stringify(o));
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
-  const { id } = JSON.parse(line);
+  const { id, params } = JSON.parse(line);
+  if (id === 4) return send({ id, result: { configOptions: [{ id: "model", currentValue: params.value }] } });
   if (id === 3) {
     if (process.platform !== "win32") require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { stdio: ["ignore", "inherit", "ignore"] });
     fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify([process.pid, process.env.HOME]));
@@ -41,7 +42,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   try {
     vi.stubEnv("VIBE_ACP_BIN", binary);
     vi.stubGlobal("fetch", async () => Response.json({ plan_type: "CHAT" }));
-    const { response } = await executor.execute({ ...options, stream: true });
+    const { response } = await executor.execute({ ...options, model: "deepseek-v4-1-flash-1017", stream: true });
     const reader = response.body.getReader();
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("hello");
     await reader.cancel();

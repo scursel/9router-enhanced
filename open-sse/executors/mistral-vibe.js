@@ -35,7 +35,7 @@ async function makeDirectoriesRemovable(directory) {
   }
 }
 
-async function* promptSession(prompt, key, signal) {
+async function* promptSession(prompt, key, signal, model) {
   signal.throwIfAborted();
   const home = await mkdtemp(path.join(tmpdir(), "9router-vibe-"));
   const cwd = path.join(home, "workspace");
@@ -71,6 +71,7 @@ async function* promptSession(prompt, key, signal) {
     const iterator = lines[Symbol.asyncIterator]();
     const send = packet => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...packet }) + "\n");
     let sessionId;
+    const sendPrompt = () => send({ id: 3, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: prompt }] } });
     send({ id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } });
     for (;;) {
       const line = await iterator.next();
@@ -84,7 +85,12 @@ async function* promptSession(prompt, key, signal) {
         send({ id: 2, method: "session/new", params: { cwd, mcpServers: [] } });
       } else if (packet.id === 2) {
         sessionId = packet.result.sessionId;
-        send({ id: 3, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: prompt }] } });
+        if (model === "default") sendPrompt();
+        else send({ id: 4, method: "session/set_config_option", params: { sessionId, configId: "model", value: model } });
+      } else if (packet.id === 4) {
+        const selected = packet.result?.configOptions?.find(option => option.id === "model");
+        if (selected?.currentValue !== model) throw new Error("Vibe did not select the requested model");
+        sendPrompt();
       } else if (packet.id === 3) {
         if (packet.result?.stopReason !== "end_turn") throw new Error("Incomplete Vibe response");
         return;
@@ -111,10 +117,10 @@ export class MistralVibeExecutor extends BaseExecutor {
     signal?.throwIfAborted();
     if ([proxyOptions, credentials?.providerSpecificData].some(requiresVibeProxy)) return error(VIBE_PROXY_ERROR, 400);
     const messages = body?.messages;
-    if (model !== "default" || body?.tools?.length || !Array.isArray(messages) || !messages.length ||
+    if (!registry.models.some(entry => entry.id === model) || body?.tools?.length || !Array.isArray(messages) || !messages.length ||
         messages.some(m => !m || !["system", "developer", "user", "assistant"].includes(m.role) ||
           !(typeof m.content === "string" || (Array.isArray(m.content) && m.content.every(c => c?.type === "text" && typeof c.text === "string"))))) {
-      return error("Mistral Vibe supports the default CLI model and text conversations only", 400);
+      return error("Mistral Vibe requires a listed CLI model and text messages", 400);
     }
     const stop = new AbortController();
     const signals = [stop.signal, AbortSignal.timeout(180000)];
@@ -124,7 +130,7 @@ export class MistralVibeExecutor extends BaseExecutor {
       if (!await isVibeKey(credentials.apiKey, fetch, lifetime)) return error("A Mistral Vibe plan key is required", 403);
       const prompt = messages.map(m => ({ role: m.role, content: typeof m.content === "string" ? m.content : m.content.map(c => c.text).join("") }));
       const session = promptSession(prompt.length === 1 && prompt[0].role === "user" ? prompt[0].content :
-        "Continue this conversation as the assistant:\n" + JSON.stringify(prompt), credentials.apiKey, lifetime);
+        "Continue this conversation as the assistant:\n" + JSON.stringify(prompt), credentials.apiKey, lifetime, model);
       let next = await session.next();
       if (next.done) return error("Empty Mistral Vibe response", 502);
       const common = { id: "chatcmpl-" + randomUUID(), created: Math.floor(Date.now()/1000), model };
