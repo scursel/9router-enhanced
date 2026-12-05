@@ -55,6 +55,11 @@ export const STREAM_STALL_TIMEOUT_MS = envMs("STREAM_STALL_TIMEOUT_MS", 360 * 10
 // Time-to-first-token timeout (prompt prefill). Env: STREAM_FIRST_CHUNK_TIMEOUT_MS.
 export const STREAM_FIRST_CHUNK_TIMEOUT_MS = envMs("STREAM_FIRST_CHUNK_TIMEOUT_MS", 200 * 1000);
 
+// Mistral Vibe plan check (console whoami). The execute path composes this with the
+// caller signal; routes that call isVibeKey directly use it as the default.
+// Env: VIBE_WHOAMI_TIMEOUT_MS.
+export const VIBE_WHOAMI_TIMEOUT_MS = envMs("VIBE_WHOAMI_TIMEOUT_MS", 10 * 1000);
+
 // Budget for a combo member (one with a next member left) to produce its first
 // output before the combo falls over to the next one. Shorter than the
 // first-chunk timeout above, which still applies to the last member and to

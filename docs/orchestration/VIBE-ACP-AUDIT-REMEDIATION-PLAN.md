@@ -105,9 +105,9 @@
 
 **Arquivos:** `open-sse/config/runtimeConfig.js`, `open-sse/executors/mistral-vibe.js`.
 
-- [ ] Adicionar `VIBE_WHOAMI_TIMEOUT_MS = envMs("VIBE_WHOAMI_TIMEOUT_MS", 10 * 1000)` no runtimeConfig (perto dos outros timeouts de env).
-- [ ] `isVibeKey` usa a constante no default do signal. Comportamento idêntico.
-- [ ] Suíte + gates verdes; commit.
+- [x] Adicionar `VIBE_WHOAMI_TIMEOUT_MS = envMs("VIBE_WHOAMI_TIMEOUT_MS", 10 * 1000)` no runtimeConfig (perto dos outros timeouts de env).
+- [x] `isVibeKey` usa a constante no default do signal. Comportamento idêntico.
+- [x] Suíte + gates verdes; commit.
 
 ## Tarefa 6 — `fix(mistral-vibe): replace 180s session cap with stall-based abort`
 

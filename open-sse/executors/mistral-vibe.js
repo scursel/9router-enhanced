@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
+import { VIBE_WHOAMI_TIMEOUT_MS } from "../config/runtimeConfig.js";
 import { BaseExecutor } from "./base.js";
 import registry from "../providers/registry/mistral-vibe.js";
 import mistral from "../providers/registry/mistral.js";
@@ -16,7 +17,7 @@ export function requiresVibeProxy(options) {
     (options?.proxyPoolId && options.proxyPoolId !== "__none__") || options?.connectionProxyPoolId);
 }
 
-export async function isVibeKey(key, fetcher = fetch, signal = AbortSignal.timeout(10000)) {
+export async function isVibeKey(key, fetcher = fetch, signal = AbortSignal.timeout(VIBE_WHOAMI_TIMEOUT_MS)) {
   if (typeof key !== "string" || !key.trim()) return false;
   const response = await fetcher(mistral.transport.usage.whoamiUrl, {
     headers: { Authorization: `Bearer ${key}` }, signal, redirect: "error",
