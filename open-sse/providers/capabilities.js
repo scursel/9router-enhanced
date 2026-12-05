@@ -100,9 +100,9 @@ export const MODEL_CAPABILITIES = {
   "qwen38-gguf-mtp-vision": QWEN38_GGUF_MTP_CAPABILITIES,
   // SubQ (api.subq.ai) - completions supported only on Savant; Snap variants reject every completion request
   // (probed 2026-12-05: "Model ... does not support completions requests"). Reasoning is ALWAYS on upstream
-  // ("Thinking cannot be disabled"); low/medium/high/xhigh/max all return 200. max_output_tokens 200000+ is
-  // accepted but unmeasured - contextWindow is the provider-measured value (200k), maxOutput left at the
-  // generic default rather than invent a cap.
+  // ("Thinking cannot be disabled"; effort none returns 400). Docs (docs.subq.ai/using-the-api/models) declare
+  // low/high/max and a 4M-token context; medium/xhigh return 200 live but are undocumented, so the catalog
+  // advertises the documented set and thinkingUnified clamps out-of-catalog efforts into it.
   "subq-savant-1.4": { reasoning: true, thinkingCanDisable: false, thinkingLevels: ["low", "high", "max"], contextWindow: 4000000 },
   "sensenova-6.8-flash-lite": {
     vision: true,

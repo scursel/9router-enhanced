@@ -545,9 +545,13 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   stripAll(body);
   // OpenAI o-series clamp is scoped to the openai provider; Mistral validates
   // reasoning_effort strictly per model (400 on unsupported values) so clamp to its
-  // declared level set as well. Every other provider keeps the previous pass-through.
+  // declared level set as well. SubQ Savant documents only low/high/max
+  // (docs.subq.ai/using-the-api/models: medium/xhigh are accepted live but
+  // undocumented) and its capabilities entry advertises exactly that set, so the
+  // wire request must be clamped to the advertised catalog. Every other provider
+  // keeps the previous pass-through.
   const oSeries = provider === "openai" && isOpenAIOSeriesModel(cleanModel);
-  const strictLevels = provider === "mistral";
+  const strictLevels = provider === "mistral" || cleanModel === "subq-savant-1.4";
   applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider), oSeries, strictLevels);
   return body;
 }
