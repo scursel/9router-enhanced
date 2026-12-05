@@ -103,7 +103,7 @@ export const MODEL_CAPABILITIES = {
   // ("Thinking cannot be disabled"); low/medium/high/xhigh/max all return 200. max_output_tokens 200000+ is
   // accepted but unmeasured - contextWindow is the provider-measured value (200k), maxOutput left at the
   // generic default rather than invent a cap.
-  "subq-savant-1.4": { reasoning: true, thinkingCanDisable: false, thinkingLevels: ["low", "medium", "high", "xhigh", "max"], contextWindow: 200000 },
+  "subq-savant-1.4": { reasoning: true, thinkingCanDisable: false, thinkingLevels: ["low", "high", "max"], contextWindow: 4000000 },
   "sensenova-6.8-flash-lite": {
     vision: true,
     reasoning: true,
