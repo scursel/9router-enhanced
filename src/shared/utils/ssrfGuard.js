@@ -200,7 +200,11 @@ export async function assertPublicUrlResolved(rawUrl) {
 function isTrustedOrigin(rawUrl, trustedOrigins) {
   if (!trustedOrigins.length) return false;
   try {
-    return trustedOrigins.includes(new URL(rawUrl).origin);
+    const parsed = new URL(rawUrl);
+    if (parsed.origin === "null" || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+      return false;
+    }
+    return trustedOrigins.includes(parsed.origin);
   } catch {
     return false;
   }

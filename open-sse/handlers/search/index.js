@@ -61,7 +61,11 @@ function successResult(data) {
 /** Origin of the deployment-configured endpoint, which may legitimately be internal. */
 function configuredOrigin(providerConfig) {
   try {
-    return [new URL(providerConfig.baseUrl).origin];
+    const parsed = new URL(providerConfig.baseUrl);
+    if (parsed.origin === "null" || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+      return [];
+    }
+    return [parsed.origin];
   } catch {
     return [];
   }

@@ -145,7 +145,8 @@ async function* promptSession(prompt, key, signal, model) {
       } else if (packet.id === RPC_INITIALIZE) {
         send({ id: RPC_NEW_SESSION, method: "session/new", params: { cwd, mcpServers: [] } });
       } else if (packet.id === RPC_NEW_SESSION) {
-        sessionId = packet.result.sessionId;
+        sessionId = packet.result?.sessionId;
+        if (!sessionId) throw fail("Vibe did not return a sessionId", 502);
         if (model === "default") sendPrompt();
         else send({ id: RPC_SET_MODEL, method: "session/set_config_option", params: { sessionId, configId: "model", value: model } });
       } else if (packet.id === RPC_SET_MODEL) {
@@ -155,9 +156,9 @@ async function* promptSession(prompt, key, signal, model) {
       } else if (packet.id === RPC_PROMPT) {
         if (packet.result?.stopReason !== CLAUDE_STOP.END_TURN) throw fail("Incomplete Vibe response", 502);
         return;
-      } else if (packet.method === "session/update" && packet.params.sessionId === sessionId) {
-        const update = packet.params.update;
-        if (update.sessionUpdate === "agent_message_chunk" && update.content?.type === "text") yield update.content.text;
+      } else if (packet.method === "session/update" && packet.params?.sessionId === sessionId) {
+        const update = packet.params?.update;
+        if (update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text") yield update.content.text;
       }
     }
   } finally {
