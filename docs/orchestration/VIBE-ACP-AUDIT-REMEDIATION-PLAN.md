@@ -81,10 +81,10 @@
 
 **Arquivos:** `open-sse/providers/registry/index.js`, `tests/__baseline__/providers-baseline.json`.
 
-- [ ] Mover `p160,` da primeira posição do array para logo após `p159,` (import já está na posição certa).
-- [ ] Confirmar com `rg -n 'REGISTRY\s*\[\s*0|REGISTRY\.at\(0\)' --glob '!*.md'` que nada depende da posição (a auditoria não achou dependência).
-- [ ] **Regenerar o snapshot de providers no mesmo commit** — a ordem do array muda a ordem das chaves do JSON do snapshot (comparação byte a byte). Gate `verify-providers` verde.
-- [ ] Commit.
+- [x] Mover `p160,` da primeira posição do array para logo após `p159,` (import já está na posição certa).
+- [x] Confirmar com `rg -n 'REGISTRY\s*\[\s*0|REGISTRY\.at\(0\)' --glob '!*.md'` que nada depende da posição (a auditoria não achou dependência).
+- [x] **Regenerar o snapshot de providers no mesmo commit** — a ordem do array muda a ordem das chaves do JSON do snapshot (comparação byte a byte). Gate `verify-providers` verde.
+- [x] Commit.
 
 ## Tarefa 3 — `docs(agents): align open-sse AGENTS.md with registry-co-located models`
 

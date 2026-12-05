@@ -158,7 +158,6 @@ import p159 from "./orcarouter.js";
 import p160 from "./mistral-vibe.js";
 
 export default [
-  p160,
   p0,
   p1,
   p2,
@@ -311,4 +310,5 @@ export default [
   p157,
   p158,
   p159,
+  p160,
 ];
