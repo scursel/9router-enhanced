@@ -71,8 +71,18 @@ function pricingFromCatalogCost(cost) {
 export async function getPricingForModel(provider, model) {
   if (!model) return null;
   const userPricing = await getUserPricing();
-  const { getPricingForModel: resolveConst } = await import("open-sse/providers/pricing.js");
-  const resolved = resolveConst(provider, model);
+  const { getPricingForModel: resolveConst, PROVIDER_PRICING, isFreeModel } = await import("open-sse/providers/pricing.js");
+  // A hand-written gateway price and a free namespace stay authoritative; next
+  // comes the list price synced daily from models.dev, so a price change upstream
+  // needs no code change; the static tables remain the fallback.
+  let resolved = (provider && PROVIDER_PRICING[provider]?.[model]) || null;
+  if (!resolved && !isFreeModel(model)) {
+    try {
+      const { getCatalogPricing } = await import("open-sse/providers/catalogOverride.js");
+      resolved = getCatalogPricing(provider, model) || null;
+    } catch {}
+  }
+  if (!resolved) resolved = resolveConst(provider, model) || null;
 
   // Merge user overrides over built-in defaults so a flat-rate override (e.g. from
   // PricingModal) does not silently strip `long_context` unless explicitly replaced.

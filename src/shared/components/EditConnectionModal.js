@@ -9,6 +9,8 @@ import Badge from "@/shared/components/Badge";
 import Toggle from "@/shared/components/Toggle";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider, AI_PROVIDERS } from "@/shared/constants/providers";
 import Select from "@/shared/components/Select";
+import AzureDeploymentPoolFields from "@/shared/components/AzureDeploymentPoolFields";
+import { getAzureDeploymentPool, parseAzureDeploymentNames } from "open-sse/providers/azureDeployment.js";
 import {
   hasLocalBalanceConfigured,
   validateLocalBalancePatch,
@@ -42,7 +44,7 @@ function buildInitialLocalBalance(connection) {
   };
 }
 
-function EditConnectionModalBody({ connection, onSave, onClose }) {
+function EditConnectionModalBody({ connection, onSave, onClose, onReconnect }) {
   const psd = connection?.providerSpecificData || {};
   const providerCfg = AI_PROVIDERS?.[connection?.provider];
 
@@ -55,8 +57,11 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
     azureEndpoint: connection?.provider === "azure" ? (psd.azureEndpoint || "") : "",
     apiVersion: connection?.provider === "azure" ? (psd.apiVersion || "2024-10-01-preview") : "2024-10-01-preview",
     deployment: connection?.provider === "azure" ? (psd.deployment || "") : "",
+    deploymentMode: connection?.provider === "azure" && psd.deploymentMode === "pool" ? "pool" : "fixed",
+    deploymentNames: connection?.provider === "azure" ? getAzureDeploymentPool(psd).join(", ") : "",
     organization: connection?.provider === "azure" ? (psd.organization || "") : "",
   }));
+  const azurePool = parseAzureDeploymentNames(azureData.deploymentNames);
   const [cloudflareData, setCloudflareData] = useState(() => ({
     accountId: connection?.provider === "cloudflare-ai" ? (psd.accountId || "") : "",
   }));
@@ -310,6 +315,9 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
           azureEndpoint: azureData.azureEndpoint,
           apiVersion: azureData.apiVersion,
           deployment: azureData.deployment,
+          deploymentMode: azureData.deploymentMode,
+          ...(azureData.deploymentMode === "pool" ? { enabledModels: azurePool } : {}),
+          ...(azureData.deploymentMode === "fixed" && connection.providerSpecificData?.deploymentMode === "pool" ? { enabledModels: [] } : {}),
           organization: azureData.organization,
         });
       }
@@ -415,6 +423,7 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
                 placeholder="2024-10-01-preview"
                 hint="Azure OpenAI API version to use"
               />
+              <AzureDeploymentPoolFields data={azureData} onChange={setAzureData} />
               <Input
                 label="Organization"
                 value={azureData.organization}
@@ -727,6 +736,11 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
             <Button onClick={handleTest} variant="secondary" disabled={testing}>
               {testing ? "Testing..." : "Test Connection"}
             </Button>
+            {isOAuth && onReconnect && (
+              <Button onClick={() => onReconnect(connection)} variant="secondary" icon="sync" disabled={saving}>
+                Reconnect
+              </Button>
+            )}
             {testResult && (
               <Badge variant={testResult === "success" ? "success" : "error"}>
                 {testResult === "success" ? "Valid" : "Failed"}
@@ -740,14 +754,14 @@ function EditConnectionModalBody({ connection, onSave, onClose }) {
         )}
 
         <div className="flex gap-2">
-          <Button onClick={handleSubmit} fullWidth disabled={saving}>{saving ? "Saving..." : "Save"}</Button>
+          <Button onClick={handleSubmit} fullWidth disabled={saving || (isAzure && azureData.deploymentMode === "pool" && !azurePool.length)}>{saving ? "Saving..." : "Save"}</Button>
           <Button onClick={onClose} variant="ghost" fullWidth>Cancel</Button>
         </div>
       </div>
   );
 }
 
-export default function EditConnectionModal({ isOpen, connection, onSave, onClose }) {
+export default function EditConnectionModal({ isOpen, connection, onSave, onClose, onReconnect }) {
   if (!connection) return null;
 
   return (
@@ -758,6 +772,7 @@ export default function EditConnectionModal({ isOpen, connection, onSave, onClos
           connection={connection}
           onSave={onSave}
           onClose={onClose}
+          onReconnect={onReconnect}
         />
       )}
     </Modal>
@@ -782,4 +797,6 @@ EditConnectionModal.propTypes = {
   })),
   onSave: PropTypes.func.isRequired,
   onClose: PropTypes.func.isRequired,
+  /** Re-runs the provider's OAuth login and refreshes this connection's tokens in place */
+  onReconnect: PropTypes.func,
 };

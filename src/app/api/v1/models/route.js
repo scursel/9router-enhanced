@@ -28,6 +28,7 @@ import { getCatalogCost, getCatalogLifecycle } from "open-sse/providers/catalogO
 import { makeComboMemberResolver } from "@/shared/utils/comboMemberResolver";
 import { LIVE_CATALOG_PROVIDERS, readListedCapabilities } from "@/shared/utils/importProviderModels";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
+import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
 // credentials carry the provider id so qoderModels picks the right region's
@@ -507,6 +508,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       const providerModels = PROVIDER_MODELS[staticAlias] || [];
       const isCompatibleProvider =
         isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId);
+      const catalogProvider = isCompatibleProvider ? outputAlias : providerId;
 
       // Build kind lookup for static models so we can filter even when only IDs are exposed
       const staticModelKindById = new Map(
@@ -533,11 +535,11 @@ export async function buildModelsList(kindFilter, options = {}) {
       };
       const accountViews = providerConnections.map((c) => {
         const raw = c?.providerSpecificData?.enabledModels;
-        const enabled = Array.isArray(raw)
-          ? raw
-              .filter((id) => typeof id === "string" && id.trim() !== "")
-              .map((id) => id.trim())
-          : [];
+        const pooled = providerId === "azure" ? getAzureDeploymentPool(c?.providerSpecificData) : [];
+        const combined = [...(Array.isArray(raw) ? raw : []), ...pooled];
+        const enabled = combined
+          .filter((id) => typeof id === "string" && id.trim() !== "")
+          .map((id) => id.trim());
         const catalogModels = Array.isArray(c?.modelCatalog?.models) ? c.modelCatalog.models : [];
         const available = new Set();
         const unavailable = new Set();
@@ -891,7 +893,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         // dynamically-discovered LLM models still surface vision/reasoning/search/tools.
         const liveCaps = liveCapabilitiesById.get(modelId);
         const serviceCaps = capabilitiesFromServiceKind(customKind || liveKind);
-        const baseCaps = liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId) : null);
+        const baseCaps = liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId, catalogProvider) : null);
         const caps = kind === LLM_KIND || allowAsLlm
           ? { ...baseCaps, ...readMetadata(modelId) }
           : baseCaps;
@@ -937,7 +939,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           // (often just { tools: true }), so fill the gaps from the static
           // table rather than emitting null and leaving clients to guess.
           if (!Number.isFinite(contextWindow) || !Number.isFinite(maxOutput)) {
-            const fallback = getCapabilitiesForModel(providerId, modelId);
+            const fallback = getCapabilitiesForModel(providerId, modelId, catalogProvider);
             if (!Number.isFinite(contextWindow)) contextWindow = fallback.contextWindow;
             if (!Number.isFinite(maxOutput)) maxOutput = fallback.maxOutput;
           }
@@ -948,7 +950,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           // per-model table. Omitted when the model has no reasoning.
           const thinkingCaps = typeof caps?.reasoning === "boolean"
             ? caps
-            : { ...getCapabilitiesForModel(providerId, modelId), ...caps };
+            : { ...getCapabilitiesForModel(providerId, modelId, catalogProvider), ...caps };
           const thinkingLevels = getThinkingLevels(providerId, modelId, thinkingCaps);
           if (Array.isArray(thinkingLevels) && thinkingLevels.length > 0) model.thinking_levels = thinkingLevels;
         }

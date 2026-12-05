@@ -1,36 +1,22 @@
 "use client";
 
-import { useState, useEffect, useRef, useSyncExternalStore } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Card, Button, Toggle, Input } from "@/shared/components";
 import Modal, { ConfirmModal } from "@/shared/components/Modal";
 import LanguageSwitcher from "@/shared/components/LanguageSwitcher";
 import { useTheme } from "@/shared/hooks/useTheme";
 import { cn } from "@/shared/utils/cn";
 import { APP_CONFIG } from "@/shared/constants/config";
-import { LOCALE_COOKIE, normalizeLocale } from "@/i18n/config";
+import { getPreferredLocale } from "@/i18n/preference";
 import { LOCALE_FLAGS } from "@/shared/constants/locales";
 import AutoModelImportCard from "./AutoModelImportCard";
 
-function getLocaleFromCookie() {
-  if (typeof document === "undefined") return "en";
-  const cookie = document.cookie
-    .split(";")
-    .find((c) => c.trim().startsWith(`${LOCALE_COOKIE}=`));
-  const value = cookie ? decodeURIComponent(cookie.split("=")[1]) : "en";
-  return normalizeLocale(value);
-}
-
-const subscribeToNothing = () => () => {};
-
 export default function ProfilePage() {
   const { theme, setTheme, isDark } = useTheme();
-  // The server cannot see the locale cookie here, so it renders "en". Reading the
-  // cookie in a useState initializer made the client's first render differ (the
-  // flag below) and React reported a hydration mismatch for every non-English
-  // user. useSyncExternalStore hydrates with the server value, then switches.
-  const cookieLocale = useSyncExternalStore(subscribeToNothing, getLocaleFromCookie, () => "en");
-  const [chosenLocale, setLocale] = useState(null);
-  const locale = chosenLocale ?? cookieLocale;
+  const [locale, setLocale] = useState("en");
+  useEffect(() => {
+    setLocale(getPreferredLocale());
+  }, []);
   const [langOpen, setLangOpen] = useState(false);
   const [shutdownOpen, setShutdownOpen] = useState(false);
   const [isShuttingDown, setIsShuttingDown] = useState(false);

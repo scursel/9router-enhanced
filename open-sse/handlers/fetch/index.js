@@ -2,6 +2,7 @@
 // Returns normalized shape across all providers
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
 import { buildCommandCodeWebHeaders } from "../../providers/commandcodeWebSearch.js";
+import firecrawl from "../../providers/registry/firecrawl.js";
 
 const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_FORMAT = "markdown";
@@ -101,7 +102,7 @@ export async function handleFetchCore({ url, format, maxCharacters, provider, pr
   }
 
   const fmt = format || DEFAULT_FORMAT;
-  const formats = providerConfig?.formats;
+  const formats = provider === "firecrawl" ? firecrawl.fetchConfig.formats : providerConfig?.formats;
   if (Array.isArray(formats) && formats.length && !formats.includes(fmt)) {
     // Account fallback also classifies error text; do not echo untrusted input.
     return {
@@ -208,7 +209,7 @@ async function runFirecrawl({ url, fmt, timeoutMs, apiKey, maxCharacters, costPe
     };
   }
   const upstreamStart = Date.now();
-  const endpoint = baseUrl || "https://api.firecrawl.dev/v2/scrape";
+  const endpoint = baseUrl || firecrawl.fetchConfig.baseUrl;
   const r = await tryFetch(endpoint, {
     method: "POST",
     headers: {

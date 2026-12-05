@@ -63,50 +63,19 @@ function groupByProviderStable(connections) {
   return Array.from(seen.values()).flat();
 }
 
-function getEarliestResetTime(connection, quotaData) {
-  const resetTimes = (quotaData[connection.id]?.quotas || [])
-    .map((quota) =>
-      quota.resetAt
-        ? new Date(quota.resetAt).getTime()
-        : Number.POSITIVE_INFINITY,
-    )
-    .filter((time) => Number.isFinite(time));
-  return resetTimes.length > 0
-    ? Math.min(...resetTimes)
-    : Number.POSITIVE_INFINITY;
+export function getEarliestQuotaResetTime(quotas = []) {
+  return quotas.reduce((earliest, { resetAt }) => {
+    const time = resetAt ? new Date(resetAt).getTime() : NaN;
+    return Number.isFinite(time) ? Math.min(earliest, time) : earliest;
+  }, Number.POSITIVE_INFINITY);
 }
 
-function groupByProviderThenExpiry(connections, quotaData) {
-  const groups = new Map();
-  for (const conn of connections) {
-    const key = conn.provider || "";
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(conn);
-  }
-
-  return Array.from(groups.entries())
-    .map(([provider, accounts]) => {
-      const sortedAccounts = [...accounts].sort((a, b) => {
-        const expiryDiff =
-          getEarliestResetTime(a, quotaData) - getEarliestResetTime(b, quotaData);
-        if (expiryDiff !== 0) return expiryDiff;
-        return (getConnectionLabel(a) || "").localeCompare(
-          getConnectionLabel(b) || "",
-        );
-      });
-      return {
-        provider,
-        accounts: sortedAccounts,
-        groupExpiry: Math.min(
-          ...sortedAccounts.map((account) => getEarliestResetTime(account, quotaData)),
-        ),
-      };
-    })
-    .sort((a, b) => {
-      if (a.groupExpiry !== b.groupExpiry) return a.groupExpiry - b.groupExpiry;
-      return a.provider.localeCompare(b.provider);
-    })
-    .flatMap((group) => group.accounts);
+export function getQuotaAvailability(quotas = []) {
+  const measured = quotas.filter((quota) => !quota.unlimited && quota.total > 0 && Number.isFinite(quota.used));
+  if (measured.length === 0) return "unknown";
+  return measured.some(({ used, total }) => calculatePercentage(used, total) <= DEPLETED_QUOTA_THRESHOLD)
+    ? "depleted"
+    : "available";
 }
 
 export function sortVisibleConnections(
@@ -131,8 +100,18 @@ export function sortVisibleConnections(
     });
   }
 
-  if (expiringFirst) return groupByProviderThenExpiry(connections, quotaData);
-  return groupByProviderStable(connections);
+  if (!expiringFirst) return groupByProviderStable(connections);
+
+  return [...connections].sort((a, b) => {
+    const aReset = getEarliestQuotaResetTime(quotaData[a.id]?.quotas);
+    const bReset = getEarliestQuotaResetTime(quotaData[b.id]?.quotas);
+    if (aReset !== bReset) return aReset - bReset;
+    if (!Number.isFinite(aReset)) return 0;
+    return (
+      (a.provider || "").localeCompare(b.provider || "") ||
+      (getConnectionLabel(a) || "").localeCompare(getConnectionLabel(b) || "")
+    );
+  });
 }
 
 export function buildLoadingState(connections) {
