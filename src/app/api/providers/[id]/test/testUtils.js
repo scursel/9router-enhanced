@@ -1,3 +1,4 @@
+import { vibeProxyConfigError } from "open-sse/executors/mistral-vibe.js";
 import { isVibeKey } from "open-sse/services/usage/mistral.js";
 import { getProviderConnectionById, updateProviderConnection } from "@/lib/localDb";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
@@ -1373,9 +1374,22 @@ export async function testSingleConnection(id) {
   const connection = await getProviderConnectionById(id);
   if (!connection) return { valid: false, error: "Connection not found", latencyMs: 0, testedAt: new Date().toISOString() };
 
-  const effectiveProxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+  // Vibe cannot enforce a proxy. Reject the stored config before any network
+  // call, and skip the proxy preflight even when the config is already clear.
+  if (connection.provider === "mistral-vibe") {
+    const proxyError = vibeProxyConfigError(connection.providerSpecificData);
+    if (proxyError) {
+      const testedAt = new Date().toISOString();
+      await updateProviderConnection(id, { testStatus: "error", lastError: proxyError, lastErrorAt: testedAt });
+      return { valid: false, error: proxyError, latencyMs: 0, testedAt };
+    }
+  }
 
-  if (effectiveProxy.connectionProxyEnabled && effectiveProxy.connectionProxyUrl && !effectiveProxy.vercelRelayUrl) {
+  const effectiveProxy = connection.provider === "mistral-vibe"
+    ? null
+    : await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+
+  if (effectiveProxy?.connectionProxyEnabled && effectiveProxy.connectionProxyUrl && !effectiveProxy.vercelRelayUrl) {
     const proxyResult = await testProxyUrl({ proxyUrl: effectiveProxy.connectionProxyUrl });
     if (!proxyResult.ok) {
       const proxyError = proxyResult.error || `Proxy test failed with status ${proxyResult.status}`;

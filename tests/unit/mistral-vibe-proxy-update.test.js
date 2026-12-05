@@ -7,6 +7,7 @@ const originalDataDir = process.env.DATA_DIR;
 let tempDir;
 let db;
 let PUT;
+let testSingleConnection;
 
 beforeAll(async () => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-vibe-proxy-put-"));
@@ -15,6 +16,7 @@ beforeAll(async () => {
   db = await import("@/lib/db/index.js");
   await db.initDb();
   ({ PUT } = await import("@/app/api/providers/[id]/route.js"));
+  ({ testSingleConnection } = await import("@/app/api/providers/[id]/test/testUtils.js"));
 });
 
 afterAll(() => {
@@ -70,5 +72,38 @@ describe("PUT /api/providers/[id] mistral-vibe proxy recovery", () => {
     const res = await PUT(req({ connectionProxyEnabled: false }), params(conn.id));
     expect(res.status).toBe(400);
     expect((await db.getProviderConnectionById(conn.id)).providerSpecificData.proxyPoolId).toBe("pool-1");
+  });
+});
+
+describe("POST /api/providers/[id]/test mistral-vibe proxy guard", () => {
+  it("returns invalid with the proxy message and does not call whoami", async () => {
+    const conn = await seedLegacy();
+    const result = await testSingleConnection(conn.id);
+    expect(result.valid).toBe(false);
+    expect(result.error).toBe("Vibe ACP cannot enforce this proxy configuration");
+    const saved = await db.getProviderConnectionById(conn.id);
+    expect(saved.testStatus).toBe("error");
+    expect(saved.lastError).toBe(result.error);
+  });
+
+  it("rejects a proxy pool before resolving it", async () => {
+    const conn = await seedLegacy({ connectionProxyEnabled: false, proxyPoolId: "missing-pool" });
+    const result = await testSingleConnection(conn.id);
+    expect(result.valid).toBe(false);
+    expect(result.error).toBe("Vibe ACP cannot enforce this proxy configuration");
+  });
+
+  it("checks the plan key directly when no proxy is stored", async () => {
+    const conn = await db.createProviderConnection({
+      provider: "mistral-vibe",
+      authType: "apikey",
+      name: "clean",
+      apiKey: "fixture-key",
+      providerSpecificData: {},
+    });
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ plan_type: "CHAT" }), { status: 200 }));
+    const result = await testSingleConnection(conn.id);
+    expect(result.valid).toBe(true);
+    expect(result.error).toBeNull();
   });
 });

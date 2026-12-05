@@ -1,4 +1,4 @@
-import { hasIncompatibleVibeProxy, VIBE_PROXY_ERROR } from "open-sse/executors/mistral-vibe.js";
+import { vibeProxyConfigError } from "open-sse/executors/mistral-vibe.js";
 import { isVibeKey } from "open-sse/services/usage/mistral.js";
 import { NextResponse } from "next/server";
 import { ACCEPT_ENCODING } from "open-sse/utils/zstdCompat.js";
@@ -111,8 +111,9 @@ export async function POST(request) {
   try {
     const body = await request.json();
     const provider = normalizeProviderId(body.provider);
-    if (provider === "mistral-vibe" && [body, body.providerSpecificData].some(hasIncompatibleVibeProxy)) {
-      return NextResponse.json({ error: VIBE_PROXY_ERROR }, { status: 400 });
+    if (provider === "mistral-vibe") {
+      const proxyError = vibeProxyConfigError(body, body.providerSpecificData);
+      if (proxyError) return NextResponse.json({ error: proxyError }, { status: 400 });
     }
     const { apiKey, providerSpecificData } = body;
 

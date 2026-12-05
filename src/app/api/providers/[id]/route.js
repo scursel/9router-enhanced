@@ -1,4 +1,4 @@
-import { hasIncompatibleVibeProxy, VIBE_PROXY_ERROR } from "open-sse/executors/mistral-vibe.js";
+import { vibeProxyConfigError } from "open-sse/executors/mistral-vibe.js";
 import { isVibeKey } from "open-sse/services/usage/mistral.js";
 import { NextResponse } from "next/server";
 import {
@@ -129,7 +129,7 @@ function resultingVibeConfig(existing, body, providerSpecificData) {
   return merged;
 }
 
-const VIBE_PROXY_RECOVERY = `${VIBE_PROXY_ERROR}. Clear connectionProxyEnabled (set false), proxyPoolId (null), strictProxy, vercelRelayUrl, and connectionProxyPoolId, then update again.`;
+const VIBE_PROXY_RECOVERY_HINT = "Clear connectionProxyEnabled (set false), proxyPoolId (null), strictProxy, vercelRelayUrl, and connectionProxyPoolId, then update again.";
 
 // GET /api/providers/[id] - Get single connection
 export async function GET(request, { params }) {
@@ -261,8 +261,9 @@ export async function PUT(request, { params }) {
     }
 
     if (existing.provider === "mistral-vibe") {
-      if (hasIncompatibleVibeProxy(resultingVibeConfig(existing, body, providerSpecificData))) {
-        return NextResponse.json({ error: VIBE_PROXY_RECOVERY }, { status: 400 });
+      const proxyError = vibeProxyConfigError(resultingVibeConfig(existing, body, providerSpecificData));
+      if (proxyError) {
+        return NextResponse.json({ error: `${proxyError}. ${VIBE_PROXY_RECOVERY_HINT}` }, { status: 400 });
       }
       if (apiKey !== undefined && !await isVibeKey(apiKey)) {
         return NextResponse.json({ error: "A Mistral Vibe plan key is required" }, { status: 400 });

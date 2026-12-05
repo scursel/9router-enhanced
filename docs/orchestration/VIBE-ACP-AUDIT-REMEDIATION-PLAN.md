@@ -164,9 +164,9 @@
 
 **Arquivos:** `src/app/api/providers/route.js`, `src/app/api/providers/[id]/route.js`, `src/app/api/providers/validate/route.js`, `src/app/api/providers/[id]/test/testUtils.js`, local do helper.
 
-- [ ] Helper único (exportado junto às funções de checagem do provider) que avalia os candidatos a config e devolve erro ou null; rotas de create/update/validate chamam.
-- [ ] **Rota de teste HTTP 200 (bloqueador da auditoria):** o teste de conexão (`testSingleConnection`, resposta 200 com corpo JSON) também aplica a guarda: config de proxy numa conexão mistral-vibe → resultado inválido com a mensagem de proxy, em vez de proxyar o whoami. O **preflight de proxy do testUtils** (testUtils:1376-87, `resolveConnectionProxyConfig` + `testProxyUrl`) é pulado para mistral-vibe antes de qualquer chamada.
-- [ ] Testes de rota existentes continuam verdes (a brecha de comportamento fechou na Tarefa 9 — este commit é dedup + cobertura da rota de teste). Suíte + gates verdes; commit.
+- [x] Helper único (exportado junto às funções de checagem do provider) que avalia os candidatos a config e devolve erro ou null; rotas de create/update/validate chamam.
+- [x] **Rota de teste HTTP 200 (bloqueador da auditoria):** o teste de conexão (`testSingleConnection`, resposta 200 com corpo JSON) também aplica a guarda: config de proxy numa conexão mistral-vibe → resultado inválido com a mensagem de proxy, em vez de proxyar o whoami. O **preflight de proxy do testUtils** (testUtils:1376-87, `resolveConnectionProxyConfig` + `testProxyUrl`) é pulado para mistral-vibe antes de qualquer chamada.
+- [x] Testes de rota existentes continuam verdes (a brecha de comportamento fechou na Tarefa 9 — este commit é dedup + cobertura da rota de teste). Suíte + gates verdes; commit.
 
 ## Tarefa 13 — `refactor(mistral-vibe): name the ACP JSON-RPC request ids`
 

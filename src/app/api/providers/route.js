@@ -1,4 +1,4 @@
-import { hasIncompatibleVibeProxy, VIBE_PROXY_ERROR } from "open-sse/executors/mistral-vibe.js";
+import { vibeProxyConfigError } from "open-sse/executors/mistral-vibe.js";
 import { isVibeKey } from "open-sse/services/usage/mistral.js";
 import { NextResponse } from "next/server";
 import {
@@ -95,15 +95,17 @@ export async function POST(request) {
     const provider = normalizeProviderId(body.provider);
     let apiKey = body.apiKey;
     const { name, displayName, priority, globalPriority, defaultModel, testStatus } = body;
-    if (provider === "mistral-vibe" && [body, body.providerSpecificData].some(hasIncompatibleVibeProxy)) {
-      return NextResponse.json({ error: VIBE_PROXY_ERROR }, { status: 400 });
+    if (provider === "mistral-vibe") {
+      const proxyError = vibeProxyConfigError(body, body.providerSpecificData);
+      if (proxyError) return NextResponse.json({ error: proxyError }, { status: 400 });
     }
     if (provider === "mistral-vibe" && body.sourceConnectionId) {
       const source = await getProviderConnectionById(body.sourceConnectionId);
       if (source?.provider !== "mistral" || !source.isActive || !source.apiKey) {
         return NextResponse.json({ error: "Select an active Mistral connection" }, { status: 400 });
       }
-      if (hasIncompatibleVibeProxy(source.providerSpecificData)) return NextResponse.json({ error: VIBE_PROXY_ERROR }, { status: 400 });
+      const sourceProxyError = vibeProxyConfigError(source.providerSpecificData);
+      if (sourceProxyError) return NextResponse.json({ error: sourceProxyError }, { status: 400 });
       apiKey = source.apiKey;
     }
     if (provider === "mistral-vibe" && (!apiKey || !await isVibeKey(apiKey))) {

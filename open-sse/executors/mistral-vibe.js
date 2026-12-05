@@ -33,6 +33,12 @@ export function hasIncompatibleVibeProxy(options) {
     (options?.proxyPoolId && options.proxyPoolId !== "__none__") || options?.connectionProxyPoolId);
 }
 
+// One answer for every route: the error string when any candidate carries a
+// proxy Vibe cannot enforce, otherwise null.
+export function vibeProxyConfigError(...candidates) {
+  return candidates.some(hasIncompatibleVibeProxy) ? VIBE_PROXY_ERROR : null;
+}
+
 // The CLI stores immutable plugin packages under VIBE_HOME, including read-only directories.
 async function makeDirectoriesRemovable(directory) {
   await chmod(directory, 0o700);
@@ -159,7 +165,8 @@ export class MistralVibeExecutor extends BaseExecutor {
     const wrap = response => ({ response, url: registry.transport.baseUrl, headers: {}, transformedBody: { model } });
     const error = (message, status) => wrap(Response.json({ error: { message } }, { status }));
     signal?.throwIfAborted();
-    if ([proxyOptions, credentials?.providerSpecificData].some(hasIncompatibleVibeProxy)) return error(VIBE_PROXY_ERROR, 400);
+    const proxyError = vibeProxyConfigError(proxyOptions, credentials?.providerSpecificData);
+    if (proxyError) return error(proxyError, 400);
     const messages = body?.messages;
     if (!registry.models.some(entry => entry.id === model) || body?.tools?.length || !Array.isArray(messages) || !messages.length ||
         messages.some(m => !m || ![ROLE.SYSTEM, ROLE.DEVELOPER, ROLE.USER, ROLE.ASSISTANT].includes(m.role) ||
