@@ -117,8 +117,97 @@ it("times out plan verification on its own when the caller signal stays open", a
   const started = Date.now();
   const { response } = await executor.execute({ ...options, signal: controller.signal });
   expect(controller.signal.aborted).toBe(false);
-  expect(response.status).toBe(502);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: { message: "Mistral plan verification unavailable" } });
   expect(Date.now() - started).toBeLessThan(5000);
+});
+
+it("reports plan verification outages as 503", async () => {
+  vi.stubGlobal("fetch", async () => new Response("down", { status: 500 }));
+  const { response } = await executor.execute(options);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: { message: "Mistral plan verification unavailable" } });
+});
+
+async function runFixture(script, extra = {}) {
+  const dir = await mkdtemp(path.join(tmpdir(), "vibe-fail-"));
+  const binary = path.join(dir, "fixture");
+  await writeFile(binary, `#!${process.execPath}
+const send = o => console.log(JSON.stringify(o));
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const packet = JSON.parse(line);
+  ${script}
+});
+`, { mode: 0o700 });
+  try {
+    vi.stubEnv("VIBE_ACP_BIN", binary);
+    vi.stubGlobal("fetch", async () => Response.json({ plan_type: "CHAT" }));
+    return await executor.execute({ ...options, ...extra });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+it("reports a model the CLI did not select", async () => {
+  const { response } = await runFixture(`
+    if (packet.id === 4) return send({ id: packet.id, result: { configOptions: [{ id: "model", currentValue: "other" }] } });
+    send({ id: packet.id, result: { sessionId: "s" } });
+  `, { model: "deepseek-v4-1-flash-1017" });
+  expect(response.status).toBe(502);
+  expect(await response.json()).toEqual({ error: { message: "Vibe did not select the requested model" } });
+});
+
+it("reports an RPC error while selecting the model", async () => {
+  const { response } = await runFixture(`
+    if (packet.id === 4) return send({ id: packet.id, error: { code: -32603, message: "no such model" } });
+    send({ id: packet.id, result: { sessionId: "s" } });
+  `, { model: "deepseek-v4-1-flash-1017" });
+  expect(response.status).toBe(502);
+  expect(await response.json()).toEqual({ error: { message: "Vibe rejected the model selection" } });
+});
+
+it("reports an unexpected stop reason", async () => {
+  const { response } = await runFixture(`
+    if (packet.id === 3) return send({ id: packet.id, result: { stopReason: "max_tokens" } });
+    send({ id: packet.id, result: { sessionId: "s" } });
+  `);
+  expect(response.status).toBe(502);
+  expect(await response.json()).toEqual({ error: { message: "Incomplete Vibe response" } });
+});
+
+it("reports a session that dies before the first chunk", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "vibe-die-"));
+  const binary = path.join(dir, "fixture");
+  await writeFile(binary, `#!${process.execPath}\nprocess.exit(0);\n`, { mode: 0o700 });
+  try {
+    vi.stubEnv("VIBE_ACP_BIN", binary);
+    vi.stubGlobal("fetch", async () => Response.json({ plan_type: "CHAT" }));
+    const { response } = await executor.execute(options);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: { message: "Vibe ACP unavailable or session interrupted" } });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("reports a session that dies after the first chunk on the stream error", async () => {
+  const { response } = await runFixture(`
+    if (packet.id === 3) {
+      send({ method: "session/update", params: { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hello" } } } });
+      setTimeout(() => process.exit(0), 30);
+      return;
+    }
+    send({ id: packet.id, result: { sessionId: "s" } });
+  `, { stream: true });
+  expect(response.status).toBe(200);
+  const reader = response.body.getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toContain("hello");
+  await expect(reader.read()).rejects.toMatchObject({
+    status: 502,
+    message: "Vibe ACP unavailable or session interrupted",
+  });
+});
+
+it("reports a rejected ACP request", async () => {
+  const { response } = await runFixture(`send({ id: packet.id, error: { code: -32000, message: "no" } });`);
+  expect(response.status).toBe(502);
+  expect(await response.json()).toEqual({ error: { message: "Vibe ACP rejected the request" } });
 });
 
 it.skipIf(process.platform === "win32")("aborts a pending first chunk even when a descendant holds stdout open", async () => {

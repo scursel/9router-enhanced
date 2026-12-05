@@ -147,4 +147,28 @@ describe("stall abort through pipeWithDisconnect", () => {
     expect(text).toContain('"stream stall timeout"');
     expect(text).toContain("data: [DONE]");
   });
+
+  it("emits a classified stream error with its own status and message", async () => {
+    const ctrl = createStreamController({ provider: "ollama", model: "test" });
+    const upstream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("data: hi\n\n"));
+        controller.error(Object.assign(new Error("Vibe ACP unavailable or session interrupted"), { status: 502 }));
+      },
+    });
+    let seen = null;
+    let status = null;
+    const out = pipeWithDisconnect(
+      { body: upstream },
+      new TransformStream(),
+      ctrl,
+      (message, code = 504) => { seen = message; status = code; return buildStreamErrorBytes(code, message, FORMATS.OPENAI); },
+      5000
+    );
+    const text = await readAll(out);
+    expect(seen).toBe("Vibe ACP unavailable or session interrupted");
+    expect(status).toBe(502);
+    expect(text).toContain("Vibe ACP unavailable or session interrupted");
+    expect(text).not.toContain("upstream connection lost");
+  });
 });

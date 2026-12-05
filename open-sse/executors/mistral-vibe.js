@@ -9,6 +9,12 @@ import { VIBE_STALL_TIMEOUT_MS, VIBE_WHOAMI_TIMEOUT_MS } from "../config/runtime
 // The exported constants are fixed at process start (registry snapshot, pipeline).
 // A positive env override is read again here so a test can shorten the window
 // without re-importing the module (that drops the stubbed fetch).
+function fail(message, status) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
 function positiveMs(name, fallback) {
   const raw = process.env[name];
   if (raw == null || raw === "") return fallback;
@@ -34,7 +40,9 @@ export async function isVibeKey(key, fetcher = fetch, signal = AbortSignal.timeo
   });
   if (!response.ok) {
     if ([401, 403].includes(response.status)) return false;
-    throw new Error("Mistral plan verification unavailable");
+    const unavailable = new Error("Mistral plan verification unavailable");
+    unavailable.status = 503;
+    throw unavailable;
   }
   const plan = (await response.json())?.plan_type;
   return typeof plan === "string" && plan.toUpperCase() === "CHAT";
@@ -106,12 +114,16 @@ async function* promptSession(prompt, key, signal, model) {
     for (;;) {
       const line = await iterator.next();
       armStall();
-      if (line.done || failed) throw new Error("Vibe ACP unavailable or session interrupted");
-      const packet = JSON.parse(line.value);
+      if (line.done || failed) throw fail("Vibe ACP unavailable or session interrupted", 502);
+      let packet;
+      try { packet = JSON.parse(line.value); }
+      catch { throw fail("Vibe ACP unavailable or session interrupted", 502); }
       if (packet.method && packet.id != null) {
         send({ id: packet.id, error: { code: -32601, message: "Client capability unavailable" } });
+      } else if (packet.error && packet.id === 4) {
+        throw fail("Vibe rejected the model selection", 502);
       } else if (packet.error) {
-        throw new Error("Vibe ACP rejected the request");
+        throw fail("Vibe ACP rejected the request", 502);
       } else if (packet.id === 1) {
         send({ id: 2, method: "session/new", params: { cwd, mcpServers: [] } });
       } else if (packet.id === 2) {
@@ -120,10 +132,10 @@ async function* promptSession(prompt, key, signal, model) {
         else send({ id: 4, method: "session/set_config_option", params: { sessionId, configId: "model", value: model } });
       } else if (packet.id === 4) {
         const selected = packet.result?.configOptions?.find(option => option.id === "model");
-        if (selected?.currentValue !== model) throw new Error("Vibe did not select the requested model");
+        if (selected?.currentValue !== model) throw fail("Vibe did not select the requested model", 502);
         sendPrompt();
       } else if (packet.id === 3) {
-        if (packet.result?.stopReason !== CLAUDE_STOP.END_TURN) throw new Error("Incomplete Vibe response");
+        if (packet.result?.stopReason !== CLAUDE_STOP.END_TURN) throw fail("Incomplete Vibe response", 502);
         return;
       } else if (packet.method === "session/update" && packet.params.sessionId === sessionId) {
         const update = packet.params.update;
@@ -180,20 +192,34 @@ export class MistralVibeExecutor extends BaseExecutor {
       let first = true;
       return wrap(new Response(new ReadableStream({
         async pull(controller) {
-          if (!first) next = await session.next();
-          if (next.done) {
-            controller.enqueue(chunk({}, OPENAI_FINISH.STOP));
-            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
-            controller.close();
-          } else {
-            controller.enqueue(chunk(first ? { role: ROLE.ASSISTANT, content: next.value } : { content: next.value }, null));
-            first = false;
+          try {
+            if (!first) next = await session.next();
+            if (next.done) {
+              controller.enqueue(chunk({}, OPENAI_FINISH.STOP));
+              controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+              controller.close();
+            } else {
+              controller.enqueue(chunk(first ? { role: ROLE.ASSISTANT, content: next.value } : { content: next.value }, null));
+              first = false;
+            }
+          } catch (err) {
+            if (signal?.aborted || err?.name === "AbortError" || err?.name === "TimeoutError") {
+              controller.error(err);
+              return;
+            }
+            const surfaced = Number.isInteger(err?.status) ? err : fail(err?.message || "Vibe ACP unavailable or session interrupted", 502);
+            controller.error(surfaced);
           }
         },
         async cancel() { stop.abort(); await session.return(); },
       }), { headers: { "Content-Type": "text/event-stream" } }));
-    } catch {
+    } catch (err) {
       signal?.throwIfAborted();
+      if (err?.name === "AbortError" || err?.name === "TimeoutError") {
+        if (signal?.aborted) throw err;
+        return error("Mistral plan verification unavailable", 503);
+      }
+      if (Number.isInteger(err?.status)) return error(err.message, err.status);
       return error("Mistral Vibe ACP failed. Check the Vibe session and vibe-acp installation.", 502);
     }
   }

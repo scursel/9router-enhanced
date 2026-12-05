@@ -124,11 +124,11 @@
 
 **Arquivos:** `open-sse/executors/mistral-vibe.js`, `tests/unit/mistral-vibe.test.js`.
 
-- [ ] Erros da sessão passam a carregar status: `Mistral plan verification unavailable` → 503; `Vibe did not select the requested model`, `Incomplete Vibe response`, `Vibe ACP rejected the request`, `Vibe ACP unavailable or session interrupted` → 502 com a mensagem específica.
-- [ ] **Erro RPC no `set_config_option` (bloqueador da auditoria):** resposta com `error` no pacote id 4 hoje cai no ramo genérico "rejected the request" (executor:82) — tratar como falha de seleção de modelo com mensagem própria.
-- [ ] **Falhas pós-200 (bloqueador da auditoria):** erros do `session.next()` dentro do `pull()` ocorrem fora do catch do execute (executor:134,147,159) — propagar status/mensagem no erro do ReadableStream para o terminal de erro da pipeline emitir a mensagem real (não o 504 genérico).
-- [ ] No catch do execute: repropagar abort primeiro; mapear erros com status; 502 genérico só como último fallback.
-- [ ] Testes: cada modo de falha com status/mensagem esperados (stub que não seleciona modelo, que responde erro RPC no id 4, que devolve stopReason errado, que morre antes do primeiro chunk, que morre mid-stream). Suíte + gates verdes; commit.
+- [x] Erros da sessão passam a carregar status: `Mistral plan verification unavailable` → 503; `Vibe did not select the requested model`, `Incomplete Vibe response`, `Vibe ACP rejected the request`, `Vibe ACP unavailable or session interrupted` → 502 com a mensagem específica.
+- [x] **Erro RPC no `set_config_option` (bloqueador da auditoria):** resposta com `error` no pacote id 4 hoje cai no ramo genérico "rejected the request" (executor:82) — tratar como falha de seleção de modelo com mensagem própria.
+- [x] **Falhas pós-200 (bloqueador da auditoria):** erros do `session.next()` dentro do `pull()` ocorrem fora do catch do execute (executor:134,147,159) — propagar status/mensagem no erro do ReadableStream para o terminal de erro da pipeline emitir a mensagem real (não o 504 genérico).
+- [x] No catch do execute: repropagar abort primeiro; mapear erros com status; 502 genérico só como último fallback.
+- [x] Testes: cada modo de falha com status/mensagem esperados (stub que não seleciona modelo, que responde erro RPC no id 4, que devolve stopReason errado, que morre antes do primeiro chunk, que morre mid-stream). Suíte + gates verdes; commit.
 
 ## Tarefa 8 — `fix(mistral-vibe): tree-kill the ACP process tree on Windows`
 
