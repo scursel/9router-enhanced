@@ -63,7 +63,7 @@ async function* promptSession(prompt, key, signal, model) {
   let child;
   let closed;
   let lines;
-  let stopped = false;
+  let terminating = null;
   let stallTimer = null;
   const clearStall = () => {
     if (stallTimer) clearTimeout(stallTimer);
@@ -73,31 +73,46 @@ async function* promptSession(prompt, key, signal, model) {
   // cancel(), so the session has to notice silence itself or the private home leaks.
   const armStall = () => {
     clearStall();
-    stallTimer = setTimeout(() => {
-      try { terminate(); } catch { /* the pending read fails; finally removes the home */ }
-    }, positiveMs("VIBE_STALL_TIMEOUT_MS", VIBE_STALL_TIMEOUT_MS));
+    stallTimer = setTimeout(() => { terminate(); }, positiveMs("VIBE_STALL_TIMEOUT_MS", VIBE_STALL_TIMEOUT_MS));
   };
+  // One in-flight kill. Windows taskkill /T is async; POSIX still signals the group.
+  // Callers (abort, stall, finally) share the promise so cleanup waits for the tree.
   function terminate() {
-    if (stopped) return;
-    stopped = true;
-    if (child?.pid && process.platform !== "win32") {
-      try { process.kill(-child.pid, "SIGKILL"); }
-      catch (error) { if (error.code !== "ESRCH") throw error; }
-    } else {
-      child?.kill("SIGKILL");
-    }
-    lines?.close();
-    child?.stdout.destroy();
-    child?.stdin.destroy();
+    if (terminating) return terminating;
+    const pid = child?.pid;
+    terminating = (async () => {
+      if (pid && process.platform === "win32") {
+        await new Promise((resolve) => {
+          const killer = spawn("taskkill", ["/F", "/T", "/PID", String(pid)], { windowsHide: true, stdio: "ignore" });
+          killer.on("error", () => resolve());
+          killer.on("close", () => resolve());
+        });
+      } else if (pid) {
+        try { process.kill(-pid, "SIGKILL"); }
+        catch (error) { if (error.code !== "ESRCH") throw error; }
+      } else {
+        try { child?.kill("SIGKILL"); } catch { /* already gone */ }
+      }
+      try { lines?.close(); } catch { /* already closed */ }
+      child?.stdout?.destroy();
+      child?.stdin?.destroy();
+    })();
+    return terminating;
   }
   try {
     await mkdir(cwd);
     await writeFile(path.join(home, "config.toml"), 'disabled_tools = ["*"]\n', { mode: 0o600 });
     signal.throwIfAborted();
-    child = spawn(process.env.VIBE_ACP_BIN || "vibe-acp", [], {
+    const bin = process.env.VIBE_ACP_BIN || "vibe-acp";
+    // npm's Windows shim is a .cmd. spawn without a shell does not run it, and a
+    // quoted command keeps a path that contains spaces inside one argv.
+    const command = process.platform === "win32" ? `"${String(bin).replaceAll('"', "")}"` : bin;
+    child = spawn(command, [], {
       cwd, env: { HOME: home, VIBE_HOME: home, PATH: process.env.PATH, MISTRAL_API_KEY: key },
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "ignore"],
+      windowsHide: true,
+      shell: process.platform === "win32",
     });
     let failed = false;
     child.on("error", () => { failed = true; });
@@ -145,7 +160,7 @@ async function* promptSession(prompt, key, signal, model) {
   } finally {
     clearStall();
     signal.removeEventListener("abort", terminate);
-    terminate();
+    await terminate();
     await closed;
     await makeDirectoriesRemovable(home);
     await rm(home, { recursive: true, force: true });

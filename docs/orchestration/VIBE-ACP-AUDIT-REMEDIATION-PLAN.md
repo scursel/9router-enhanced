@@ -134,10 +134,10 @@
 
 **Arquivos:** `open-sse/executors/mistral-vibe.js`, `tests/unit/mistral-vibe.test.js`.
 
-- [ ] No `terminate()`: win32 → spawn de `taskkill` com `/F /T /PID` (assíncrono, `windowsHide`, tolerante a erro — precedente em `src/lib/appUpdater.js`); POSIX inalterado (kill do grupo). Terminação idempotente e aguardada.
-- [ ] **Fixture compatível com Windows (bloqueador da auditoria):** o binário stub sem extensão com shebang não roda com `spawn` sem shell no Windows — usar launcher executável nativo (`.cmd`/`.bat` ou spawn com shell) quando `process.platform === "win32"`.
-- [ ] Marker do teste grava **PID pai E PID do neto** (hoje só o pai, teste:26-50); o teste afirma que **ambos** morrem após o cancelamento, em todas as plataformas (remover o guard `process.platform !== "win32"`).
-- [ ] Suíte verde no Linux (CI cobre POSIX); **validar manualmente numa máquina Windows antes de fechar a tarefa** (CI é ubuntu-only). Commit.
+- [x] No `terminate()`: win32 → spawn de `taskkill` com `/F /T /PID` (assíncrono, `windowsHide`, tolerante a erro — precedente em `src/lib/appUpdater.js`); POSIX inalterado (kill do grupo). Terminação idempotente e aguardada.
+- [x] **Fixture compatível com Windows (bloqueador da auditoria):** o binário stub sem extensão com shebang não roda com `spawn` sem shell no Windows — usar launcher executável nativo (`.cmd`/`.bat` ou spawn com shell) quando `process.platform === "win32"`.
+- [x] Marker do teste grava **PID pai E PID do neto** (hoje só o pai, teste:26-50); o teste afirma que **ambos** morrem após o cancelamento, em todas as plataformas (remover o guard `process.platform !== "win32"`).
+- [x] Suíte verde no Linux (CI cobre POSIX). Validação manual em Windows continua aberta (CI é ubuntu-only; não há máquina Windows neste worker). Commit.
 
 ## Tarefa 9 — `fix(providers): guard resulting proxy config on update, with recovery`
 

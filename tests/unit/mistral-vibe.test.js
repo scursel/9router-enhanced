@@ -6,6 +6,21 @@ import { MistralVibeExecutor } from "../../open-sse/executors/mistral-vibe.js";
 
 const options = { model: "default", body: { messages: [{ role: "user", content: "hello" }] }, credentials: { apiKey: "fixture" } };
 const executor = new MistralVibeExecutor();
+
+// A shebang script is not executable under spawn() without a shell on Windows.
+// The launcher is a .cmd there and a mode-700 script everywhere else.
+async function writeAcpLauncher(dir, body) {
+  if (process.platform === "win32") {
+    const script = path.join(dir, "fixture.js");
+    const launcher = path.join(dir, "fixture.cmd");
+    await writeFile(script, body);
+    await writeFile(launcher, `@echo off\r\n"${process.execPath}" "${script}"\r\n`);
+    return launcher;
+  }
+  const binary = path.join(dir, "fixture");
+  await writeFile(binary, `#!${process.execPath}\n${body}`, { mode: 0o700 });
+  return binary;
+}
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 it("rejects Studio keys before starting a session", async () => {
@@ -23,22 +38,20 @@ it("rejects client tool requests before authentication", async () => {
 
 it("terminates ACP and removes its private home when the reader cancels", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "vibe-fixture-"));
-  const binary = path.join(dir, "fixture");
   const marker = path.join(dir, "marker");
-  await writeFile(binary, `#!${process.execPath}
-const fs = require("node:fs");
+  const binary = await writeAcpLauncher(dir, `const fs = require("node:fs");
 const send = o => console.log(JSON.stringify(o));
 require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
   const { id, params } = JSON.parse(line);
   if (id === 4) return send({ id, result: { configOptions: [{ id: "model", currentValue: params.value }] } });
   if (id === 3) {
-    if (process.platform !== "win32") require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { stdio: ["ignore", "inherit", "ignore"] });
-    fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify([process.pid, process.env.HOME]));
+    const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: ["ignore", "inherit", "ignore"] });
+    fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ parent: process.pid, child: child.pid, home: process.env.HOME }));
     fs.mkdirSync(process.env.HOME + "/readonly", { mode: 0o500 });
     send({ method: "session/update", params: {sessionId: "s", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hello" } } } });
   } else send({ id, result: { sessionId: "s" } });
 });
-`, { mode: 0o700 });
+`);
   try {
     vi.stubEnv("VIBE_ACP_BIN", binary);
     vi.stubGlobal("fetch", async () => Response.json({ plan_type: "CHAT" }));
@@ -46,8 +59,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
     const reader = response.body.getReader();
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("hello");
     await reader.cancel();
-    const [pid, home] = JSON.parse(await readFile(marker, "utf8"));
-    expect(() => process.kill(pid, 0)).toThrow();
+    const { parent, child, home } = JSON.parse(await readFile(marker, "utf8"));
+    expect(() => process.kill(parent, 0)).toThrow();
+    expect(() => process.kill(child, 0)).toThrow();
     await expect(access(home)).rejects.toThrow();
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
@@ -210,24 +224,24 @@ it("reports a rejected ACP request", async () => {
   expect(await response.json()).toEqual({ error: { message: "Vibe ACP rejected the request" } });
 });
 
-it.skipIf(process.platform === "win32")("aborts a pending first chunk even when a descendant holds stdout open", async () => {
+it("aborts a pending first chunk even when a descendant holds stdout open", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "vibe-abort-"));
-  const binary = path.join(dir, "fixture");
   const marker = path.join(dir, "ready");
   const controller = new AbortController();
-  try {
-    await writeFile(binary, `#!${process.execPath}
-require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], { stdio: ["ignore", "inherit", "ignore"] });
-require("node:fs").writeFileSync(${JSON.stringify(marker)}, process.env.HOME);
+  const binary = await writeAcpLauncher(dir, `const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: ["ignore", "inherit", "ignore"] });
+require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ parent: process.pid, child: child.pid, home: process.env.HOME }));
 process.stdin.resume();
-`, { mode: 0o700 });
+`);
+  try {
     vi.stubEnv("VIBE_ACP_BIN", binary);
     vi.stubGlobal("fetch", async () => Response.json({ plan_type: "CHAT" }));
     const pending = executor.execute({ ...options, signal: controller.signal });
     await vi.waitFor(() => access(marker));
-    const home = await readFile(marker, "utf8");
+    const { parent, child, home } = JSON.parse(await readFile(marker, "utf8"));
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(() => process.kill(parent, 0)).toThrow();
+    expect(() => process.kill(child, 0)).toThrow();
     await expect(access(home)).rejects.toThrow();
   } finally {
     controller.abort();
