@@ -1,7 +1,7 @@
 import { BaseExecutor } from "./base.js";
 import { randomUUID } from "node:crypto";
 import { PROVIDERS, PROVIDER_OAUTH } from "../config/providers.js";
-import { ANTHROPIC_API_VERSION, OPENAI_COMPAT_BASE, ANTHROPIC_COMPAT_BASE, mergeAnthropicBeta } from "../providers/shared.js";
+import { ANTHROPIC_API_VERSION, OPENAI_COMPAT_BASE, ANTHROPIC_COMPAT_BASE, mergeAnthropicBeta, forwardableClientBeta } from "../providers/shared.js";
 import { resolveOpenAICompatibleApiType } from "../services/provider.js";
 import { OAUTH_ENDPOINTS, buildKimiHeaders, NOUS_ATTRIBUTION } from "../config/appConstants.js";
 import { buildClineHeaders } from "../shared/clineAuth.js";
@@ -272,7 +272,7 @@ export class DefaultExecutor extends BaseExecutor {
     // gateways that would choke on unknown beta flags are left untouched.
     const clientBeta = credentials?.rawHeaders?.["anthropic-beta"];
     if (this.provider === "anthropic" && clientBeta) {
-      headers["Anthropic-Beta"] = mergeAnthropicBeta(headers["Anthropic-Beta"], clientBeta);
+      headers["Anthropic-Beta"] = mergeAnthropicBeta(headers["Anthropic-Beta"], forwardableClientBeta(model, clientBeta));
     } else {
       applyClaudeRequestHeaders(headers, this.provider, model, body, credentials);
     }

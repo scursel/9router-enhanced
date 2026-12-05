@@ -84,7 +84,7 @@ describe("BaseExecutor — caller abort is not a retryable network error", () =>
       credentials: { apiKey: "k" },
       signal: new AbortController().signal,
       log: log(),
-    })).rejects.toThrow("fetch connect timeout");
+    })).rejects.toThrow("Upstream did not send response headers within 10 ms");
     // The timeout is internal: it goes through the 502 retry path, not out as
     // an AbortError to the caller.
     expect(fetchMock).toHaveBeenCalledTimes(2);

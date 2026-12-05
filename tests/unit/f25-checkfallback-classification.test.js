@@ -90,9 +90,13 @@ vi.mock("@/lib/network/connectionProxy", () => ({
 }));
 vi.mock("@/shared/constants/providers.js", () => ({
   FREE_PROVIDERS: {},
+  MEDIA_PROVIDER_KINDS: [],
   resolveProviderId: (provider) => provider,
 }));
 vi.mock("@/sse/utils/logger.js", () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }));
+vi.mock("../../src/sse/services/codexQuotaRecovery.js", () => ({
+  recoverCodexRateLimitLocks: vi.fn(async () => false),
+}));
 
 describe("markAccountUnavailable call-site — a 400 must not lock any combo account (RH2)", () => {
   const ACCOUNTS = [

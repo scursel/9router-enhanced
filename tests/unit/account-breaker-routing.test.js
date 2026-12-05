@@ -19,7 +19,8 @@ vi.mock("@/lib/network/connectionProxy", () => ({
   resolveConnectionProxyConfig: mocks.resolveConnectionProxyConfig,
   pickProxyPoolId: vi.fn(),
 }));
-vi.mock("@/shared/constants/providers.js", () => ({
+vi.mock("@/shared/constants/providers.js", async (importOriginal) => ({
+  ...(await importOriginal()),
   FREE_PROVIDERS: {},
   resolveProviderId: (provider) => provider,
 }));

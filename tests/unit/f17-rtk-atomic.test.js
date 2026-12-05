@@ -8,18 +8,23 @@
 import { describe, it, expect } from "vitest";
 import { compressMessages, formatRtkLog } from "../../open-sse/rtk/index.js";
 
-// Grep-shaped output: autoDetectFilter compresses it (pattern proven in rtk.test.js).
-function makeGrepOutput(n = 40) {
-  const lines = [];
+// git-status-shaped output: autoDetectFilter compresses it (grep is in DISABLED_FILTERS since v0.5.128).
+function makeCompressibleOutput(n = 40) {
+  const lines = [
+    "On branch main",
+    "Changes not staged for commit:",
+    '  (use "git add <file>..." to update what will be committed)',
+    '  (use "git restore <file>..." to discard changes in working directory)',
+  ];
   for (let i = 1; i <= n; i++) {
-    lines.push(`src/foo.js:${i}:const x${i} = "some value here with padding text padding text"`);
+    lines.push(`\tmodified:   src/components/feature-${i}/really-long-file-name-for-padding-${i}.js`);
   }
   return lines.join("\n");
 }
 
 describe("rtk fail-open atomicity (M8)", () => {
   it("mid-loop failure on messages path leaves the already-processed message untouched and returns null", () => {
-    const LONG = makeGrepOutput();
+    const LONG = makeCompressibleOutput();
     const boom = new Error("simulated mid-loop failure");
     const body = {
       messages: [
@@ -41,7 +46,7 @@ describe("rtk fail-open atomicity (M8)", () => {
   });
 
   it("mid-loop failure on the kiro path leaves the body untouched and returns null", () => {
-    const LONG = makeGrepOutput();
+    const LONG = makeCompressibleOutput();
     const boom = new Error("simulated kiro mid-loop failure");
     const body = {
       conversationState: {
@@ -65,7 +70,7 @@ describe("rtk fail-open atomicity (M8)", () => {
   });
 
   it("success path compresses like before, returns stats, keeps is_error results intact", () => {
-    const LONG = makeGrepOutput();
+    const LONG = makeCompressibleOutput();
     const body = {
       messages: [
         { role: "tool", tool_call_id: "t1", content: LONG },
@@ -95,7 +100,7 @@ describe("rtk fail-open atomicity (M8)", () => {
   });
 
   it("success path covers the OpenAI Responses input shape", () => {
-    const LONG = makeGrepOutput();
+    const LONG = makeCompressibleOutput();
     const body = {
       input: [
         { type: "function_call_output", call_id: "c1", output: LONG },

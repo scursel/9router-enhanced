@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "crypto";
 import { CLAUDE_TOOL_SUFFIX, CC_DEFAULT_TOOLS, CLAUDE_SYSTEM_PROMPT } from "../config/appConstants.js";
 import { TRANSIENT_COOLDOWN_MS } from "../config/errorConfig.js";
-import { mapStainlessArch, mapStainlessOs, CLAUDE_CODE_ENTRYPOINT } from "../providers/shared.js";
+import { mapStainlessArch, mapStainlessOs, CLAUDE_CODE_ENTRYPOINT, forwardableClientBeta } from "../providers/shared.js";
 import { getClaudeCliVersion } from "./claudeCliVersion.js";
 import { proxyAwareFetch } from "./proxyFetch.js";
 import { PROVIDERS } from "../providers/index.js";
@@ -463,7 +463,7 @@ export function applyClaudeRequestHeaders(headers, provider, model, body, creden
   }
   headers["Anthropic-Beta"] = selectClaudeBeta(model, body, {
     oauth,
-    clientBeta,
+    clientBeta: forwardableClientBeta(model, clientBeta),
     rawHeaders: credentials?.rawHeaders,
     firstParty: provider === "claude",
   });

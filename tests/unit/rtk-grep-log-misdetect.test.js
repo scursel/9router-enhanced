@@ -42,13 +42,13 @@ describe("RTK grep detection vs timestamped logs", () => {
     expect(body.messages[2].content[0].content).toContain("MARKER-LINE-77");
   });
 
-  it("still detects real grep output whose content contains a timestamp", () => {
+  it("does not auto-detect grep while grep is in DISABLED_FILTERS (v0.5.128)", () => {
     const input = [
       "logs/app.log:77:2026-11-10 12:17:00 ERROR payment failed",
       "logs/app.log:78:2026-11-10 12:17:01 INFO retrying",
       "src/foo.js:12:const x = 1",
     ].join("\n");
-    expect(autoDetectFilter(input)?.filterName).toBe("grep");
+    expect(autoDetectFilter(input)).toBeNull();
   });
 
   it("grep filter returns its input unchanged when a non-empty line does not parse", () => {

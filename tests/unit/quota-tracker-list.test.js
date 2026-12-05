@@ -123,7 +123,7 @@ describe("quota tracker list", () => {
       ]);
     });
 
-    it("still keeps same-provider accounts together when sorting by earliest reset", () => {
+    it("sorts globally by earliest reset time when expiringFirst is enabled (v0.5.128)", () => {
       const quotaData = {
         c1: { quotas: [{ resetAt: "2099-01-03T00:00:00Z" }] },
         c2: { quotas: [{ resetAt: "2099-01-01T00:00:00Z" }] },
@@ -134,19 +134,7 @@ describe("quota tracker list", () => {
       };
 
       const sorted = sortVisibleConnections(mixed, quotaData, true, "all", "default");
-      const runs = providerRuns(sorted);
-      expect(runs.map((run) => run.provider).sort()).toEqual([
-        "claude",
-        "codex",
-        "github",
-      ]);
-      expect(runs.find((run) => run.provider === "claude").count).toBe(3);
-      expect(runs.find((run) => run.provider === "github").count).toBe(2);
-      expect(sorted.filter((c) => c.provider === "claude").map((c) => c.id)).toEqual([
-        "c2",
-        "c3",
-        "c1",
-      ]);
+      expect(sorted.map((c) => c.id)).toEqual(["c2", "g1", "c3", "x1", "c1", "g2"]);
     });
   });
 

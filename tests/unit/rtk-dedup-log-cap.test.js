@@ -1,38 +1,26 @@
-// Audit item: dedupLog stops at DEDUP_LINE_MAX (2000) and appends a marker.
-// The cap is deliberate (filters/dedupLog.js header: "hard line cap";
-// constants.js: "dedupLog truncation cap") and untested, so it stays — but the
-// marker used to say only "truncated at 2000 lines", never how much was
-// dropped. It must state the number of omitted lines.
+// Upstream v0.5.128 removed DEDUP_LINE_MAX so dedupLog never drops tail lines.
 import { describe, expect, it } from "vitest";
 import { dedupLog } from "../../open-sse/rtk/filters/dedupLog.js";
-import { DEDUP_LINE_MAX } from "../../open-sse/rtk/constants.js";
 
-describe("dedupLog truncation cap", () => {
-  it("states how many lines were omitted when the cap is hit", () => {
-    const total = DEDUP_LINE_MAX + 1000;
+describe("dedupLog uncapped behavior (v0.5.128)", () => {
+  it("preserves all unique lines beyond 2000 without truncating the tail", () => {
+    const total = 3000;
     const input = Array.from({ length: total }, (_, i) => `const value${i} = compute(${i}); // line ${i}`).join("\n");
     const out = dedupLog(input);
     const lines = out.split("\n");
 
-    expect(lines).toHaveLength(DEDUP_LINE_MAX + 1);
-    expect(lines[DEDUP_LINE_MAX]).toMatch(/truncated/i);
-    expect(lines[DEDUP_LINE_MAX]).toContain("1000");
-    expect(lines[DEDUP_LINE_MAX]).toMatch(/omitted/i);
-    // The cap is the documented behaviour: the tail of the input is dropped.
-    expect(out).not.toContain(`const value${total - 1} `);
-  });
-
-  it("does not count the trailing newline as an omitted line", () => {
-    const total = DEDUP_LINE_MAX + 1000;
-    const input = Array.from({ length: total }, (_, i) => `unique line ${i}`).join("\n") + "\n";
-    const out = dedupLog(input);
-    expect(out.split("\n")[DEDUP_LINE_MAX]).toContain("1000");
-  });
-
-  it("does not add a marker when the input fits under the cap", () => {
-    const input = Array.from({ length: DEDUP_LINE_MAX - 1 }, (_, i) => `unique line ${i}`).join("\n");
-    const out = dedupLog(input);
-    expect(out).toBe(input);
+    expect(lines).toHaveLength(total);
     expect(out).not.toMatch(/truncated/i);
+    expect(out).toContain(`const value${total - 1} `);
+  });
+
+  it("deduplicates consecutive identical lines across long inputs", () => {
+    const lines = [
+      ...Array.from({ length: 10 }, () => "INFO heartbeat ok"),
+      ...Array.from({ length: 2100 }, (_, i) => `unique line ${i}`),
+    ];
+    const out = dedupLog(lines.join("\n"));
+    expect(out).toContain("unique line 2099");
+    expect(out).toMatch(/9 duplicate/i);
   });
 });
