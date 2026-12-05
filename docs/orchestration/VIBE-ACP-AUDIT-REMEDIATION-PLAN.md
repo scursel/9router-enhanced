@@ -178,14 +178,14 @@
 
 **Arquivos:** `src/app/(dashboard)/dashboard/providers/[id]/AddApiKeyModal.js` (caminho corrigido na revisão 2 — route group `(dashboard)`).
 
-- [ ] Extrair a função que monta e envia o POST `/validate` usada pelos caminhos single e bulk, **parametrizando o payload** (os dois caminhos hoje diferem no corpo — manter as diferenças sem duplicar o envio). Suíte + gates verdes; commit.
+- [x] Extrair a função que monta e envia o POST `/validate` usada pelos caminhos single e bulk, **parametrizando o payload** (os dois caminhos hoje diferem no corpo — manter as diferenças sem duplicar o envio). Suíte + gates verdes; commit.
 
 ---
 
 ## Integração (verificação final)
 
-- [ ] Suíte completa offline: `cd tests && TZ=UTC npx vitest run` — verde, com `tests/results.json` regenerado.
-- [ ] Os quatro gates verdes: `verify-no-regression`, `verify-providers`, `verify-alias`, `verify-oauth-urls`.
-- [ ] `npx eslint .` limpo nos arquivos tocados.
+- [x] Suíte completa offline: `cd tests && TZ=UTC npx vitest run` — verde, com `tests/results.json` regenerado.
+- [x] Os quatro gates verdes: `verify-no-regression`, `verify-providers`, `verify-alias`, `verify-oauth-urls`.
+- [x] `npx eslint .` limpo nos arquivos tocados.
 - [ ] Validação manual em Windows da Tarefa 8 registrada (quem validou, quando).
 - [ ] Dashboard confere: provider mistral-vibe listado na nova posição, teste de conexão funciona (com e sem proxy legado), modal de key valida single e bulk.

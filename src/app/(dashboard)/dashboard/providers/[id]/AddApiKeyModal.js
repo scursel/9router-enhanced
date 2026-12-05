@@ -8,6 +8,14 @@ import { planBulkAdd } from "@/shared/utils/bulkAdd";
 
 const BULK_PLACEHOLDER = `name1|sk-key1\nname2|sk-key2\nsk-key-only-auto-named`;
 
+function postProviderValidate(payload) {
+  return fetch("/api/providers/validate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
 export default function AddApiKeyModal({ isOpen, provider, providerName, isCompatible, isAnthropic, authType, authHint, website, proxyPools, error, existingNames, onSave, onBulkDone, onClose }) {
   const NONE_PROXY_POOL_VALUE = "__none__";
   const isOllamaLocal = provider === "ollama-local";
@@ -143,10 +151,11 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
   const handleValidate = async () => {
     setValidating(true);
     try {
-      const res = await fetch("/api/providers/validate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider, proxyPoolId: formData.proxyPoolId, apiKey: formData.apiKey, providerSpecificData: buildProviderSpecificData() }),
+      const res = await postProviderValidate({
+        provider,
+        proxyPoolId: formData.proxyPoolId,
+        apiKey: formData.apiKey,
+        providerSpecificData: buildProviderSpecificData(),
       });
       const data = await res.json();
       setValidationResult(data.valid ? "success" : "failed");
@@ -172,10 +181,11 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
       try {
         setValidating(true);
         setValidationResult(null);
-        const res = await fetch("/api/providers/validate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ provider, proxyPoolId: formData.proxyPoolId, apiKey: formData.apiKey, providerSpecificData: buildProviderSpecificData() }),
+        const res = await postProviderValidate({
+          provider,
+          proxyPoolId: formData.proxyPoolId,
+          apiKey: formData.apiKey,
+          providerSpecificData: buildProviderSpecificData(),
         });
         const data = await res.json();
         isValid = !!data.valid;
@@ -219,11 +229,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
         // hardcoded "unknown" that never flips until a manual test.
         let isValid = false;
         try {
-          const vres = await fetch("/api/providers/validate", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ provider, apiKey: entry.apiKey }),
-          });
+          const vres = await postProviderValidate({ provider, apiKey: entry.apiKey });
           const vdata = await vres.json().catch(() => ({}));
           isValid = !!vdata.valid;
         } catch {
