@@ -304,7 +304,7 @@ export async function PUT(request, { params }) {
           liveExisting.providerSpecificData,
           providerSpecificData,
           proxyConfig.hasAnyProxyField,
-          proxyPoolResult.hasProxyPoolField || hasStrictProxyRootField
+          proxyPoolResult.hasProxyPoolField || (existing.provider === "mistral-vibe" && hasStrictProxyRootField)
         )
       ) {
         const rawIncoming =
@@ -380,11 +380,16 @@ export async function PUT(request, { params }) {
         // null/""/false removes the stored key (same semantics as
         // resultingVibeConfig), anything else stores it. Without this the
         // recovery update answers 200 but the legacy value survives, and the
-        // next rename bounces with 400 again.
-        for (const key of ["strictProxy", "vercelRelayUrl", "connectionProxyPoolId"]) {
-          if (!Object.prototype.hasOwnProperty.call(body, key)) continue;
-          if (body[key] === null || body[key] === "" || body[key] === false) delete patch.providerSpecificData[key];
-          else patch.providerSpecificData[key] = body[key];
+        // next rename bounces with 400 again. Scoped to mistral-vibe: the
+        // recovery contract is vibe-only, and chatCore consumes these fields
+        // for credential traffic — other providers must not grow new stored
+        // proxy fields from a PUT body (audit finding).
+        if (liveExisting.provider === "mistral-vibe") {
+          for (const key of ["strictProxy", "vercelRelayUrl", "connectionProxyPoolId"]) {
+            if (!Object.prototype.hasOwnProperty.call(body, key)) continue;
+            if (body[key] === null || body[key] === "" || body[key] === false) delete patch.providerSpecificData[key];
+            else patch.providerSpecificData[key] = body[key];
+          }
         }
       }
       return patch;

@@ -87,6 +87,23 @@ describe("PUT /api/providers/[id] mistral-vibe proxy recovery", () => {
     expect(rename.status).toBe(200);
     expect((await db.getProviderConnectionById(conn.id)).name).toBe("renamed");
   });
+
+  it("does not persist root-level strict-proxy fields for non-vibe providers (audit finding)", async () => {
+    const conn = await db.createProviderConnection({
+      provider: "mistral",
+      authType: "apikey",
+      name: "other",
+      apiKey: "fixture-key",
+      providerSpecificData: {},
+    });
+    const res = await PUT(req({ strictProxy: true, vercelRelayUrl: "https://relay.example", connectionProxyPoolId: "pool-x" }), params(conn.id));
+    expect(res.status).toBe(200);
+    const saved = await db.getProviderConnectionById(conn.id);
+    // An empty psd may come back undefined; the point is the fields are nowhere.
+    expect(saved.providerSpecificData?.strictProxy).toBeUndefined();
+    expect(saved.providerSpecificData?.vercelRelayUrl).toBeUndefined();
+    expect(saved.providerSpecificData?.connectionProxyPoolId).toBeUndefined();
+  });
 });
 
 describe("POST /api/providers/[id]/test mistral-vibe proxy guard", () => {
