@@ -279,6 +279,11 @@ export async function PUT(request, { params }) {
       return NextResponse.json({ error: proxyPoolResult.error }, { status: 400 });
     }
 
+    // Root-level strict-proxy fields are the recovery contract the guard above
+    // already validated via resultingVibeConfig; the persisted row must match it.
+    const hasStrictProxyRootField = ["strictProxy", "vercelRelayUrl", "connectionProxyPoolId"]
+      .some((key) => Object.prototype.hasOwnProperty.call(body, key));
+
     let validationError = null;
     let validationStatus = 400;
     const updated = await updateProviderConnection(id, (liveExisting) => {
@@ -299,7 +304,7 @@ export async function PUT(request, { params }) {
           liveExisting.providerSpecificData,
           providerSpecificData,
           proxyConfig.hasAnyProxyField,
-          proxyPoolResult.hasProxyPoolField
+          proxyPoolResult.hasProxyPoolField || hasStrictProxyRootField
         )
       ) {
         const rawIncoming =
@@ -369,6 +374,17 @@ export async function PUT(request, { params }) {
           } else {
             patch.providerSpecificData.proxyPoolId = proxyPoolResult.proxyPoolId;
           }
+        }
+
+        // Persist the root-level strict-proxy clearing the guard validated:
+        // null/""/false removes the stored key (same semantics as
+        // resultingVibeConfig), anything else stores it. Without this the
+        // recovery update answers 200 but the legacy value survives, and the
+        // next rename bounces with 400 again.
+        for (const key of ["strictProxy", "vercelRelayUrl", "connectionProxyPoolId"]) {
+          if (!Object.prototype.hasOwnProperty.call(body, key)) continue;
+          if (body[key] === null || body[key] === "" || body[key] === false) delete patch.providerSpecificData[key];
+          else patch.providerSpecificData[key] = body[key];
         }
       }
       return patch;

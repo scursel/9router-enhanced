@@ -73,6 +73,20 @@ describe("PUT /api/providers/[id] mistral-vibe proxy recovery", () => {
     expect(res.status).toBe(400);
     expect((await db.getProviderConnectionById(conn.id)).providerSpecificData.proxyPoolId).toBe("pool-1");
   });
+
+  it("persists root-level strict-proxy clearing, so the next rename passes", async () => {
+    const conn = await seedLegacy({ strictProxy: true, vercelRelayUrl: "https://relay.example", connectionProxyPoolId: "pool-9" });
+    const clear = await PUT(req({ connectionProxyEnabled: false, strictProxy: false, vercelRelayUrl: null, connectionProxyPoolId: "" }), params(conn.id));
+    expect(clear.status).toBe(200);
+    const saved = await db.getProviderConnectionById(conn.id);
+    expect(saved.providerSpecificData.strictProxy).toBeUndefined();
+    expect(saved.providerSpecificData.vercelRelayUrl).toBeUndefined();
+    expect(saved.providerSpecificData.connectionProxyPoolId).toBeUndefined();
+    // The recovery must stick: a plain rename afterwards must not bounce with 400.
+    const rename = await PUT(req({ name: "renamed" }), params(conn.id));
+    expect(rename.status).toBe(200);
+    expect((await db.getProviderConnectionById(conn.id)).name).toBe("renamed");
+  });
 });
 
 describe("POST /api/providers/[id]/test mistral-vibe proxy guard", () => {
