@@ -7,6 +7,8 @@ import { randomUUID } from "node:crypto";
 import { BaseExecutor } from "./base.js";
 import registry from "../providers/registry/mistral-vibe.js";
 import mistral from "../providers/registry/mistral.js";
+import { ROLE } from "../translator/schema/roles.js";
+import { CLAUDE_STOP, OPENAI_FINISH } from "../translator/schema/finishReasons.js";
 
 export const VIBE_PROXY_ERROR = "Vibe ACP cannot enforce this proxy configuration";
 export function requiresVibeProxy(options) {
@@ -92,7 +94,7 @@ async function* promptSession(prompt, key, signal, model) {
         if (selected?.currentValue !== model) throw new Error("Vibe did not select the requested model");
         sendPrompt();
       } else if (packet.id === 3) {
-        if (packet.result?.stopReason !== "end_turn") throw new Error("Incomplete Vibe response");
+        if (packet.result?.stopReason !== CLAUDE_STOP.END_TURN) throw new Error("Incomplete Vibe response");
         return;
       } else if (packet.method === "session/update" && packet.params.sessionId === sessionId) {
         const update = packet.params.update;
@@ -118,7 +120,7 @@ export class MistralVibeExecutor extends BaseExecutor {
     if ([proxyOptions, credentials?.providerSpecificData].some(requiresVibeProxy)) return error(VIBE_PROXY_ERROR, 400);
     const messages = body?.messages;
     if (!registry.models.some(entry => entry.id === model) || body?.tools?.length || !Array.isArray(messages) || !messages.length ||
-        messages.some(m => !m || !["system", "developer", "user", "assistant"].includes(m.role) ||
+        messages.some(m => !m || ![ROLE.SYSTEM, ROLE.DEVELOPER, ROLE.USER, ROLE.ASSISTANT].includes(m.role) ||
           !(typeof m.content === "string" || (Array.isArray(m.content) && m.content.every(c => c?.type === "text" && typeof c.text === "string"))))) {
       return error("Mistral Vibe requires a listed CLI model and text messages", 400);
     }
@@ -129,7 +131,7 @@ export class MistralVibeExecutor extends BaseExecutor {
     try {
       if (!await isVibeKey(credentials.apiKey, fetch, lifetime)) return error("A Mistral Vibe plan key is required", 403);
       const prompt = messages.map(m => ({ role: m.role, content: typeof m.content === "string" ? m.content : m.content.map(c => c.text).join("") }));
-      const session = promptSession(prompt.length === 1 && prompt[0].role === "user" ? prompt[0].content :
+      const session = promptSession(prompt.length === 1 && prompt[0].role === ROLE.USER ? prompt[0].content :
         "Continue this conversation as the assistant:\n" + JSON.stringify(prompt), credentials.apiKey, lifetime, model);
       let next = await session.next();
       if (next.done) return error("Empty Mistral Vibe response", 502);
@@ -137,7 +139,7 @@ export class MistralVibeExecutor extends BaseExecutor {
       if (!stream) {
         let content = next.value;
         for await (const text of session) content += text;
-        return wrap(Response.json({ ...common, object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }] }));
+        return wrap(Response.json({ ...common, object: "chat.completion", choices: [{ index: 0, message: { role: ROLE.ASSISTANT, content }, finish_reason: OPENAI_FINISH.STOP }] }));
       }
       const encoder = new TextEncoder();
       const chunk = (delta, finish_reason) => encoder.encode("data: " + JSON.stringify({ ...common, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] }) + "\n\n");
@@ -146,11 +148,11 @@ export class MistralVibeExecutor extends BaseExecutor {
         async pull(controller) {
           if (!first) next = await session.next();
           if (next.done) {
-            controller.enqueue(chunk({}, "stop"));
+            controller.enqueue(chunk({}, OPENAI_FINISH.STOP));
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             controller.close();
           } else {
-            controller.enqueue(chunk(first ? { role: "assistant", content: next.value } : { content: next.value }, null));
+            controller.enqueue(chunk(first ? { role: ROLE.ASSISTANT, content: next.value } : { content: next.value }, null));
             first = false;
           }
         },

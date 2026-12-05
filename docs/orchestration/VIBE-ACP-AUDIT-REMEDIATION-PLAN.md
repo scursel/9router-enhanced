@@ -97,9 +97,9 @@
 
 **Arquivos:** `open-sse/executors/mistral-vibe.js`.
 
-- [ ] Lista de roles aceitas (executor:121) → `[ROLE.SYSTEM, ROLE.DEVELOPER, ROLE.USER, ROLE.ASSISTANT]` de `open-sse/translator/schema/roles.js`; `role: "assistant"` (chunks e mensagem) → `ROLE.ASSISTANT`; **o atalho de mensagem única `prompt[0].role === "user"` (executor:132) → `ROLE.USER`** (esquecido na revisão 1).
-- [ ] `finish_reason: "stop"` (não-stream e chunk final) → `OPENAI_FINISH.STOP`; checagem `stopReason !== "end_turn"` → `CLAUDE_STOP.END_TURN` (`finishReasons.js`).
-- [ ] Suíte + gates verdes; commit.
+- [x] Lista de roles aceitas (executor:121) → `[ROLE.SYSTEM, ROLE.DEVELOPER, ROLE.USER, ROLE.ASSISTANT]` de `open-sse/translator/schema/roles.js`; `role: "assistant"` (chunks e mensagem) → `ROLE.ASSISTANT`; **o atalho de mensagem única `prompt[0].role === "user"` (executor:132) → `ROLE.USER`** (esquecido na revisão 1).
+- [x] `finish_reason: "stop"` (não-stream e chunk final) → `OPENAI_FINISH.STOP`; checagem `stopReason !== "end_turn"` → `CLAUDE_STOP.END_TURN` (`finishReasons.js`).
+- [x] Suíte + gates verdes; commit.
 
 ## Tarefa 5 — `refactor(mistral-vibe): move whoami timeout into runtimeConfig`
 
