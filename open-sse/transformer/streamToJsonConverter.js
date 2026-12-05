@@ -63,6 +63,11 @@ function processSSEMessage(msg, state) {
       state.usage.input_tokens = parsed.response.usage.input_tokens || 0;
       state.usage.output_tokens = parsed.response.usage.output_tokens || 0;
       state.usage.total_tokens = parsed.response.usage.total_tokens || 0;
+      // Reasoning tokens bill as output; keep the upstream's details visible so
+      // Chat clients and the Detect probe can account for them.
+      if (parsed.response.usage.output_tokens_details) {
+        state.usage.output_tokens_details = parsed.response.usage.output_tokens_details;
+      }
     }
 
     if (Array.isArray(parsed.response?.output)) {
@@ -84,6 +89,9 @@ function processSSEMessage(msg, state) {
       state.usage.input_tokens = parsed.response.usage.input_tokens || 0;
       state.usage.output_tokens = parsed.response.usage.output_tokens || 0;
       state.usage.total_tokens = parsed.response.usage.total_tokens || 0;
+      if (parsed.response.usage.output_tokens_details) {
+        state.usage.output_tokens_details = parsed.response.usage.output_tokens_details;
+      }
     }
     if (Array.isArray(parsed.response?.output)) {
       for (let i = 0; i < parsed.response.output.length; i++) {

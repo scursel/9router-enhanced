@@ -182,6 +182,35 @@ describe("handleForcedSSEToJson terminal fidelity", () => {
     expect(json.choices[0].finish_reason).toBe("content_filter");
   });
 
+  it("keeps reasoning tokens visible in the Chat client usage (Detect reads them)", async () => {
+    // SubQ Savant speaks the Responses wire upstream: response.completed carries
+    // usage.output_tokens_details.reasoning_tokens, and a Chat client's usage
+    // must surface them as completion_tokens_details.reasoning_tokens.
+    const raw = [
+      `event: response.completed`,
+      `data: ${JSON.stringify({
+        type: "response.completed",
+        response: {
+          id: "resp_ok",
+          status: "completed",
+          output: [
+            { type: "message", role: "assistant", content: [{ type: "output_text", text: "391" }] },
+          ],
+          usage: { input_tokens: 118, output_tokens: 14, total_tokens: 132, output_tokens_details: { reasoning_tokens: 9 } },
+        },
+      })}`,
+      "",
+    ].join("\n");
+    const result = await handleForcedSSEToJson(makeCtx({ raw, sourceFormat: FORMATS.OPENAI }));
+    const json = await result.response.json();
+    expect(json.usage).toEqual({
+      prompt_tokens: 118,
+      completion_tokens: 14,
+      total_tokens: 132,
+      completion_tokens_details: { reasoning_tokens: 9 },
+    });
+  });
+
   it("prioritizes incomplete finish reason over tool_calls when tools are present", async () => {
     const raw = [
       `event: response.output_item.done`,

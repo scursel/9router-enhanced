@@ -223,13 +223,24 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
       const inTokensForLog = (usage.input_tokens || 0)
         + (usage.cache_read_input_tokens || usage.cached_tokens || 0)
         + (usage.cache_creation_input_tokens || 0);
+      // Reasoning tokens bill as output on Responses upstreams; a Chat client's
+      // usage must keep them visible (the dashboard Detect reads
+      // completion_tokens_details.reasoning_tokens to decide a model reasons).
+      const reasoningTokens = Number(
+        usage.output_tokens_details?.reasoning_tokens
+        ?? usage.completion_tokens_details?.reasoning_tokens
+        ?? usage.reasoning_tokens
+      ) || 0;
+      const reasoningDetails = reasoningTokens > 0
+        ? { completion_tokens_details: { reasoning_tokens: reasoningTokens } }
+        : {};
       const { msgItem, textContent } = pickAssistantMessageForChatCompletion(jsonResponse.output);
       const totalLatency = Date.now() - requestStartTime;
 
       saveRequestDetail(buildRequestDetail({
         ...ctx,
         latency: { ttft: totalLatency, total: totalLatency },
-        tokens: { prompt_tokens: inTokensForLog, completion_tokens: usage.output_tokens || 0 },
+        tokens: { prompt_tokens: inTokensForLog, completion_tokens: usage.output_tokens || 0, ...(reasoningTokens > 0 ? { reasoning_tokens: reasoningTokens } : {}) },
         response: { content: textContent, thinking: null, finish_reason: jsonResponse.status || "unknown" },
         status: "success"
       }, { endpoint: clientRawRequest?.endpoint || null })).catch(() => {});
@@ -294,7 +305,7 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
             id: jsonResponse.id || `resp_${Date.now()}`,
             model,
             choices: [{ index: 0, delta, finish_reason: finishReason }],
-            usage: { prompt_tokens: inTokens, completion_tokens: outTokens, total_tokens: inTokens + outTokens }
+            usage: { prompt_tokens: inTokens, completion_tokens: outTokens, total_tokens: inTokens + outTokens, ...reasoningDetails }
           }, {})
         };
       } else {
@@ -306,7 +317,7 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
           created: jsonResponse.created_at || Math.floor(Date.now() / 1000),
           model: jsonResponse.model || model,
           choices: [{ index: 0, message, finish_reason: finishReason }],
-          usage: { prompt_tokens: inTokens, completion_tokens: outTokens, total_tokens: inTokens + outTokens, ...cacheDetails }
+          usage: { prompt_tokens: inTokens, completion_tokens: outTokens, total_tokens: inTokens + outTokens, ...cacheDetails, ...reasoningDetails }
         };
       }
 
