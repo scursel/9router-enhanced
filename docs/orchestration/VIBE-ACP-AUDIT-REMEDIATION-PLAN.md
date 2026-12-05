@@ -72,10 +72,10 @@
 
 **Arquivos:** `tests/__baseline__/providers-baseline.json`, `tests/__baseline__/alias-baseline.json` (só os regens).
 
-- [ ] `node tests/__baseline__/snapshot-providers.mjs` — confere que o diff só adiciona a entrada `mistral-vibe`.
-- [ ] `node tests/__baseline__/verify-alias.mjs --snapshot` — confere que o diff só adiciona `mistral-vibe` em `idToAlias`/`modelKeys` (a auditoria provou que as diferenças são exclusivamente mistral-vibe).
-- [ ] Os quatro gates verdes: `verify-providers`, `verify-alias`, `verify-oauth-urls`, `verify-no-regression`.
-- [ ] Commit.
+- [x] `node tests/__baseline__/snapshot-providers.mjs` — confere que o diff só adiciona a entrada `mistral-vibe`.
+- [x] `node tests/__baseline__/verify-alias.mjs --snapshot` — confere que o diff só adiciona `mistral-vibe` em `idToAlias`/`modelKeys` (a auditoria provou que as diferenças são exclusivamente mistral-vibe).
+- [x] Os quatro gates verdes: `verify-providers`, `verify-alias`, `verify-oauth-urls`, `verify-no-regression`.
+- [x] Commit.
 
 ## Tarefa 2 — `fix(registry): append mistral-vibe after orcarouter in provider order`
 

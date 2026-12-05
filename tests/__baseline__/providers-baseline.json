@@ -1,4 +1,8 @@
 {
+  "mistral-vibe": {
+    "baseUrl": "acp://mistral-vibe",
+    "format": "openai"
+  },
   "alicode-intl": {
     "baseUrl": "https://coding-intl.dashscope.aliyuncs.com/v1/chat/completions",
     "headers": {},
