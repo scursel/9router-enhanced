@@ -100,6 +100,36 @@ function shouldMergeProviderSpecificData(existing, incoming, hasLegacyProxy, has
   return existing !== undefined || incoming !== undefined || hasLegacyProxy || hasProxyPoolField;
 }
 
+// The stored row plus this update, not the old row beside the patch. A legacy
+// proxy only blocks the write when it is still there afterwards; clearing it is
+// the way out of a connection that was saved before the restriction.
+function resultingVibeConfig(existing, body, providerSpecificData) {
+  const merged = { ...(existing?.providerSpecificData || {}) };
+  if (providerSpecificData && typeof providerSpecificData === "object" && !Array.isArray(providerSpecificData)) {
+    Object.assign(merged, providerSpecificData);
+  }
+  const hasLegacyField = ["connectionProxyEnabled", "connectionProxyUrl", "connectionNoProxy"]
+    .some((key) => Object.prototype.hasOwnProperty.call(body, key));
+  if (hasLegacyField) {
+    merged.connectionProxyEnabled = body.connectionProxyEnabled === true;
+    merged.connectionProxyUrl = typeof body.connectionProxyUrl === "string" ? body.connectionProxyUrl.trim() : "";
+    merged.connectionNoProxy = typeof body.connectionNoProxy === "string" ? body.connectionNoProxy.trim() : "";
+  }
+  if (Object.prototype.hasOwnProperty.call(body, "proxyPoolId")) {
+    const pool = body.proxyPoolId;
+    if (pool === null || pool === "" || pool === "__none__") delete merged.proxyPoolId;
+    else merged.proxyPoolId = String(pool);
+  }
+  for (const key of ["strictProxy", "vercelRelayUrl", "connectionProxyPoolId"]) {
+    if (!Object.prototype.hasOwnProperty.call(body, key)) continue;
+    if (body[key] === null || body[key] === "" || body[key] === false) delete merged[key];
+    else merged[key] = body[key];
+  }
+  return merged;
+}
+
+const VIBE_PROXY_RECOVERY = `${VIBE_PROXY_ERROR}. Clear connectionProxyEnabled (set false), proxyPoolId (null), strictProxy, vercelRelayUrl, and connectionProxyPoolId, then update again.`;
+
 // GET /api/providers/[id] - Get single connection
 export async function GET(request, { params }) {
   try {
@@ -230,8 +260,8 @@ export async function PUT(request, { params }) {
     }
 
     if (existing.provider === "mistral-vibe") {
-      if ([body, providerSpecificData, ...(apiKey !== undefined ? [existing.providerSpecificData] : [])].some(requiresVibeProxy)) {
-        return NextResponse.json({ error: VIBE_PROXY_ERROR }, { status: 400 });
+      if (requiresVibeProxy(resultingVibeConfig(existing, body, providerSpecificData))) {
+        return NextResponse.json({ error: VIBE_PROXY_RECOVERY }, { status: 400 });
       }
       if (apiKey !== undefined && !await isVibeKey(apiKey)) {
         return NextResponse.json({ error: "A Mistral Vibe plan key is required" }, { status: 400 });

@@ -143,9 +143,9 @@
 
 **Arquivos:** `src/app/api/providers/[id]/route.js`, teste novo de rota.
 
-- [ ] No PUT, avaliar a config **resultante** (existente + update) contra a restrição de proxy incompatível — incondicional, não só quando `apiKey !== undefined`.
-- [ ] **Recuperação (ajuste da auditoria):** update que limpa/retira a config de proxy legada é aceito; update que a mantém recebe 400 com mensagem orientando como limpar. A conexão não fica presa sem saída.
-- [ ] Teste de rota (prior art: `compatible-provider-connections.test.js`): rename de conexão legada com proxy → 400; update que limpa o proxy → 200. Suíte + gates verdes; commit.
+- [x] No PUT, avaliar a config **resultante** (existente + update) contra a restrição de proxy incompatível — incondicional, não só quando `apiKey !== undefined`.
+- [x] **Recuperação (ajuste da auditoria):** update que limpa/retira a config de proxy legada é aceito; update que a mantém recebe 400 com mensagem orientando como limpar. A conexão não fica presa sem saída.
+- [x] Teste de rota (prior art: `compatible-provider-connections.test.js`): rename de conexão legada com proxy → 400; update que limpa o proxy → 200. Suíte + gates verdes; commit.
 
 ## Tarefa 10 — `refactor(mistral-vibe): rename requiresVibeProxy to hasIncompatibleVibeProxy`
 
