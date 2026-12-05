@@ -172,7 +172,7 @@
 
 **Arquivos:** `open-sse/executors/mistral-vibe.js`.
 
-- [ ] Constantes nomeadas para os ids do protocolo (initialize / new session / set model / prompt). Sem mudança de comportamento. Suíte + gates verdes; commit.
+- [x] Constantes nomeadas para os ids do protocolo (initialize / new session / set model / prompt). Sem mudança de comportamento. Suíte + gates verdes; commit.
 
 ## Tarefa 14 — `refactor(dashboard): dedupe the provider validate call in AddApiKeyModal`
 

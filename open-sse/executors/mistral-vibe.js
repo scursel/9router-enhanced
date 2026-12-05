@@ -27,6 +27,11 @@ import { isVibeKey } from "../services/usage/mistral.js";
 import { ROLE } from "../translator/schema/roles.js";
 import { CLAUDE_STOP, OPENAI_FINISH } from "../translator/schema/finishReasons.js";
 
+const RPC_INITIALIZE = 1;
+const RPC_NEW_SESSION = 2;
+const RPC_SET_MODEL = 4;
+const RPC_PROMPT = 3;
+
 export const VIBE_PROXY_ERROR = "Vibe ACP cannot enforce this proxy configuration";
 export function hasIncompatibleVibeProxy(options) {
   return !!(options?.connectionProxyEnabled || options?.strictProxy || options?.vercelRelayUrl ||
@@ -114,8 +119,8 @@ async function* promptSession(prompt, key, signal, model) {
     const iterator = lines[Symbol.asyncIterator]();
     const send = packet => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...packet }) + "\n");
     let sessionId;
-    const sendPrompt = () => send({ id: 3, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: prompt }] } });
-    send({ id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } });
+    const sendPrompt = () => send({ id: RPC_PROMPT, method: "session/prompt", params: { sessionId, prompt: [{ type: "text", text: prompt }] } });
+    send({ id: RPC_INITIALIZE, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } });
     armStall();
     for (;;) {
       const line = await iterator.next();
@@ -126,21 +131,21 @@ async function* promptSession(prompt, key, signal, model) {
       catch { throw fail("Vibe ACP unavailable or session interrupted", 502); }
       if (packet.method && packet.id != null) {
         send({ id: packet.id, error: { code: -32601, message: "Client capability unavailable" } });
-      } else if (packet.error && packet.id === 4) {
+      } else if (packet.error && packet.id === RPC_SET_MODEL) {
         throw fail("Vibe rejected the model selection", 502);
       } else if (packet.error) {
         throw fail("Vibe ACP rejected the request", 502);
-      } else if (packet.id === 1) {
-        send({ id: 2, method: "session/new", params: { cwd, mcpServers: [] } });
-      } else if (packet.id === 2) {
+      } else if (packet.id === RPC_INITIALIZE) {
+        send({ id: RPC_NEW_SESSION, method: "session/new", params: { cwd, mcpServers: [] } });
+      } else if (packet.id === RPC_NEW_SESSION) {
         sessionId = packet.result.sessionId;
         if (model === "default") sendPrompt();
-        else send({ id: 4, method: "session/set_config_option", params: { sessionId, configId: "model", value: model } });
-      } else if (packet.id === 4) {
+        else send({ id: RPC_SET_MODEL, method: "session/set_config_option", params: { sessionId, configId: "model", value: model } });
+      } else if (packet.id === RPC_SET_MODEL) {
         const selected = packet.result?.configOptions?.find(option => option.id === "model");
         if (selected?.currentValue !== model) throw fail("Vibe did not select the requested model", 502);
         sendPrompt();
-      } else if (packet.id === 3) {
+      } else if (packet.id === RPC_PROMPT) {
         if (packet.result?.stopReason !== CLAUDE_STOP.END_TURN) throw fail("Incomplete Vibe response", 502);
         return;
       } else if (packet.method === "session/update" && packet.params.sessionId === sessionId) {
