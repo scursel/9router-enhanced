@@ -101,8 +101,8 @@ export const MODEL_CAPABILITIES = {
   // SubQ (api.subq.ai) - completions supported only on Savant; Snap variants reject every completion request
   // (probed 2026-12-05: "Model ... does not support completions requests"). Reasoning is ALWAYS on upstream
   // ("Thinking cannot be disabled"; effort none returns 400). Docs (docs.subq.ai/using-the-api/models) declare
-  // low/high/max and a 4M-token context; medium/xhigh return 200 live but are undocumented, so the catalog
-  // advertises the documented set and thinkingUnified clamps out-of-catalog efforts into it.
+  // low/high/max as canonical with a 4M-token context; medium/xhigh are documented compatibility aliases that
+  // run as high/max, so the catalog advertises the canonical set and thinkingUnified clamps aliases into it.
   "subq-savant-1.4": { reasoning: true, thinkingCanDisable: false, thinkingLevels: ["low", "high", "max"], contextWindow: 4000000 },
   "sensenova-6.8-flash-lite": {
     vision: true,

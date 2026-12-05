@@ -3,11 +3,11 @@ import { applyThinking } from "../../open-sse/translator/concerns/thinkingUnifie
 import { FORMATS } from "../../open-sse/translator/formats.js";
 import { getCapabilitiesForModel } from "../../open-sse/providers/capabilities.js";
 
-// docs.subq.ai/using-the-api/models documents low/high/max for subq-savant-1.4
-// (medium/xhigh are accepted live but undocumented). The capabilities entry
-// advertises the documented set, so out-of-catalog efforts must clamp into it —
-// a client sending "medium" must not reach the wire with an effort the catalog
-// never announced.
+// docs.subq.ai/using-the-api/models declares low/high/max as the canonical
+// efforts for subq-savant-1.4; medium/xhigh are documented compatibility
+// aliases that run as high/max upstream. The capabilities entry advertises the
+// canonical set, so alias efforts clamp into it — a client sending "medium"
+// reaches the wire as the canonical effort the catalog announced.
 describe("SubQ Savant thinking-effort clamp", () => {
   it("advertises the documented catalog", () => {
     const caps = getCapabilitiesForModel("SUBQ", "subq-savant-1.4");
