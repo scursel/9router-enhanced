@@ -1,4 +1,4 @@
-import { isVibeKey } from "open-sse/executors/mistral-vibe.js";
+import { isVibeKey } from "open-sse/services/usage/mistral.js";
 import { getProviderConnectionById, updateProviderConnection } from "@/lib/localDb";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { testProxyUrl } from "@/lib/network/proxyTest";

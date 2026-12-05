@@ -23,7 +23,7 @@ function positiveMs(name, fallback) {
 }
 import { BaseExecutor } from "./base.js";
 import registry from "../providers/registry/mistral-vibe.js";
-import mistral from "../providers/registry/mistral.js";
+import { isVibeKey } from "../services/usage/mistral.js";
 import { ROLE } from "../translator/schema/roles.js";
 import { CLAUDE_STOP, OPENAI_FINISH } from "../translator/schema/finishReasons.js";
 
@@ -31,21 +31,6 @@ export const VIBE_PROXY_ERROR = "Vibe ACP cannot enforce this proxy configuratio
 export function hasIncompatibleVibeProxy(options) {
   return !!(options?.connectionProxyEnabled || options?.strictProxy || options?.vercelRelayUrl ||
     (options?.proxyPoolId && options.proxyPoolId !== "__none__") || options?.connectionProxyPoolId);
-}
-
-export async function isVibeKey(key, fetcher = fetch, signal = AbortSignal.timeout(VIBE_WHOAMI_TIMEOUT_MS)) {
-  if (typeof key !== "string" || !key.trim()) return false;
-  const response = await fetcher(mistral.transport.usage.whoamiUrl, {
-    headers: { Authorization: `Bearer ${key}` }, signal, redirect: "error",
-  });
-  if (!response.ok) {
-    if ([401, 403].includes(response.status)) return false;
-    const unavailable = new Error("Mistral plan verification unavailable");
-    unavailable.status = 503;
-    throw unavailable;
-  }
-  const plan = (await response.json())?.plan_type;
-  return typeof plan === "string" && plan.toUpperCase() === "CHAT";
 }
 
 // The CLI stores immutable plugin packages under VIBE_HOME, including read-only directories.

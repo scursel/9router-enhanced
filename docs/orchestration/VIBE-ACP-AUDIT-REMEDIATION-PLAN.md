@@ -157,8 +157,8 @@
 
 **Arquivos:** `open-sse/services/usage/mistral.js`, `open-sse/executors/mistral-vibe.js`, rotas/testUtils (imports).
 
-- [ ] `isVibeKey` muda para o serviço de usage do mistral, ao lado da lógica whoami/plan_type existente; mantém o nome exportado. Executor/rotas/testUtils importam de lá. **Confirmar antes que `services/usage/mistral.js` não importa de `executors/`** (sem dependência circular — a auditoria não achou, mas confirmar).
-- [ ] Suíte + gates verdes; commit.
+- [x] `isVibeKey` muda para o serviço de usage do mistral, ao lado da lógica whoami/plan_type existente; mantém o nome exportado. Executor/rotas/testUtils importam de lá. **Confirmar antes que `services/usage/mistral.js` não importa de `executors/`** (sem dependência circular — a auditoria não achou, mas confirmar).
+- [x] Suíte + gates verdes; commit.
 
 ## Tarefa 12 — `refactor(providers): one vibe guard for every route, including the test route`
 

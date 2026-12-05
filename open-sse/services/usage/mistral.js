@@ -15,6 +15,7 @@
  * `remaining` field on a row (ProviderLimits treats `remaining` as a 0-100%).
  */
 
+import { VIBE_WHOAMI_TIMEOUT_MS } from "../../config/runtimeConfig.js";
 import { fetchWithTimeout, parseResetTime, toFiniteNumber, U } from "./shared.js";
 
 const FETCH_TIMEOUT_MS = 8000;
@@ -122,6 +123,23 @@ function formatPlanName(subscriptionData, whoamiData) {
   if (planType === "chat") return basePlan ? `Vibe · ${basePlan}` : "Vibe";
   if (planType === "api") return basePlan ? `Studio/API · ${basePlan}` : "Studio/API";
   return basePlan || undefined;
+}
+
+// Same whoami the usage meter reads. CHAT is a Vibe plan key; API is Studio.
+// A non-401/403 failure is an outage (status 503), not a rejected key.
+export async function isVibeKey(key, fetcher = fetch, signal = AbortSignal.timeout(VIBE_WHOAMI_TIMEOUT_MS)) {
+  if (typeof key !== "string" || !key.trim()) return false;
+  const response = await fetcher(U("mistral").whoamiUrl, {
+    headers: { Authorization: `Bearer ${key}` }, signal, redirect: "error",
+  });
+  if (!response.ok) {
+    if ([401, 403].includes(response.status)) return false;
+    const unavailable = new Error("Mistral plan verification unavailable");
+    unavailable.status = 503;
+    throw unavailable;
+  }
+  const plan = (await response.json())?.plan_type;
+  return typeof plan === "string" && plan.toUpperCase() === "CHAT";
 }
 
 export async function getMistralUsage(apiKey = null, proxyOptions = null, includeBothMeters = false) {

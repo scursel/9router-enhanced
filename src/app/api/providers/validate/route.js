@@ -1,4 +1,5 @@
-import { isVibeKey, hasIncompatibleVibeProxy, VIBE_PROXY_ERROR } from "open-sse/executors/mistral-vibe.js";
+import { hasIncompatibleVibeProxy, VIBE_PROXY_ERROR } from "open-sse/executors/mistral-vibe.js";
+import { isVibeKey } from "open-sse/services/usage/mistral.js";
 import { NextResponse } from "next/server";
 import { ACCEPT_ENCODING } from "open-sse/utils/zstdCompat.js";
 import { getProviderNodeById } from "@/models";
