@@ -1111,8 +1111,10 @@ function getCatalogSource() {
 }
 
 // Apply the synced catalog + name heuristic on top of a table-resolved result.
-// Strictly additive: a capability already true stays true, and a false one only
-// flips when an outside source positively declares support.
+// Modalities are strictly additive: a capability already true stays true, and a
+// false one only flips when an outside source positively declares support. The
+// local capability overlay (catalogOverride.js) is the exception: its explicit
+// tools/reasoning/thinkingFormat keys may switch a default off for one model.
 // Context and output provenance are tracked separately so a measured context
 // alone cannot promote DEFAULT maxOutput into combo aggregation.
 function refine(base, provider, model) {
@@ -1135,6 +1137,20 @@ function refine(base, provider, model) {
       const catalogOutput = positiveLimit(limits.maxOutput);
       if (catalogContext != null) { result.contextWindow = catalogContext; contextLimitsKnown = true; }
       if (catalogOutput != null) { result.maxOutput = catalogOutput; outputLimitsKnown = true; }
+      // Explicit booleans come only from the local capability overlay (models.dev
+      // rows carry limits alone) and are the one way a default turns off: a
+      // measured slot that cannot run tools or reason must say so per model.
+      if (typeof limits.tools === "boolean") result.tools = limits.tools;
+      if (typeof limits.reasoning === "boolean") {
+        result.reasoning = limits.reasoning;
+        if (!limits.reasoning && !Object.prototype.hasOwnProperty.call(limits, "thinkingFormat")) {
+          result.thinkingFormat = null;
+          result.thinkingEffortSupported = false;
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(limits, "thinkingFormat")) {
+        result.thinkingFormat = limits.thinkingFormat;
+      }
     }
   }
 

@@ -70,12 +70,78 @@ export function getCatalogModalities(provider, model) {
   return load().models[`${provider}:${baseId(model)}`] || null;
 }
 
+// Local capability overlay: measured limits and explicit capability switches
+// for models the synced catalog cannot know (self-hosted GGUF slots, custom
+// OpenAI-compatible nodes). Catalog sync rewrites model-catalog.json and never
+// touches this file. Shape: { providers: { <alias>: { <model>: { ...caps } } } }.
+// Only explicit, well-typed keys count; an absent key leaves the default alone.
+export const LOCAL_CAPABILITY_OVERRIDE_FILE = path.join(DATA_DIR, "capability-overrides.json");
+
+let localCache = null;
+let localMtime = -1;
+
+function loadLocalOverrides() {
+  let mtime;
+  try {
+    mtime = fs.statSync(LOCAL_CAPABILITY_OVERRIDE_FILE).mtimeMs;
+  } catch {
+    localCache = null;
+    localMtime = -1;
+    return null;
+  }
+  if (mtime === localMtime) return localCache;
+
+  localMtime = mtime;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(LOCAL_CAPABILITY_OVERRIDE_FILE, "utf8"));
+    localCache = parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    localCache = null;
+  }
+  return localCache;
+}
+
+function lookupByProvider(table, provider, model) {
+  if (!provider || !table || typeof table !== "object") return null;
+  const byProvider = table[provider];
+  if (!byProvider || typeof byProvider !== "object") return null;
+  return byProvider[model] || byProvider[baseId(model)] || null;
+}
+
+function positive(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+export function getLocalCapabilityOverride(provider, model) {
+  const hit = lookupByProvider(loadLocalOverrides()?.providers, provider, model);
+  if (!hit || typeof hit !== "object") return null;
+
+  const out = {};
+  const contextWindow = positive(hit.contextWindow);
+  const maxOutput = positive(hit.maxOutput);
+  if (contextWindow != null) out.contextWindow = contextWindow;
+  if (maxOutput != null) out.maxOutput = maxOutput;
+  if (typeof hit.tools === "boolean") out.tools = hit.tools;
+  if (typeof hit.reasoning === "boolean") out.reasoning = hit.reasoning;
+  if (hit.thinkingFormat === null || typeof hit.thinkingFormat === "string") out.thinkingFormat = hit.thinkingFormat;
+  return Object.keys(out).length ? out : null;
+}
+
 // Context and output limits are a property of the gateway too: each one
 // truncates differently, so these stay keyed by provider + model.
+// The local overlay wins over the models.dev delta, and a measured local
+// context caps any larger output: a slot cannot emit more than it holds.
 export function getCatalogLimits(provider, model) {
-  const byProvider = provider && load().providers[provider];
-  if (!byProvider) return null;
-  return byProvider[model] || byProvider[baseId(model)] || null;
+  const catalog = lookupByProvider(load().providers, provider, model);
+  const local = getLocalCapabilityOverride(provider, model);
+  if (!local) return catalog;
+
+  const merged = { ...(catalog || {}), ...local };
+  if (local.contextWindow != null && merged.maxOutput > local.contextWindow) {
+    merged.maxOutput = local.contextWindow;
+  }
+  return merged;
 }
 
 // Tier precedence #2: per-model cost from models.dev, keyed by 9router
@@ -139,6 +205,7 @@ export function getCatalogLifecycle(provider, model) {
 // Force a re-read on the next lookup (called right after a sync writes the file).
 export function invalidateCatalog() {
   cachedMtime = -1;
+  localMtime = -1;
 }
 
 // Test-only: inject a parsed catalog without touching disk.
