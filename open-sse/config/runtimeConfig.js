@@ -149,6 +149,15 @@ export const DEFAULT_MAX_TOKENS = 64000;
 export const DEFAULT_MIN_TOKENS = 32000;
 
 export const TOKEN_SAVER_HEADER = "x-9router-token-saver";
+export const RESPONSES_COMMENTARY_HEADER = "x-9router-responses-commentary";
+
+// Opt-in for routing Responses API `phase: "commentary"` / `"analysis"` messages
+// to `reasoning_content` for OpenAI Chat Completions clients (never `/v1/messages`).
+// Defaults to false so generic Chat clients never get blank turns.
+export function isResponsesCommentaryToReasoningEnvEnabled() {
+  const raw = String(process.env.RESPONSES_COMMENTARY_TO_REASONING ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "on" || raw === "yes" || raw === "reasoning";
+}
 
 // Retry config for 429 responses (legacy - kept for backward compatibility)
 export const RETRY_CONFIG = {

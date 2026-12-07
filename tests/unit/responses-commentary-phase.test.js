@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import "../translator/registerAll.js";
 
 vi.mock("@/lib/usageDb.js", () => ({
@@ -14,9 +14,25 @@ const { FORMATS } = await import("../../open-sse/translator/formats.js");
 const { createSSETransformStreamWithLogger } = await import("../../open-sse/utils/stream.js");
 const { scanSSEBuffer } = await import("../../open-sse/services/emptyFailover.js");
 const { handleForcedSSEToJson } = await import("../../open-sse/handlers/chatCore/sseToJsonHandler.js");
+const { handleStreamingResponse, buildOnStreamComplete } = await import("../../open-sse/handlers/chatCore/streamingHandler.js");
+const { createStreamController } = await import("../../open-sse/utils/streamHandler.js");
+const { handleComboChat } = await import("../../open-sse/services/combo.js");
+const { detectClientTool } = await import("../../open-sse/utils/clientDetector.js");
+const { shouldRouteResponsesCommentaryToReasoning } = await import("../../open-sse/translator/concerns/reasoning.js");
+const { RESPONSES_COMMENTARY_HEADER } = await import("../../open-sse/config/runtimeConfig.js");
 
-function runChunks(events) {
-  const state = {};
+const ORIGINAL_COMMENTARY_ENV = process.env.RESPONSES_COMMENTARY_TO_REASONING;
+
+afterEach(() => {
+  if (ORIGINAL_COMMENTARY_ENV === undefined) {
+    delete process.env.RESPONSES_COMMENTARY_TO_REASONING;
+  } else {
+    process.env.RESPONSES_COMMENTARY_TO_REASONING = ORIGINAL_COMMENTARY_ENV;
+  }
+});
+
+function runChunks(events, { routeResponsesCommentaryToReasoning = true } = {}) {
+  const state = { routeResponsesCommentaryToReasoning };
   const chunks = [];
   for (const ev of events) {
     const res = openaiResponsesToOpenAIResponse(ev, state);
@@ -60,7 +76,7 @@ function collectChatDeltas(chunks) {
   };
 }
 
-async function runSSETransform(events, sourceFormat = FORMATS.OPENAI) {
+async function runSSETransform(events, sourceFormat = FORMATS.OPENAI, { routeResponsesCommentaryToReasoning = true } = {}) {
   const raw = events
     .map((ev) => `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`)
     .join("");
@@ -79,7 +95,14 @@ async function runSSETransform(events, sourceFormat = FORMATS.OPENAI) {
       "codex",
       null,
       null,
-      "gpt-6.1-sol"
+      "gpt-6.1-sol",
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      { routeResponsesCommentaryToReasoning }
     )
   );
 
@@ -100,7 +123,25 @@ function responsesSSE(events) {
     .join("");
 }
 
-function forcedJsonCtx(raw, sourceFormat = FORMATS.OPENAI) {
+function sseStreamFromEvents(events, delays = []) {
+  const encoder = new TextEncoder();
+  let idx = 0;
+  return new ReadableStream({
+    async pull(controller) {
+      if (idx >= events.length) {
+        controller.close();
+        return;
+      }
+      const delayMs = delays[idx] || 0;
+      if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+      const ev = events[idx];
+      controller.enqueue(encoder.encode(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`));
+      idx++;
+    },
+  });
+}
+
+function forcedJsonCtx(raw, sourceFormat = FORMATS.OPENAI, extra = {}) {
   return {
     providerResponse: new Response(raw, {
       headers: { "content-type": "text/event-stream" },
@@ -115,9 +156,11 @@ function forcedJsonCtx(raw, sourceFormat = FORMATS.OPENAI) {
     connectionId: "test-conn",
     clientRawRequest: {
       endpoint: sourceFormat === FORMATS.OPENAI_RESPONSES ? "/v1/responses" : "/v1/chat/completions",
+      headers: extra.headers || {},
     },
     trackDone: vi.fn(),
     appendLog: vi.fn(),
+    ...extra,
   };
 }
 
@@ -129,7 +172,176 @@ const msgItem = (id, text, phase) => ({
   content: [{ type: "output_text", text }],
 });
 
-describe("Responses API phase:commentary/analysis streaming translation", () => {
+describe("Responses commentary->reasoning opt-in gate & client detection", () => {
+  it("defaults to false for generic OpenAI Chat clients and always stays false for Claude / non-OpenAI formats", () => {
+    delete process.env.RESPONSES_COMMENTARY_TO_REASONING;
+    expect(shouldRouteResponsesCommentaryToReasoning({ sourceFormat: FORMATS.OPENAI })).toBe(false);
+    expect(shouldRouteResponsesCommentaryToReasoning({
+      sourceFormat: FORMATS.OPENAI,
+      headers: { "user-agent": "OpenAI/Python 1.50.0" },
+    })).toBe(false);
+
+    // Claude /v1/messages stays false even when env + opt-in header + Hermes UA are set
+    process.env.RESPONSES_COMMENTARY_TO_REASONING = "1";
+    expect(shouldRouteResponsesCommentaryToReasoning({
+      sourceFormat: FORMATS.CLAUDE,
+      clientTool: "hermes",
+      headers: {
+        "user-agent": "HermesAgent/1.0",
+        [RESPONSES_COMMENTARY_HEADER]: "reasoning",
+      },
+    })).toBe(false);
+
+    // Claude CLI on OpenAI endpoint is also blocked
+    expect(shouldRouteResponsesCommentaryToReasoning({
+      sourceFormat: FORMATS.OPENAI,
+      clientTool: "claude",
+      headers: {
+        "user-agent": "claude-cli/2.1.0",
+        [RESPONSES_COMMENTARY_HEADER]: "reasoning",
+      },
+    })).toBe(false);
+  });
+
+  it("detects Hermes Agent from headers without misclassifying Codex or Claude UAs", () => {
+    expect(detectClientTool({ "user-agent": "HermesAgent/1.0" })).toBe("hermes");
+    expect(detectClientTool({ "user-agent": "Hermes-Agent/0.9" })).toBe("hermes");
+    expect(detectClientTool({ "x-title": "Hermes Agent" })).toBe("hermes");
+    expect(detectClientTool({ "http-referer": "https://hermes-agent.nousresearch.com" })).toBe("hermes");
+    // Codex Desktop/CLI keeps precedence even if string contains Hermes Agent
+    expect(detectClientTool({ "user-agent": "codex_cli_rs/0.0.0 (Hermes Agent)" })).toBe("codex");
+  });
+
+  it("activates via Hermes detection, explicit header, or RESPONSES_COMMENTARY_TO_REASONING env and honors explicit opt-out", () => {
+    delete process.env.RESPONSES_COMMENTARY_TO_REASONING;
+
+    expect(shouldRouteResponsesCommentaryToReasoning({
+      sourceFormat: FORMATS.OPENAI,
+      clientTool: "hermes",
+    })).toBe(true);
+
+    expect(shouldRouteResponsesCommentaryToReasoning({
+      sourceFormat: FORMATS.OPENAI,
+      headers: { "X-Title": "Hermes Agent" },
+    })).toBe(true);
+
+    expect(shouldRouteResponsesCommentaryToReasoning({
+      sourceFormat: FORMATS.OPENAI,
+      headers: { [RESPONSES_COMMENTARY_HEADER]: "reasoning" },
+    })).toBe(true);
+
+    process.env.RESPONSES_COMMENTARY_TO_REASONING = "1";
+    expect(shouldRouteResponsesCommentaryToReasoning({
+      sourceFormat: FORMATS.OPENAI,
+      headers: { "user-agent": "OpenAI/Python 1.50.0" },
+    })).toBe(true);
+
+    // Explicit header opt-out wins over both env and Hermes detection
+    expect(shouldRouteResponsesCommentaryToReasoning({
+      sourceFormat: FORMATS.OPENAI,
+      clientTool: "hermes",
+      headers: { [RESPONSES_COMMENTARY_HEADER]: "content" },
+    })).toBe(false);
+  });
+});
+
+describe("Generic Chat & Claude /v1/messages preservation (non-opted-in / never-Claude)", () => {
+  it("keeps phase:commentary in visible content for generic Chat clients in streaming and forced SSE->JSON", async () => {
+    delete process.env.RESPONSES_COMMENTARY_TO_REASONING;
+    const events = [
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { id: "msg_c1", type: "message", role: "assistant", phase: "commentary", content: [] },
+      },
+      { type: "response.output_text.delta", item_id: "msg_c1", output_index: 0, delta: "Vou verificar agora..." },
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: msgItem("msg_c1", "Vou verificar agora...", "commentary"),
+      },
+      {
+        type: "response.completed",
+        response: {
+          id: "resp_generic",
+          status: "completed",
+          output: [msgItem("msg_c1", "Vou verificar agora...", "commentary")],
+          usage: { input_tokens: 10, output_tokens: 4 },
+        },
+      },
+    ];
+
+    const summary = collectChatDeltas(runChunks(events, { routeResponsesCommentaryToReasoning: false }).chunks);
+    expect(summary.content).toBe("Vou verificar agora...");
+    expect(summary.reasoning).toBe("");
+    expect(summary.finishReason).toBe("stop");
+
+    const sseOut = await runSSETransform(events, FORMATS.OPENAI, { routeResponsesCommentaryToReasoning: false });
+    const scan = scanSSEBuffer(sseOut);
+    expect(scan.sawContent).toBe(true);
+    expect(sseOut).not.toContain("reasoning_content");
+
+    const forced = await handleForcedSSEToJson(forcedJsonCtx(responsesSSE(events), FORMATS.OPENAI));
+    const json = await forced.response.json();
+    expect(json.choices[0].message.content).toBe("Vou verificar agora...");
+    expect(json.choices[0].message.reasoning_content).toBeUndefined();
+    expect(json.choices[0].finish_reason).toBe("stop");
+  });
+
+  it("keeps commentary in visible text (never unsigned thinking block) for Claude /v1/messages even when opt-in env is on", async () => {
+    process.env.RESPONSES_COMMENTARY_TO_REASONING = "1";
+    const events = [
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { id: "msg_c1", type: "message", role: "assistant", phase: "commentary", content: [] },
+      },
+      { type: "response.output_text.delta", item_id: "msg_c1", output_index: 0, delta: "Checking files..." },
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: msgItem("msg_c1", "Checking files...", "commentary"),
+      },
+      {
+        type: "response.completed",
+        response: { status: "completed", usage: { input_tokens: 10, output_tokens: 5 } },
+      },
+    ];
+
+    // Even if a caller passes routeResponsesCommentaryToReasoning: true, stream.js + initState
+    // keep it disabled whenever sourceFormat !== FORMATS.OPENAI.
+    const sseText = await runSSETransform(events, FORMATS.CLAUDE, { routeResponsesCommentaryToReasoning: true });
+    expect(sseText).toContain('"type":"text_delta"');
+    expect(sseText).toContain('"text":"Checking files..."');
+    expect(sseText).not.toContain('"type":"thinking_delta"');
+
+    // Direct translateResponse path (initState(FORMATS.CLAUDE) has no opt-in flag)
+    const state = initState(FORMATS.CLAUDE);
+    const out = [];
+    for (const ev of events) {
+      out.push(...translateResponse(FORMATS.OPENAI_RESPONSES, FORMATS.CLAUDE, ev, state));
+    }
+    const flushed = translateResponse(FORMATS.OPENAI_RESPONSES, FORMATS.CLAUDE, null, state);
+    if (flushed) out.push(...flushed);
+    const thinking = out.filter((e) => e?.type === "content_block_delta" && e.delta?.type === "thinking_delta");
+    const text = out
+      .filter((e) => e?.type === "content_block_delta" && e.delta?.type === "text_delta")
+      .map((e) => e.delta.text)
+      .join("");
+    expect(thinking).toHaveLength(0);
+    expect(text).toBe("Checking files...");
+
+    // Forced SSE->JSON for Claude /v1/messages even with opt-in header
+    const forced = await handleForcedSSEToJson(forcedJsonCtx(responsesSSE(events), FORMATS.CLAUDE, {
+      headers: { [RESPONSES_COMMENTARY_HEADER]: "reasoning", "user-agent": "HermesAgent/1.0" },
+    }));
+    const json = await forced.response.json();
+    expect(json.content).toEqual([{ type: "text", text: "Checking files..." }]);
+    expect(json.stop_reason).toBe("end_turn");
+  });
+});
+
+describe("Responses API phase:commentary/analysis streaming translation (opt-in / Hermes)", () => {
   it("routes phase:commentary-only stream to reasoning_content with empty content and finish_reason:stop", async () => {
     const events = [
       {
@@ -172,11 +384,10 @@ describe("Responses API phase:commentary/analysis streaming translation", () => 
     expect(summary.finishReason).toBe("stop");
     expect(chunks.some((c) => c.choices?.[0]?.delta?.content)).toBe(false);
 
-    // End-to-end SSE transform + combo empty-failover scanner treats commentary-only as sawContent:false
-    const sseOut = await runSSETransform(events, FORMATS.OPENAI);
-    const scan = scanSSEBuffer(sseOut);
-    expect(scan.sawContent).toBe(false);
-    expect(scan.finishReason).toBe("stop");
+    const sseOut = await runSSETransform(events, FORMATS.OPENAI, { routeResponsesCommentaryToReasoning: true });
+    const scanWithReasoning = scanSSEBuffer(sseOut, { sawContent: false, finishReason: null }, { countReasoningAsContent: true });
+    expect(scanWithReasoning.sawContent).toBe(true);
+    expect(scanWithReasoning.finishReason).toBe("stop");
   });
 
   it("routes phase:analysis and case/whitespace-padded phase:Commentary to reasoning_content", () => {
@@ -209,7 +420,7 @@ describe("Responses API phase:commentary/analysis streaming translation", () => 
     }
   });
 
-  it("routes commentary + tool_calls into reasoning_content and tool_calls with finish_reason:tool_calls", () => {
+  it("routes commentary + tool_calls into reasoning_content and tool_calls in streaming", () => {
     const events = [
       {
         type: "response.output_item.added",
@@ -365,7 +576,6 @@ describe("Responses API phase:commentary/analysis streaming translation", () => 
         item: { id: "msg_c1", type: "message", role: "assistant", phase: "commentary", content: [] },
       },
       { type: "response.output_text.delta", item_id: "msg_c1", output_index: 0, delta: "Narration" },
-      // Unclosed commentary item followed directly by a function_call item
       {
         type: "response.output_item.added",
         output_index: 1,
@@ -414,86 +624,115 @@ describe("Responses API phase:commentary/analysis streaming translation", () => 
     expect(summary.finishReason).toBe("length");
   });
 
-  it("pivots commentary to thinking_delta and final_answer to text_delta for Claude clients", () => {
-    const state = initState(FORMATS.CLAUDE);
+  it("inserts \\n\\n separator between distinct reasoning summary + commentary blocks + final_answer without breaking intra-block deltas", () => {
+    const events = [
+      {
+        type: "response.reasoning_summary_text.delta",
+        item_id: "rs_1",
+        output_index: 0,
+        summary_index: 0,
+        delta: "Checking ",
+      },
+      {
+        type: "response.reasoning_summary_text.delta",
+        item_id: "rs_1",
+        output_index: 0,
+        summary_index: 0,
+        delta: "files.",
+      },
+      {
+        type: "response.output_item.added",
+        output_index: 1,
+        item: { id: "msg_c1", type: "message", role: "assistant", phase: "commentary", content: [] },
+      },
+      { type: "response.output_text.delta", item_id: "msg_c1", output_index: 1, delta: "First " },
+      { type: "response.output_text.delta", item_id: "msg_c1", output_index: 1, delta: "commentary." },
+      {
+        type: "response.output_item.done",
+        output_index: 1,
+        item: msgItem("msg_c1", "First commentary.", "commentary"),
+      },
+      {
+        type: "response.output_item.added",
+        output_index: 2,
+        item: { id: "msg_c2", type: "message", role: "assistant", phase: "commentary", content: [] },
+      },
+      { type: "response.output_text.delta", item_id: "msg_c2", output_index: 2, delta: "Second commentary." },
+      {
+        type: "response.output_item.done",
+        output_index: 2,
+        item: msgItem("msg_c2", "Second commentary.", "commentary"),
+      },
+      {
+        type: "response.output_item.added",
+        output_index: 3,
+        item: { id: "msg_f1", type: "message", role: "assistant", phase: "final_answer", content: [] },
+      },
+      { type: "response.output_text.delta", item_id: "msg_f1", output_index: 3, delta: "Final answer." },
+      {
+        type: "response.completed",
+        response: { status: "completed" },
+      },
+    ];
+
+    const summary = collectChatDeltas(runChunks(events).chunks);
+    expect(summary.reasoning).toBe("Checking files.\n\nFirst commentary.\n\nSecond commentary.");
+    expect(summary.content).toBe("Final answer.");
+    expect(summary.finishReason).toBe("stop");
+  });
+
+  it("does not duplicate \\n\\n when a block already ends with newline", () => {
+    const events = [
+      {
+        type: "response.reasoning_summary_text.delta",
+        item_id: "rs_1",
+        summary_index: 0,
+        delta: "Summary line.\n",
+      },
+      {
+        type: "response.output_item.added",
+        output_index: 1,
+        item: { id: "msg_c1", type: "message", role: "assistant", phase: "commentary", content: [] },
+      },
+      { type: "response.output_text.delta", item_id: "msg_c1", output_index: 1, delta: "Next step." },
+      { type: "response.completed", response: { status: "completed" } },
+    ];
+
+    const summary = collectChatDeltas(runChunks(events).chunks);
+    expect(summary.reasoning).toBe("Summary line.\nNext step.");
+  });
+
+  it("documents A-6 edge case: when phase only arrives in output_item.done after phaseless deltas, deltas remain in content without duplication", () => {
     const events = [
       {
         type: "response.output_item.added",
         output_index: 0,
-        item: { id: "msg_c1", type: "message", role: "assistant", phase: "commentary", content: [] },
+        item: { id: "msg_late", type: "message", role: "assistant", content: [] }, // phase omitted here
       },
-      { type: "response.output_text.delta", item_id: "msg_c1", output_index: 0, delta: "Checking..." },
+      { type: "response.output_text.delta", item_id: "msg_late", output_index: 0, delta: "Already streamed." },
       {
         type: "response.output_item.done",
         output_index: 0,
-        item: msgItem("msg_c1", "Checking...", "commentary"),
+        item: msgItem("msg_late", "Already streamed.", "commentary"), // phase only on done
       },
       {
         type: "response.completed",
-        response: { status: "completed", usage: { input_tokens: 10, output_tokens: 5 } },
+        response: {
+          status: "completed",
+          output: [msgItem("msg_late", "Already streamed.", "commentary")],
+        },
       },
     ];
 
-    const out = [];
-    for (const ev of events) {
-      out.push(...translateResponse(FORMATS.OPENAI_RESPONSES, FORMATS.CLAUDE, ev, state));
-    }
-    const flushed = translateResponse(FORMATS.OPENAI_RESPONSES, FORMATS.CLAUDE, null, state);
-    if (flushed) out.push(...flushed);
-
-    const thinking = out
-      .filter((e) => e?.type === "content_block_delta" && e.delta?.type === "thinking_delta")
-      .map((e) => e.delta.thinking)
-      .join("");
-    const text = out
-      .filter((e) => e?.type === "content_block_delta" && e.delta?.type === "text_delta")
-      .map((e) => e.delta.text)
-      .join("");
-    const stopReason = out.find((e) => e?.type === "message_delta")?.delta?.stop_reason;
-
-    expect(thinking).toBe("Checking...");
-    expect(text).toBe("");
-    expect(stopReason).toBe("end_turn");
-
-    // Also check commentary + final_answer pivot
-    const state2 = initState(FORMATS.CLAUDE);
-    const events2 = [
-      {
-        type: "response.output_item.added",
-        output_index: 0,
-        item: { id: "msg_c1", type: "message", role: "assistant", phase: "commentary", content: [] },
-      },
-      { type: "response.output_text.delta", item_id: "msg_c1", output_index: 0, delta: "Working..." },
-      {
-        type: "response.output_item.added",
-        output_index: 1,
-        item: { id: "msg_f1", type: "message", role: "assistant", phase: "final_answer", content: [] },
-      },
-      { type: "response.output_text.delta", item_id: "msg_f1", output_index: 1, delta: "Final reply" },
-      {
-        type: "response.completed",
-        response: { status: "completed", usage: { input_tokens: 10, output_tokens: 8 } },
-      },
-    ];
-    const out2 = [];
-    for (const ev of events2) {
-      out2.push(...translateResponse(FORMATS.OPENAI_RESPONSES, FORMATS.CLAUDE, ev, state2));
-    }
-    const thinking2 = out2
-      .filter((e) => e?.type === "content_block_delta" && e.delta?.type === "thinking_delta")
-      .map((e) => e.delta.thinking)
-      .join("");
-    const text2 = out2
-      .filter((e) => e?.type === "content_block_delta" && e.delta?.type === "text_delta")
-      .map((e) => e.delta.text)
-      .join("");
-    expect(thinking2).toBe("Working...");
-    expect(text2).toBe("Final reply");
+    const summary = collectChatDeltas(runChunks(events).chunks);
+    expect(summary.content).toBe("Already streamed.");
+    expect(summary.reasoning).toBe("");
+    expect(summary.finishReason).toBe("stop");
   });
 });
 
 describe("Responses API recoverOutputItem phase handling (no output_text.delta)", () => {
-  it("recovers commentary-only completed.output into reasoning_content", () => {
+  it("recovers commentary-only completed.output into reasoning_content when opted in", () => {
     const { chunks } = runChunks([
       {
         type: "response.completed",
@@ -509,7 +748,7 @@ describe("Responses API recoverOutputItem phase handling (no output_text.delta)"
     expect(summary.finishReason).toBe("stop");
   });
 
-  it("recovers analysis-only completed.output into reasoning_content", () => {
+  it("recovers analysis-only completed.output into reasoning_content when opted in", () => {
     const { chunks } = runChunks([
       {
         type: "response.completed",
@@ -525,7 +764,7 @@ describe("Responses API recoverOutputItem phase handling (no output_text.delta)"
     expect(summary.finishReason).toBe("stop");
   });
 
-  it("recovers commentary + final_answer from completed.output into reasoning_content and content", () => {
+  it("recovers commentary + final_answer from completed.output into reasoning_content and content when opted in", () => {
     const { chunks } = runChunks([
       {
         type: "response.completed",
@@ -542,26 +781,6 @@ describe("Responses API recoverOutputItem phase handling (no output_text.delta)"
     expect(summary.reasoning).toBe("Checking...");
     expect(summary.content).toBe("All good.");
     expect(summary.finishReason).toBe("stop");
-  });
-
-  it("recovers commentary + function_call from completed.output with finish_reason:tool_calls", () => {
-    const { chunks } = runChunks([
-      {
-        type: "response.completed",
-        response: {
-          status: "completed",
-          output: [
-            msgItem("m1", "Let me run ls", "commentary"),
-            { id: "fc_1", type: "function_call", call_id: "c1", name: "ls", arguments: "{}" },
-          ],
-        },
-      },
-    ]);
-    const summary = collectChatDeltas(chunks);
-    expect(summary.reasoning).toBe("Let me run ls");
-    expect(summary.content).toBe("");
-    expect(summary.toolCalls).toEqual([{ index: 0, id: "c1", name: "ls", arguments: "{}" }]);
-    expect(summary.finishReason).toBe("tool_calls");
   });
 
   it("keeps id-less commentary and id-less final_answer even when their text matches", () => {
@@ -585,46 +804,57 @@ describe("Responses API recoverOutputItem phase handling (no output_text.delta)"
 });
 
 describe("Forced SSE->JSON (handleForcedSSEToJson) phase:commentary handling", () => {
-  it("routes commentary-only output into reasoning_content with empty content for OpenAI Chat client", async () => {
+  it("routes commentary-only output into reasoning_content with empty content for Hermes / opt-in Chat client", async () => {
     const raw = responsesSSE([
       { type: "response.created", response: { id: "resp_1", created_at: 1700000000 } },
       { type: "response.output_item.done", output_index: 0, item: msgItem("m1", "Vou verificar agora...", "commentary") },
       { type: "response.completed", response: { id: "resp_1", status: "completed", usage: { input_tokens: 10, output_tokens: 4 } } },
     ]);
-    const result = await handleForcedSSEToJson(forcedJsonCtx(raw, FORMATS.OPENAI));
-    expect(result.success).toBe(true);
-    const json = await result.response.json();
-    expect(json.choices[0].message.content).toBe("");
-    expect(json.choices[0].message.reasoning_content).toBe("Vou verificar agora...");
-    expect(json.choices[0].finish_reason).toBe("stop");
+
+    for (const extra of [
+      { headers: { "user-agent": "HermesAgent/1.0" } },
+      { headers: { "x-title": "Hermes Agent" } },
+      { headers: { [RESPONSES_COMMENTARY_HEADER]: "reasoning" } },
+    ]) {
+      const result = await handleForcedSSEToJson(forcedJsonCtx(raw, FORMATS.OPENAI, extra));
+      expect(result.success).toBe(true);
+      const json = await result.response.json();
+      expect(json.choices[0].message.content).toBe("");
+      expect(json.choices[0].message.reasoning_content).toBe("Vou verificar agora...");
+      expect(json.choices[0].finish_reason).toBe("stop");
+    }
   });
 
-  it("routes commentary + function_call into reasoning_content and tool_calls with content:null", async () => {
+  it("preserves commentary as visible preamble on healthy commentary + function_call turns (even when opted in)", async () => {
     const raw = responsesSSE([
       { type: "response.created", response: { id: "resp_2", created_at: 1700000000 } },
       { type: "response.output_item.done", output_index: 0, item: msgItem("m1", "Running tool", "commentary") },
       { type: "response.output_item.done", output_index: 1, item: { id: "fc_1", type: "function_call", call_id: "c1", name: "read", arguments: '{"p":"a"}' } },
       { type: "response.completed", response: { id: "resp_2", status: "completed", usage: { input_tokens: 10, output_tokens: 8 } } },
     ]);
-    const result = await handleForcedSSEToJson(forcedJsonCtx(raw, FORMATS.OPENAI));
+    const result = await handleForcedSSEToJson(forcedJsonCtx(raw, FORMATS.OPENAI, {
+      headers: { "user-agent": "HermesAgent/1.0" },
+    }));
     const json = await result.response.json();
-    expect(json.choices[0].message.content).toBeNull();
-    expect(json.choices[0].message.reasoning_content).toBe("Running tool");
+    expect(json.choices[0].message.content).toBe("Running tool");
+    expect(json.choices[0].message.reasoning_content).toBeUndefined();
     expect(json.choices[0].message.tool_calls).toHaveLength(1);
     expect(json.choices[0].finish_reason).toBe("tool_calls");
   });
 
-  it("separates commentary and final_answer into reasoning_content and content", async () => {
+  it("returns final_answer cleanly without hiding commentary when both final_answer and commentary are present", async () => {
     const raw = responsesSSE([
       { type: "response.created", response: { id: "resp_3", created_at: 1700000000 } },
       { type: "response.output_item.done", output_index: 0, item: msgItem("m1", "Step 1 narration", "commentary") },
       { type: "response.output_item.done", output_index: 1, item: msgItem("m2", "Final result", "final_answer") },
       { type: "response.completed", response: { id: "resp_3", status: "completed", usage: { input_tokens: 10, output_tokens: 10 } } },
     ]);
-    const result = await handleForcedSSEToJson(forcedJsonCtx(raw, FORMATS.OPENAI));
+    const result = await handleForcedSSEToJson(forcedJsonCtx(raw, FORMATS.OPENAI, {
+      headers: { "user-agent": "HermesAgent/1.0" },
+    }));
     const json = await result.response.json();
     expect(json.choices[0].message.content).toBe("Final result");
-    expect(json.choices[0].message.reasoning_content).toBe("Step 1 narration");
+    expect(json.choices[0].message.reasoning_content).toBeUndefined();
     expect(json.choices[0].finish_reason).toBe("stop");
   });
 
@@ -653,20 +883,274 @@ describe("Forced SSE->JSON (handleForcedSSEToJson) phase:commentary handling", (
     expect(json.output[0].phase).toBe("commentary");
     expect(json.output[1].phase).toBe("final_answer");
   });
+});
 
-  it("maps commentary to thinking block and final_answer to text block for Claude JSON clients", async () => {
-    const raw = responsesSSE([
-      { type: "response.created", response: { id: "resp_6", created_at: 1700000000 } },
-      { type: "response.output_item.done", output_index: 0, item: msgItem("m1", "Thinking aloud", "commentary") },
-      { type: "response.output_item.done", output_index: 1, item: msgItem("m2", "Clean answer", "final_answer") },
-      { type: "response.completed", response: { id: "resp_6", status: "completed", usage: { input_tokens: 5, output_tokens: 5 } } },
-    ]);
-    const result = await handleForcedSSEToJson(forcedJsonCtx(raw, FORMATS.CLAUDE));
-    const json = await result.response.json();
-    expect(json.content).toEqual([
-      { type: "thinking", thinking: "Thinking aloud" },
-      { type: "text", text: "Clean answer" },
-    ]);
-    expect(json.stop_reason).toBe("end_turn");
+describe("Combo + emptyFailover integration with commentary->reasoning mode", () => {
+  const LOG = { line: vi.fn(), errorLine: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+
+  async function buildMemberStream({
+    provider = "codex",
+    targetFormat = FORMATS.OPENAI_RESPONSES,
+    model = "gpt-6.1-sol",
+    events = [],
+    delays = [],
+    rawSSELines = null,
+    headers = {},
+  }) {
+    const body = { model, stream: true, messages: [{ role: "user", content: "hi" }] };
+    const streamBody = rawSSELines
+      ? new ReadableStream({
+          start(controller) {
+            const enc = new TextEncoder();
+            for (const line of rawSSELines) controller.enqueue(enc.encode(line));
+            controller.close();
+          },
+        })
+      : sseStreamFromEvents(events, delays);
+
+    const { onStreamComplete, streamDetailId } = buildOnStreamComplete({
+      provider,
+      model,
+      connectionId: "conn",
+      apiKey: "sk-x",
+      requestStartTime: Date.now(),
+      body,
+      stream: true,
+      clientRawRequest: { endpoint: "/v1/chat/completions", headers },
+      reqTag: "t",
+      log: LOG,
+    });
+
+    const res = await handleStreamingResponse({
+      providerResponse: new Response(streamBody, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      }),
+      provider,
+      model,
+      sourceFormat: FORMATS.OPENAI,
+      targetFormat,
+      body,
+      stream: true,
+      requestStartTime: Date.now(),
+      connectionId: "conn",
+      apiKey: "sk-x",
+      clientRawRequest: { endpoint: "/v1/chat/completions", headers },
+      streamController: createStreamController({ log: LOG, provider, model }),
+      onStreamComplete,
+      streamDetailId,
+      reqTag: "t",
+      log: LOG,
+    });
+    return res.response;
+  }
+
+  it("commits commentary-only Codex stream immediately for Hermes without failing over to the next combo model", async () => {
+    const commentaryOnlyEvents = [
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { id: "msg_c1", type: "message", role: "assistant", phase: "commentary", content: [] },
+      },
+      { type: "response.output_text.delta", item_id: "msg_c1", output_index: 0, delta: "Checking files..." },
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: msgItem("msg_c1", "Checking files...", "commentary"),
+      },
+      { type: "response.completed", response: { status: "completed" } },
+    ];
+    const fallbackEvents = [
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { id: "msg_f2", type: "message", role: "assistant", phase: "final_answer", content: [] },
+      },
+      { type: "response.output_text.delta", item_id: "msg_f2", output_index: 0, delta: "from-m1" },
+      { type: "response.completed", response: { status: "completed" } },
+    ];
+
+    const tried = [];
+    const res = await handleComboChat({
+      body: { messages: [{ role: "user", content: "hi" }] },
+      models: ["codex/m0", "codex/m1"],
+      handleSingleModel: async (_b, m) => {
+        tried.push(m);
+        return buildMemberStream({
+          model: m,
+          events: m === "codex/m0" ? commentaryOnlyEvents : fallbackEvents,
+          headers: { "user-agent": "HermesAgent/1.0" },
+        });
+      },
+      log: LOG,
+      comboName: "hermes-commentary-no-failover",
+      comboStrategy: "fallback",
+    });
+
+    const out = await res.text();
+    expect(tried).toEqual(["codex/m0"]);
+    expect(out).toContain('"reasoning_content":"Checking files..."');
+    expect(out).toContain('"finish_reason":"stop"');
+    expect(out).not.toContain("from-m1");
+  });
+
+  it("releases combo peek immediately on first commentary delta even when later completion is delayed (no 45s hold)", async () => {
+    const delayedEvents = [
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { id: "msg_c1", type: "message", role: "assistant", phase: "commentary", content: [] },
+      },
+      { type: "response.output_text.delta", item_id: "msg_c1", output_index: 0, delta: "Early narration" },
+      { type: "response.completed", response: { status: "completed" } },
+    ];
+
+    const startedAt = Date.now();
+    const tried = [];
+    const res = await handleComboChat({
+      body: { messages: [{ role: "user", content: "hi" }] },
+      models: ["codex/m0", "codex/m1"],
+      handleSingleModel: async (_b, m) => {
+        tried.push(m);
+        return buildMemberStream({
+          model: m,
+          events: delayedEvents,
+          delays: [0, 0, 250],
+          headers: { [RESPONSES_COMMENTARY_HEADER]: "reasoning" },
+        });
+      },
+      log: LOG,
+      comboName: "hermes-no-peek-hold",
+      comboStrategy: "fallback",
+    });
+    const peekDurationMs = Date.now() - startedAt;
+
+    expect(tried).toEqual(["codex/m0"]);
+    // handleComboChat returned before the 250ms delayed response.completed arrived
+    expect(peekDurationMs).toBeLessThan(200);
+    const out = await res.text();
+    expect(out).toContain('"reasoning_content":"Early narration"');
+    expect(out).toContain('"finish_reason":"stop"');
+  });
+
+  it("still fails over when a Codex combo member produces genuinely empty output (no commentary, no content)", async () => {
+    const emptyEvents = [
+      { type: "response.created", response: { id: "resp_empty", status: "in_progress" } },
+      { type: "response.completed", response: { id: "resp_empty", status: "completed", output: [] } },
+    ];
+    const goodEvents = [
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { id: "msg_ok", type: "message", role: "assistant", phase: "final_answer", content: [] },
+      },
+      { type: "response.output_text.delta", item_id: "msg_ok", output_index: 0, delta: "Recovered from m1" },
+      { type: "response.completed", response: { status: "completed" } },
+    ];
+
+    const tried = [];
+    const res = await handleComboChat({
+      body: { messages: [{ role: "user", content: "hi" }] },
+      models: ["codex/m0", "codex/m1"],
+      handleSingleModel: async (_b, m) => {
+        tried.push(m);
+        return buildMemberStream({
+          model: m,
+          events: m === "codex/m0" ? emptyEvents : goodEvents,
+          headers: { "user-agent": "HermesAgent/1.0" },
+        });
+      },
+      log: LOG,
+      comboName: "hermes-empty-still-failover",
+      comboStrategy: "fallback",
+    });
+
+    const out = await res.text();
+    expect(tried).toEqual(["codex/m0", "codex/m1"]);
+    expect(out).toContain("Recovered from m1");
+  });
+
+  it("still fails over non-Responses Chat members that emit only reasoning_content for Hermes", async () => {
+    const tried = [];
+    const chatReasoningOnly = [
+      'data: {"id":"x","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}\n\n',
+      'data: {"id":"x","choices":[{"index":0,"delta":{"reasoning_content":"aborting thought"},"finish_reason":null}]}\n\n',
+      'data: {"id":"x","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+      "data: [DONE]\n\n",
+    ];
+    const codexOk = [
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { id: "msg_ok", type: "message", role: "assistant", phase: "final_answer", content: [] },
+      },
+      { type: "response.output_text.delta", item_id: "msg_ok", output_index: 0, delta: "from-codex" },
+      { type: "response.completed", response: { status: "completed" } },
+    ];
+
+    const res = await handleComboChat({
+      body: { messages: [{ role: "user", content: "hi" }] },
+      models: ["openai/chat-m0", "codex/m1"],
+      handleSingleModel: async (_b, m) => {
+        tried.push(m);
+        if (m === "openai/chat-m0") {
+          return buildMemberStream({
+            provider: "openai",
+            targetFormat: FORMATS.OPENAI,
+            model: "chat-m0",
+            rawSSELines: chatReasoningOnly,
+            headers: { "user-agent": "HermesAgent/1.0" },
+          });
+        }
+        return buildMemberStream({
+          provider: "codex",
+          targetFormat: FORMATS.OPENAI_RESPONSES,
+          model: "m1",
+          events: codexOk,
+          headers: { "user-agent": "HermesAgent/1.0" },
+        });
+      },
+      log: LOG,
+      comboName: "hermes-mixed-combo",
+      comboStrategy: "fallback",
+    });
+
+    const out = await res.text();
+    expect(tried).toEqual(["openai/chat-m0", "codex/m1"]);
+    expect(out).toContain("from-codex");
+  });
+
+  it("generic Chat client (no opt-in) commits Codex commentary in visible content without failover", async () => {
+    delete process.env.RESPONSES_COMMENTARY_TO_REASONING;
+    const commentaryEvents = [
+      {
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { id: "msg_c1", type: "message", role: "assistant", phase: "commentary", content: [] },
+      },
+      { type: "response.output_text.delta", item_id: "msg_c1", output_index: 0, delta: "Visible narration" },
+      { type: "response.completed", response: { status: "completed" } },
+    ];
+    const tried = [];
+    const res = await handleComboChat({
+      body: { messages: [{ role: "user", content: "hi" }] },
+      models: ["codex/m0", "codex/m1"],
+      handleSingleModel: async (_b, m) => {
+        tried.push(m);
+        return buildMemberStream({
+          model: m,
+          events: commentaryEvents,
+          headers: { "user-agent": "OpenAI/Python 1.50.0" },
+        });
+      },
+      log: LOG,
+      comboName: "generic-commentary-visible",
+      comboStrategy: "fallback",
+    });
+
+    const out = await res.text();
+    expect(tried).toEqual(["codex/m0"]);
+    expect(out).toContain('"content":"Visible narration"');
+    expect(out).not.toContain("reasoning_content");
   });
 });

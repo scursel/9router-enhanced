@@ -8,7 +8,7 @@ import { PROVIDERS } from "../../config/providers.js";
 import { buildRequestDetail, extractRequestConfig, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { ROLE, RESPONSES_ITEM, OPENAI_FINISH, RESPONSES_STATUS, RESPONSES_INCOMPLETE_FINISH } from "../../translator/schema/index.js";
 import { openaiToGeminiResponse } from "../../translator/response/openai-to-gemini.js";
-import { extractReasoningText, normalizeMistralContent, isResponsesCommentaryPhase } from "../../translator/concerns/reasoning.js";
+import { extractReasoningText, normalizeMistralContent, isResponsesCommentaryPhase, shouldRouteResponsesCommentaryToReasoning } from "../../translator/concerns/reasoning.js";
 
 // Responses-API providers (e.g. codex) may emit SSE without content-type + use Responses output shape
 const isResponsesProvider = (p) => PROVIDERS[p]?.format === FORMATS.OPENAI_RESPONSES;
@@ -28,35 +28,50 @@ function textFromResponsesMessageItem(item) {
 /**
  * Codex / Responses API may emit many alternating reasoning + message items,
  * including intermediate `phase: "commentary"` / `"analysis"` narration items.
- * Separate commentary items into `reasoningContent` so Chat Completions clients
- * never treat mid-turn narration as a completed final `content` answer.
+ * When opted in for a Chat Completions client AND the turn has neither a
+ * non-empty final answer nor tool calls, route commentary items into
+ * `reasoningContent` so thinking-only recovery clients (e.g. Hermes) can
+ * nudge completion, while preserving visible preambles on healthy tool turns
+ * and leaving generic/Claude clients untouched.
  */
-function pickAssistantMessageForChatCompletion(output) {
+function pickAssistantMessageForChatCompletion(output, { routeCommentaryToReasoning = false } = {}) {
   if (!Array.isArray(output)) return { msgItem: null, textContent: null, reasoningContent: null };
   const messages = output.filter((item) => item?.type === "message");
   if (messages.length === 0) return { msgItem: null, textContent: null, reasoningContent: null };
 
-  const commentaryParts = [];
-  const answerMessages = [];
-  for (const msg of messages) {
-    if (isResponsesCommentaryPhase(msg.phase)) {
-      const commentaryText = textFromResponsesMessageItem(msg);
-      if (commentaryText.length > 0) commentaryParts.push(commentaryText);
-    } else {
-      answerMessages.push(msg);
+  const hasToolCalls = output.some(
+    (item) => item?.type === RESPONSES_ITEM.FUNCTION_CALL || item?.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL
+  );
+
+  if (routeCommentaryToReasoning && !hasToolCalls) {
+    const commentaryParts = [];
+    const answerMessages = [];
+    for (const msg of messages) {
+      if (isResponsesCommentaryPhase(msg.phase)) {
+        const commentaryText = textFromResponsesMessageItem(msg);
+        if (commentaryText.length > 0) commentaryParts.push(commentaryText);
+      } else {
+        answerMessages.push(msg);
+      }
+    }
+    const hasAnswerText = answerMessages.some((msg) => textFromResponsesMessageItem(msg).length > 0);
+    if (!hasAnswerText && commentaryParts.length > 0) {
+      return { msgItem: null, textContent: null, reasoningContent: commentaryParts.join("\n\n") };
+    }
+    if (hasAnswerText) {
+      for (let i = answerMessages.length - 1; i >= 0; i--) {
+        const text = textFromResponsesMessageItem(answerMessages[i]);
+        if (text.length > 0) return { msgItem: answerMessages[i], textContent: text, reasoningContent: null };
+      }
     }
   }
-  const reasoningContent = commentaryParts.length > 0 ? commentaryParts.join("\n\n") : null;
 
-  if (answerMessages.length === 0) {
-    return { msgItem: null, textContent: null, reasoningContent };
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const text = textFromResponsesMessageItem(messages[i]);
+    if (text.length > 0) return { msgItem: messages[i], textContent: text, reasoningContent: null };
   }
-  for (let i = answerMessages.length - 1; i >= 0; i--) {
-    const text = textFromResponsesMessageItem(answerMessages[i]);
-    if (text.length > 0) return { msgItem: answerMessages[i], textContent: text, reasoningContent };
-  }
-  const last = answerMessages[answerMessages.length - 1];
-  return { msgItem: last, textContent: textFromResponsesMessageItem(last), reasoningContent };
+  const last = messages[messages.length - 1];
+  return { msgItem: last, textContent: textFromResponsesMessageItem(last), reasoningContent: null };
 }
 
 /**
@@ -207,7 +222,7 @@ export function parseSSEToOpenAIResponse(rawSSE, fallbackModel, provider = null)
  * Handle case: provider forced streaming but client wants JSON.
  * Supports both Codex/Responses API SSE and standard Chat Completions SSE.
  */
-export async function handleForcedSSEToJson({ providerResponse, sourceFormat, targetFormat, provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, customToolNames, toolNameMap, trackDone, appendLog, reqTag, log, usageEventId }) {
+export async function handleForcedSSEToJson({ providerResponse, sourceFormat, targetFormat, provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, customToolNames, toolNameMap, trackDone, appendLog, reqTag, log, usageEventId, clientTool, routeResponsesCommentaryToReasoning }) {
   const contentType = providerResponse.headers.get("content-type") || "";
   const isSSE = contentType.includes("text/event-stream") || (contentType === "" && isResponsesProvider(provider));
   if (!isSSE) return null; // not handled here
@@ -254,7 +269,17 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
       const reasoningDetails = reasoningTokens > 0
         ? { completion_tokens_details: { reasoning_tokens: reasoningTokens } }
         : {};
-      const { msgItem, textContent, reasoningContent } = pickAssistantMessageForChatCompletion(jsonResponse.output);
+      const commentaryToReasoning = routeResponsesCommentaryToReasoning !== undefined
+        ? Boolean(routeResponsesCommentaryToReasoning) && sourceFormat === FORMATS.OPENAI
+        : shouldRouteResponsesCommentaryToReasoning({
+            sourceFormat,
+            clientTool,
+            headers: clientRawRequest?.headers,
+          });
+      const { msgItem, textContent, reasoningContent } = pickAssistantMessageForChatCompletion(
+        jsonResponse.output,
+        { routeCommentaryToReasoning: commentaryToReasoning }
+      );
       const totalLatency = Date.now() - requestStartTime;
 
       saveRequestDetail(buildRequestDetail({

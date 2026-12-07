@@ -1,4 +1,6 @@
 import { ROLE } from "../schema/index.js";
+import { FORMATS } from "../formats.js";
+import { RESPONSES_COMMENTARY_HEADER, isResponsesCommentaryToReasoningEnvEnabled } from "../../config/runtimeConfig.js";
 import { extractTextContent } from "../formats/gemini.js";
 
 // Mistral chat content part type carrying reasoning (OpenAI-side, not a Claude block).
@@ -73,4 +75,68 @@ export function normalizeResponsesPhase(phase) {
  */
 export function isResponsesCommentaryPhase(phase) {
   return RESPONSES_COMMENTARY_PHASES.has(normalizeResponsesPhase(phase));
+}
+
+function readHeaderCaseInsensitive(headers, name) {
+  if (!headers) return "";
+  const lower = name.toLowerCase();
+  if (typeof headers.get === "function") {
+    return String(headers.get(lower) ?? headers.get(name) ?? "");
+  }
+  if (typeof headers !== "object") return "";
+  if (headers[lower] !== undefined) return String(headers[lower] || "");
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower) return String(v || "");
+  }
+  return "";
+}
+
+/**
+ * Decide whether Responses API `phase: "commentary"` / `"analysis"` items should
+ * be routed to `reasoning_content` for this request.
+ *
+ * Scoped strictly to OpenAI Chat Completions clients (`sourceFormat === FORMATS.OPENAI`),
+ * never Claude `/v1/messages` or Claude CLI, and requires either:
+ *   1. Explicit header opt-in/out (`x-9router-responses-commentary`),
+ *   2. Recognized client with thinking-only recovery (Hermes Agent), or
+ *   3. `RESPONSES_COMMENTARY_TO_REASONING` env opt-in (default off).
+ */
+export function shouldRouteResponsesCommentaryToReasoning({ sourceFormat, clientTool = null, headers = null } = {}) {
+  if (sourceFormat !== FORMATS.OPENAI) return false;
+  if (clientTool === "claude") return false;
+
+  const ua = readHeaderCaseInsensitive(headers, "user-agent").toLowerCase();
+  const xApp = readHeaderCaseInsensitive(headers, "x-app").toLowerCase();
+  const isClaudeHeaders = ua.includes("claude-cli") || ua.includes("claude-code") || xApp === "cli";
+  if (isClaudeHeaders) return false;
+
+  const opt = readHeaderCaseInsensitive(headers, RESPONSES_COMMENTARY_HEADER).trim().toLowerCase();
+  if (opt === "0" || opt === "false" || opt === "off" || opt === "no" || opt === "content") return false;
+  if (opt === "1" || opt === "true" || opt === "on" || opt === "yes" || opt === "reasoning") return true;
+
+  if (clientTool === "hermes") return true;
+
+  if (!clientTool && headers) {
+    const originator = readHeaderCaseInsensitive(headers, "originator").toLowerCase();
+    const isCodexHeaders =
+      ua.includes("codex-tui") ||
+      ua.includes("codex-cli") ||
+      ua.includes("codex_cli_rs") ||
+      ua.includes("codex desktop") ||
+      originator.startsWith("codex_");
+    if (!isCodexHeaders) {
+      const xTitle = readHeaderCaseInsensitive(headers, "x-title").toLowerCase();
+      const referer = (readHeaderCaseInsensitive(headers, "http-referer") || readHeaderCaseInsensitive(headers, "referer")).toLowerCase();
+      if (
+        ua.includes("hermesagent") ||
+        ua.includes("hermes-agent") ||
+        xTitle.includes("hermes agent") ||
+        referer.includes("hermes-agent.nousresearch.com")
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return isResponsesCommentaryToReasoningEnvEnabled();
 }

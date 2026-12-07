@@ -102,15 +102,27 @@ export function extractThinking(body) {
   return null;
 }
 
+function clonePlainReasoning(obj) {
+  return obj && typeof obj === "object" && !Array.isArray(obj) ? { ...obj } : null;
+}
+
 // Capture thinking intent from a body before format translation strips it.
 // Besides the effort, records whether an OpenAI-shaped client wants the thinking
 // text itself: Claude returns it only with thinking.display "summarized", a field
 // OpenAI has no equivalent for, so the intent cannot survive translation on its own.
 export function captureThinking(body) {
   const cfg = extractThinking(body);
-  if (!cfg || cfg.mode === "none") return cfg;
+  if (!cfg) return null;
+  const prevReasoning = clonePlainReasoning(body?.reasoning);
+  if (cfg.mode === "none") {
+    return prevReasoning ? { ...cfg, reasoning: prevReasoning } : cfg;
+  }
   const display = openAIThinkingDisplay(body);
-  return display ? { ...cfg, display } : cfg;
+  return {
+    ...cfg,
+    ...(display ? { display } : {}),
+    ...(prevReasoning ? { reasoning: prevReasoning } : {}),
+  };
 }
 
 function openAIThinkingDisplay(body) {
@@ -319,7 +331,7 @@ function stripAll(body) {
 }
 
 // Apply unified thinking config to body in the resolved provider-native format.
-function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "", budgetPassthrough = false, oSeries = false, strictLevels = false) {
+function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "", budgetPassthrough = false, oSeries = false, strictLevels = false, prevReasoning = null) {
   const none = cfg.mode === "none";
   const canDisable = caps.thinkingCanDisable !== false;
   // Model cannot disable thinking → clamp "none" to minimal effort instead.
@@ -345,16 +357,33 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
     case "openai-responses": {
       // The Responses API nests effort: reasoning:{effort,summary}. A top-level
       // reasoning_effort is rejected by strict upstreams (Meta: "unknown
-      // parameter `reasoning_effort`"). "none" is expressed by omitting reasoning.
+      // parameter `reasoning_effort`"). Preserve client-supplied subfields
+      // (such as summary:"detailed"|"concise"|"none") captured before stripAll,
+      // and only default summary to "auto" when active reasoning omitted it.
+      // When explicitly disabling ("none") on a model that can disable thinking,
+      // emit reasoning:{...prev, effort:"none"} (clamped for oSeries/strictLevels)
+      // instead of omitting the object (omitting lets models like gpt-5 fall back
+      // to their default medium effort).
       // "auto" (Claude adaptive) is not in OpenAI's enum → omit, upstream default applies.
-      if (none && canDisable) { delete body.reasoning; break; }
+      if (none && canDisable) {
+        const effort = oSeries
+          ? clampOSeriesLevel("none", supportedLevels)
+          : strictLevels
+            ? clampToSupportedLevel("none", supportedLevels) || "none"
+            : "none";
+        body.reasoning = { ...(prevReasoning || {}), effort };
+        delete body.reasoning_effort;
+        break;
+      }
       const level = toLevel(eff);
       if (level && level !== "auto") {
-        const current = body.reasoning && typeof body.reasoning === "object" && !Array.isArray(body.reasoning)
-          ? body.reasoning
-          : {};
-        body.reasoning = { ...current, effort: normalizeOpenAILevel(level, supportedLevels, oSeries, strictLevels) };
-        if (!body.reasoning.summary) body.reasoning.summary = "auto";
+        body.reasoning = {
+          ...(prevReasoning || {}),
+          effort: normalizeOpenAILevel(level, supportedLevels, oSeries, strictLevels),
+        };
+        if (body.reasoning.summary == null || body.reasoning.summary === "") {
+          body.reasoning.summary = "auto";
+        }
       }
       delete body.reasoning_effort;
       break;
@@ -550,6 +579,7 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   // comes back at all; keep what the client asked for instead of resetting it.
   // An OpenAI-shaped client's ask arrives via the captured intent instead.
   const display = typeof body.thinking?.display === "string" ? body.thinking.display : intent?.display;
+  const prevReasoning = clonePlainReasoning(intent?.reasoning) || clonePlainReasoning(body.reasoning);
   stripAll(body);
   // OpenAI o-series clamp is scoped to the openai provider; Mistral validates
   // reasoning_effort strictly per model (400 on unsupported values) so clamp to its
@@ -559,6 +589,6 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   // canonical set. Every other provider keeps the previous pass-through.
   const oSeries = provider === "openai" && isOpenAIOSeriesModel(cleanModel);
   const strictLevels = provider === "mistral" || cleanModel === "subq-savant-1.4";
-  applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider), oSeries, strictLevels);
+  applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider), oSeries, strictLevels, prevReasoning);
   return body;
 }

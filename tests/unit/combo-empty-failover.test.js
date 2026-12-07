@@ -7,6 +7,8 @@ import {
   isNoRetryFinish,
   peekStreamForContent,
   reconstructStream,
+  markReasoningAsContentResponse,
+  shouldCountReasoningAsContent,
 } from "../../open-sse/services/emptyFailover.js";
 import { NO_RETRY_EMPTY_FINISH } from "../../open-sse/translator/schema/finishReasons.js";
 
@@ -50,6 +52,22 @@ describe("deltaHasClientContent", () => {
   it("content array IS content", () => expect(deltaHasClientContent({ content: [{ type: "text", text: "a" }] })).toBe(true));
   it("tool_calls IS content", () => expect(deltaHasClientContent({ tool_calls: [{ id: "1" }] })).toBe(true));
   it("null/garbage is NOT content", () => { expect(deltaHasClientContent(null)).toBe(false); expect(deltaHasClientContent("x")).toBe(false); });
+  it("reasoning_content counts as content ONLY when countReasoningAsContent is enabled", () => {
+    expect(deltaHasClientContent({ reasoning_content: "checking" })).toBe(false);
+    expect(deltaHasClientContent({ reasoning_content: "checking" }, { countReasoningAsContent: true })).toBe(true);
+    expect(deltaHasClientContent({ reasoning_content: "" }, { countReasoningAsContent: true })).toBe(false);
+  });
+});
+
+describe("markReasoningAsContentResponse", () => {
+  it("tracks Response instances in a WeakSet without mutating response shape", () => {
+    const res = new Response("ok");
+    const unmarked = new Response("ok");
+    expect(shouldCountReasoningAsContent(res)).toBe(false);
+    expect(markReasoningAsContentResponse(res)).toBe(res);
+    expect(shouldCountReasoningAsContent(res)).toBe(true);
+    expect(shouldCountReasoningAsContent(unmarked)).toBe(false);
+  });
 });
 
 describe("inspectSSELine", () => {
@@ -102,6 +120,16 @@ describe("peekStreamForContent", () => {
   it("reasoning-only then abort → still empty (reasoning is not content)", async () => {
     const p = await peekStreamForContent(sseStream([ROLE, REASONING, EMPTY_STOP, DONE]));
     expect(p.outcome).toBe("empty");
+  });
+
+  it("reasoning-only with countReasoningAsContent=true → commits immediately without waiting for deadline", async () => {
+    // Delayed STOP frame (200ms) after REASONING frame: commits immediately on REASONING (timedOut=false)
+    const p = await peekStreamForContent(sseStream([ROLE, REASONING, EMPTY_STOP, DONE], [0, 0, 200, 0]), {
+      deadlineMs: 30,
+      countReasoningAsContent: true,
+    });
+    expect(p.outcome).toBe("content");
+    expect(p.timedOut).toBe(false);
   });
 
   it("content-filter empty → empty with content_filter reason (caller won't retry)", async () => {
