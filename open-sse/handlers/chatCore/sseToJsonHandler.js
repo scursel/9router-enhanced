@@ -8,7 +8,7 @@ import { PROVIDERS } from "../../config/providers.js";
 import { buildRequestDetail, extractRequestConfig, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { ROLE, RESPONSES_ITEM, OPENAI_FINISH, RESPONSES_STATUS, RESPONSES_INCOMPLETE_FINISH } from "../../translator/schema/index.js";
 import { openaiToGeminiResponse } from "../../translator/response/openai-to-gemini.js";
-import { extractReasoningText, normalizeMistralContent } from "../../translator/concerns/reasoning.js";
+import { extractReasoningText, normalizeMistralContent, isResponsesCommentaryPhase } from "../../translator/concerns/reasoning.js";
 
 // Responses-API providers (e.g. codex) may emit SSE without content-type + use Responses output shape
 const isResponsesProvider = (p) => PROVIDERS[p]?.format === FORMATS.OPENAI_RESPONSES;
@@ -16,27 +16,47 @@ import { saveRequestDetail, appendRequestLog } from "@/lib/usageDb.js";
 
 function textFromResponsesMessageItem(item) {
   if (!item?.content || !Array.isArray(item.content)) return "";
-  const byType = item.content.find((c) => c.type === "output_text");
-  if (typeof byType?.text === "string") return byType.text;
-  const anyText = item.content.find((c) => typeof c.text === "string");
+  const outputTexts = item.content
+    .filter((c) => c?.type === "output_text" && typeof c.text === "string")
+    .map((c) => c.text);
+  if (outputTexts.length > 0) return outputTexts.join("");
+  const anyText = item.content.find((c) => typeof c?.text === "string");
   if (typeof anyText?.text === "string") return anyText.text;
   return "";
 }
 
 /**
- * Codex / Responses API may emit many alternating reasoning + message items.
- * Early message blocks often have empty output_text; the user-visible answer is usually in the last non-empty message.
+ * Codex / Responses API may emit many alternating reasoning + message items,
+ * including intermediate `phase: "commentary"` / `"analysis"` narration items.
+ * Separate commentary items into `reasoningContent` so Chat Completions clients
+ * never treat mid-turn narration as a completed final `content` answer.
  */
 function pickAssistantMessageForChatCompletion(output) {
-  if (!Array.isArray(output)) return { msgItem: null, textContent: null };
+  if (!Array.isArray(output)) return { msgItem: null, textContent: null, reasoningContent: null };
   const messages = output.filter((item) => item?.type === "message");
-  if (messages.length === 0) return { msgItem: null, textContent: null };
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const text = textFromResponsesMessageItem(messages[i]);
-    if (text.length > 0) return { msgItem: messages[i], textContent: text };
+  if (messages.length === 0) return { msgItem: null, textContent: null, reasoningContent: null };
+
+  const commentaryParts = [];
+  const answerMessages = [];
+  for (const msg of messages) {
+    if (isResponsesCommentaryPhase(msg.phase)) {
+      const commentaryText = textFromResponsesMessageItem(msg);
+      if (commentaryText.length > 0) commentaryParts.push(commentaryText);
+    } else {
+      answerMessages.push(msg);
+    }
   }
-  const last = messages[messages.length - 1];
-  return { msgItem: last, textContent: textFromResponsesMessageItem(last) };
+  const reasoningContent = commentaryParts.length > 0 ? commentaryParts.join("\n\n") : null;
+
+  if (answerMessages.length === 0) {
+    return { msgItem: null, textContent: null, reasoningContent };
+  }
+  for (let i = answerMessages.length - 1; i >= 0; i--) {
+    const text = textFromResponsesMessageItem(answerMessages[i]);
+    if (text.length > 0) return { msgItem: answerMessages[i], textContent: text, reasoningContent };
+  }
+  const last = answerMessages[answerMessages.length - 1];
+  return { msgItem: last, textContent: textFromResponsesMessageItem(last), reasoningContent };
 }
 
 /**
@@ -234,14 +254,14 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
       const reasoningDetails = reasoningTokens > 0
         ? { completion_tokens_details: { reasoning_tokens: reasoningTokens } }
         : {};
-      const { msgItem, textContent } = pickAssistantMessageForChatCompletion(jsonResponse.output);
+      const { msgItem, textContent, reasoningContent } = pickAssistantMessageForChatCompletion(jsonResponse.output);
       const totalLatency = Date.now() - requestStartTime;
 
       saveRequestDetail(buildRequestDetail({
         ...ctx,
         latency: { ttft: totalLatency, total: totalLatency },
         tokens: { prompt_tokens: inTokensForLog, completion_tokens: usage.output_tokens || 0, ...(reasoningTokens > 0 ? { reasoning_tokens: reasoningTokens } : {}) },
-        response: { content: textContent, thinking: null, finish_reason: jsonResponse.status || "unknown" },
+        response: { content: textContent, thinking: reasoningContent, finish_reason: jsonResponse.status || "unknown" },
         status: "success"
       }, { endpoint: clientRawRequest?.endpoint || null })).catch(() => {});
 
@@ -298,6 +318,7 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
         // + finishReason:"STOP" and dropped the tool calls extracted above (T1.2 M10).
         const delta = {
           ...(textContent ? { content: textContent } : {}),
+          ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
           ...(hasToolCalls ? { tool_calls: toolCalls.map((tc, i) => ({ ...tc, index: i })) } : {})
         };
         finalResp = {
@@ -310,6 +331,7 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
         };
       } else {
         const message = { role: "assistant", content: textContent || (hasToolCalls ? null : "") };
+        if (reasoningContent) message.reasoning_content = reasoningContent;
         if (hasToolCalls) message.tool_calls = toolCalls;
         finalResp = {
           id: jsonResponse.id || `chatcmpl-${Date.now()}`,

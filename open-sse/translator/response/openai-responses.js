@@ -7,7 +7,7 @@ import { FORMATS } from "../formats.js";
 import { buildChunk } from "../concerns/chunk.js";
 import { buildUsage } from "../concerns/usage.js";
 import { fallbackToolCallId } from "../concerns/toolCall.js";
-import { reasoningDelta, extractReasoningText } from "../concerns/reasoning.js";
+import { reasoningDelta, extractReasoningText, normalizeResponsesPhase, isResponsesCommentaryPhase } from "../concerns/reasoning.js";
 import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM, OPENAI_FINISH, MODEL_FALLBACK, RESPONSES_STATUS, RESPONSES_INCOMPLETE_FINISH } from "../schema/index.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
 
@@ -501,7 +501,19 @@ function flushEvents(state) {
 }
 
 // currentToolCallId is intentionally sticky for the current turn so flush/completion
-  // can still finalize as tool_calls even if the tool call was emitted before stream end.
+// can still finalize as tool_calls even if the tool call was emitted before stream end.
+//
+// When a turn emitted only phase:"commentary"/"analysis" (or reasoning_content) with no
+// final_answer and no tool_calls, and upstream reported status:"completed", we keep
+// finish_reason:"stop" (never synthesizing "length"):
+//   - Chat Completions clients like Hermes recognize (finish_reason:"stop", empty content,
+//     non-empty reasoning_content) as a thinking-only turn and trigger completion recovery
+//     without disabling reasoning or printing false max-token warnings (whereas "length"
+//     causes truncation recovery to disable reasoning and inject a prose continuation).
+//   - 9router combo empty-failover (emptyFailover.js) treats reasoning_content as non-content
+//     and retries on finish_reason:"stop".
+//   - Pivoted Claude/Gemini clients would emit false max_tokens/MAX_TOKENS if "length"
+//     were synthesized for completed turns; only response.incomplete maps to "length".
 function computeFinishReason(state) {
    return state.toolCallIndex > 0 || state.currentToolCallId
     ? OPENAI_FINISH.TOOL_CALLS
@@ -524,7 +536,55 @@ function registerToolChatIndex(state, idx, item, dataItemId, callId) {
   if (callId) state.respToolChatIndex.set(callId, idx);
 }
 
-function recoverOutputItem(item, state) {
+/**
+ * Record the normalized message `phase` by item_id and output_index so subsequent
+ * output_text deltas and item completions route commentary/analysis to reasoning_content.
+ */
+function recordMessagePhase(state, item, dataItemId, outputIndex) {
+  const phase = normalizeResponsesPhase(item?.phase);
+  state.respMessagePhase ??= new Map();
+  state.respOutputIndexPhase ??= new Map();
+  if (item?.id) state.respMessagePhase.set(item.id, phase);
+  if (dataItemId) state.respMessagePhase.set(dataItemId, phase);
+  if (Number.isInteger(outputIndex)) state.respOutputIndexPhase.set(outputIndex, phase);
+  return phase;
+}
+
+/**
+ * Resolve the active phase for a `response.output_text.delta` event.
+ */
+function resolveDeltaMessagePhase(state, data) {
+  const direct = normalizeResponsesPhase(data?.phase);
+  if (direct !== null) return direct;
+  if (data?.item_id && state.respMessagePhase?.has(data.item_id)) {
+    return state.respMessagePhase.get(data.item_id);
+  }
+  if (Number.isInteger(data?.output_index) && state.respOutputIndexPhase?.has(data.output_index)) {
+    return state.respOutputIndexPhase.get(data.output_index);
+  }
+  if (!data?.item_id || data.item_id === state.respActiveMessageItemId) {
+    return state.respActiveMessagePhase ?? null;
+  }
+  return null;
+}
+
+/**
+ * Resolve the phase of a completed message item without consulting active-stream fallback,
+ * preventing stale phase bleed onto phaseless items in `response.completed.output`.
+ */
+function resolveCompletedMessagePhase(state, item, outputIndex = undefined) {
+  const direct = normalizeResponsesPhase(item?.phase);
+  if (direct !== null) return direct;
+  if (item?.id && state.respMessagePhase?.has(item.id)) {
+    return state.respMessagePhase.get(item.id);
+  }
+  if (Number.isInteger(outputIndex) && state.respOutputIndexPhase?.has(outputIndex)) {
+    return state.respOutputIndexPhase.get(outputIndex);
+  }
+  return null;
+}
+
+function recoverOutputItem(item, state, outputIndex = undefined) {
   if (!item || typeof item !== "object") return [];
   const chunks = [];
 
@@ -533,6 +593,9 @@ function recoverOutputItem(item, state) {
     state.respTextItems ??= new Set();
     if (state.respTextAnonymous) return [];
     if (item.id && state.respTextItems.has(item.id)) return [];
+
+    const itemPhase = resolveCompletedMessagePhase(state, item, outputIndex);
+    const isCommentary = isResponsesCommentaryPhase(itemPhase);
 
     let text = "";
     if (Array.isArray(item.content)) {
@@ -550,17 +613,19 @@ function recoverOutputItem(item, state) {
       state.respTextItems.add(item.id);
     } else {
       // No id to correlate: the same text can arrive in output_item.done and again in
-      // response.completed, while distinct id-less messages must all be kept.
+      // response.completed, while distinct id-less messages (and commentary vs final_answer)
+      // must all be kept.
       state.respAnonymousTexts ??= new Set();
-      if (state.respAnonymousTexts.has(text)) return [];
-      state.respAnonymousTexts.add(text);
+      const anonKey = `${isCommentary ? "commentary" : "content"}:${text}`;
+      if (state.respAnonymousTexts.has(anonKey)) return [];
+      state.respAnonymousTexts.add(anonKey);
     }
 
     if (text) {
       chunks.push(
         buildChunk(
           { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
-          { content: text }
+          isCommentary ? reasoningDelta(text) : { content: text }
         )
       );
     }
@@ -691,15 +756,29 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
       state.respTextAnonymous = true;
     }
 
+    const phase = resolveDeltaMessagePhase(state, data);
     return buildChunk(
       { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
-      { content: delta }
+      isResponsesCommentaryPhase(phase) ? reasoningDelta(delta) : { content: delta }
     );
   }
 
   // Text content done (ignore, we handle via delta)
   if (eventType === "response.output_text.done") {
     return null;
+  }
+
+  // Track message item phase on output_item.added; clear active-message phase when any
+  // non-message item starts so stale commentary phase cannot leak onto later phaseless text.
+  if (eventType === "response.output_item.added") {
+    if (data.item?.type === RESPONSES_ITEM.MESSAGE || data.item?.type === "message") {
+      const phase = recordMessagePhase(state, data.item, data.item_id, data.output_index);
+      state.respActiveMessagePhase = phase;
+      state.respActiveMessageItemId = data.item.id || data.item_id || null;
+      return null;
+    }
+    state.respActiveMessagePhase = null;
+    state.respActiveMessageItemId = null;
   }
 
   // Function call started (standard function_call or custom_tool_call).
@@ -747,7 +826,14 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
 
   // Message done (standard message output_item.done)
   if (eventType === "response.output_item.done" && (data.item?.type === RESPONSES_ITEM.MESSAGE || data.item?.type === "message")) {
-    const recovered = recoverOutputItem(data.item, state);
+    if (data.item.phase !== undefined) {
+      recordMessagePhase(state, data.item, data.item_id, data.output_index);
+    }
+    const recovered = recoverOutputItem(data.item, state, data.output_index);
+    if (!data.item.id || data.item.id === state.respActiveMessageItemId) {
+      state.respActiveMessagePhase = null;
+      state.respActiveMessageItemId = null;
+    }
     if (recovered.length > 0) {
       return recovered.length === 1 ? recovered[0] : recovered;
     }
@@ -800,6 +886,8 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
       return null;
     }
 
+    state.respActiveMessagePhase = null;
+    state.respActiveMessageItemId = null;
     const recovered = [];
     if (Array.isArray(data.response?.output)) {
       for (const item of data.response.output) {

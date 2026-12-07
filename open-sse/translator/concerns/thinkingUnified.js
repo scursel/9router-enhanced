@@ -141,6 +141,14 @@ function resolveFormat(targetFormat, model, provider) {
     ? PROVIDERS[provider]?.transports?.find((t) => t.format === targetFormat)?.thinkingFormat
     : null;
   if (transportFmt) return transportFmt;
+  // Dynamic openai-compatible-* nodes are absent from static PROVIDERS[], so they
+  // cannot declare transports[].thinkingFormat. When targeting the Responses wire
+  // (apiType: "responses"), DefaultExecutor sends the body directly to /responses
+  // without Codex's reasoning_effort -> reasoning rewrite, so always emit the
+  // nested Responses shape rather than top-level reasoning_effort or Chat vendor fields.
+  if (targetFormat === "openai-responses" && isOpenAICompatibleNode(provider)) {
+    return "openai-responses";
+  }
   const providerFmt = provider ? PROVIDERS[provider]?.thinkingFormat : null;
   if (providerFmt) return providerFmt;
   const caps = getCapabilitiesForModel(provider, model);
@@ -345,7 +353,7 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
         const current = body.reasoning && typeof body.reasoning === "object" && !Array.isArray(body.reasoning)
           ? body.reasoning
           : {};
-        body.reasoning = { ...current, effort: normalizeOpenAILevel(level, supportedLevels, oSeries) };
+        body.reasoning = { ...current, effort: normalizeOpenAILevel(level, supportedLevels, oSeries, strictLevels) };
         if (!body.reasoning.summary) body.reasoning.summary = "auto";
       }
       delete body.reasoning_effort;

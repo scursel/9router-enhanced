@@ -54,3 +54,23 @@ export function extractReasoningText(delta) {
   }
   return "";
 }
+
+// OpenAI Responses API message phases whose text is mid-turn narration or
+// scratchpad rather than the final user-visible answer (Harmony / Codex).
+const RESPONSES_COMMENTARY_PHASES = new Set(["commentary", "analysis"]);
+
+/**
+ * Normalize a Responses API message `phase` field to lowercase, or null when absent/blank.
+ */
+export function normalizeResponsesPhase(phase) {
+  if (typeof phase !== "string") return null;
+  const normalized = phase.trim().toLowerCase();
+  return normalized || null;
+}
+
+/**
+ * Return true when a Responses API message phase represents mid-turn commentary or analysis.
+ */
+export function isResponsesCommentaryPhase(phase) {
+  return RESPONSES_COMMENTARY_PHASES.has(normalizeResponsesPhase(phase));
+}
