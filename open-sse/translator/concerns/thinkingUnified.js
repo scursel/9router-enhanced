@@ -102,8 +102,19 @@ export function extractThinking(body) {
   return null;
 }
 
-function clonePlainReasoning(obj) {
-  return obj && typeof obj === "object" && !Array.isArray(obj) ? { ...obj } : null;
+// Strict allowlist of OpenAI Responses API `reasoning` subfields.
+// OpenRouter-style keys (`enabled`, `exclude`, `max_tokens`, etc.) are rejected
+// with HTTP 400 by strict /responses upstreams (openai-compatible-*, Meta/Muse,
+// OpenCode Go) and must never survive capture/preservation.
+const RESPONSES_REASONING_KEYS = ["effort", "summary", "generate_summary"];
+
+export function pickResponsesReasoning(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  const picked = {};
+  for (const key of RESPONSES_REASONING_KEYS) {
+    if (obj[key] !== undefined) picked[key] = obj[key];
+  }
+  return Object.keys(picked).length > 0 ? picked : null;
 }
 
 // Capture thinking intent from a body before format translation strips it.
@@ -113,7 +124,7 @@ function clonePlainReasoning(obj) {
 export function captureThinking(body) {
   const cfg = extractThinking(body);
   if (!cfg) return null;
-  const prevReasoning = clonePlainReasoning(body?.reasoning);
+  const prevReasoning = pickResponsesReasoning(body?.reasoning);
   if (cfg.mode === "none") {
     return prevReasoning ? { ...cfg, reasoning: prevReasoning } : cfg;
   }
@@ -371,7 +382,11 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
           : strictLevels
             ? clampToSupportedLevel("none", supportedLevels) || "none"
             : "none";
-        body.reasoning = { ...(prevReasoning || {}), effort };
+        // When reasoning is genuinely disabled ("none"), emit only { effort: "none" }
+        // without summary/generate_summary (or OpenRouter fields) and without defaulting
+        // summary to "auto". If clamped upward (oSeries/strictLevels), preserve any
+        // allowlisted client options from prevReasoning.
+        body.reasoning = effort === "none" ? { effort } : { ...(prevReasoning || {}), effort };
         delete body.reasoning_effort;
         break;
       }
@@ -579,7 +594,7 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   // comes back at all; keep what the client asked for instead of resetting it.
   // An OpenAI-shaped client's ask arrives via the captured intent instead.
   const display = typeof body.thinking?.display === "string" ? body.thinking.display : intent?.display;
-  const prevReasoning = clonePlainReasoning(intent?.reasoning) || clonePlainReasoning(body.reasoning);
+  const prevReasoning = pickResponsesReasoning(intent?.reasoning) || pickResponsesReasoning(body.reasoning);
   stripAll(body);
   // OpenAI o-series clamp is scoped to the openai provider; Mistral validates
   // reasoning_effort strictly per model (400 on unsupported values) so clamp to its

@@ -371,4 +371,54 @@ describe("transport-declared thinkingFormat (Responses endpoints)", () => {
     const out = apply("openai-responses", "oc/space-bunny-free", chatBody("high"), "oc");
     expect(out.reasoning_effort).toBe("high");
   });
+
+  it("opencode-go and muse /responses drop OpenRouter reasoning keys while keeping allowlisted fields", () => {
+    for (const [provider, model] of [
+      ["opencode-go", "deepseek-v4.1-flash"],
+      ["muse", "muse-spark-1.3"],
+    ]) {
+      const active = apply(
+        "openai-responses",
+        model,
+        {
+          input: [{ role: "user", content: "hi" }],
+          reasoning: {
+            enabled: true,
+            exclude: true,
+            max_tokens: 2048,
+            effort: "high",
+            summary: "concise",
+            generate_summary: "detailed",
+          },
+        },
+        provider
+      );
+      expect(active.reasoning).toEqual({
+        effort: "high",
+        summary: "concise",
+        generate_summary: "detailed",
+      });
+      expect(active.reasoning).not.toHaveProperty("enabled");
+      expect(active.reasoning).not.toHaveProperty("exclude");
+      expect(active.reasoning).not.toHaveProperty("max_tokens");
+
+      const disabled = apply(
+        "openai-responses",
+        model,
+        {
+          input: [{ role: "user", content: "hi" }],
+          reasoning: {
+            enabled: true,
+            exclude: true,
+            max_tokens: 2048,
+            effort: "none",
+            summary: "concise",
+          },
+        },
+        provider
+      );
+      expect(disabled.reasoning).toEqual({ effort: "none" });
+      expect(disabled.reasoning).not.toHaveProperty("summary");
+    }
+  });
 });

@@ -151,6 +151,52 @@ export const DEFAULT_MIN_TOKENS = 32000;
 export const TOKEN_SAVER_HEADER = "x-9router-token-saver";
 export const RESPONSES_COMMENTARY_HEADER = "x-9router-responses-commentary";
 
+// Internal 9Router client control headers: consumed locally, never forwarded upstream.
+export const INTERNAL_CLIENT_HEADERS = new Set([
+  TOKEN_SAVER_HEADER,
+  RESPONSES_COMMENTARY_HEADER,
+]);
+
+export function isInternalClientHeader(name) {
+  return typeof name === "string" && INTERNAL_CLIENT_HEADERS.has(name.toLowerCase());
+}
+
+export function hasInternalClientHeader(headers) {
+  if (!headers || typeof headers !== "object") return false;
+  if (headers instanceof Headers) {
+    for (const key of headers.keys()) {
+      if (isInternalClientHeader(key)) return true;
+    }
+    return false;
+  }
+  if (Array.isArray(headers)) {
+    return headers.some((entry) => Array.isArray(entry) && isInternalClientHeader(entry[0]));
+  }
+  for (const key of Object.keys(headers)) {
+    if (isInternalClientHeader(key)) return true;
+  }
+  return false;
+}
+
+export function stripInternalClientHeaders(headers) {
+  if (!headers || typeof headers !== "object") return headers;
+  if (headers instanceof Headers) {
+    const out = new Headers(headers);
+    for (const key of [...out.keys()]) {
+      if (isInternalClientHeader(key)) out.delete(key);
+    }
+    return out;
+  }
+  if (Array.isArray(headers)) {
+    return headers.filter((entry) => !Array.isArray(entry) || !isInternalClientHeader(entry[0]));
+  }
+  const out = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (!isInternalClientHeader(key)) out[key] = value;
+  }
+  return out;
+}
+
 // Opt-in for routing Responses API `phase: "commentary"` / `"analysis"` messages
 // to `reasoning_content` for OpenAI Chat Completions clients (never `/v1/messages`).
 // Defaults to false so generic Chat clients never get blank turns.

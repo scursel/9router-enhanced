@@ -12,7 +12,7 @@ import { createRequestLogger } from "../utils/requestLogger.js";
 import { getModelTargetFormat, getModelSupportedFormats, getModelStrip, getModelUpstreamId, getModelType, PROVIDER_ID_TO_ALIAS } from "../config/providerModels.js";
 import { PROVIDERS } from "../config/providers.js";
 import { createErrorResult, parseUpstreamError, formatProviderError } from "../utils/error.js";
-import { HTTP_STATUS, TOKEN_SAVER_HEADER, STREAM_FIRST_CHUNK_TIMEOUT_MS } from "../config/runtimeConfig.js";
+import { HTTP_STATUS, TOKEN_SAVER_HEADER, STREAM_FIRST_CHUNK_TIMEOUT_MS, stripInternalClientHeaders } from "../config/runtimeConfig.js";
 import { ensureStreamReadiness } from "../utils/streamReadiness.js";
 import { upstreamResponseHeaders } from "../utils/upstreamHeaders.js";
 import { handleBypassRequest } from "../utils/bypassHandler.js";
@@ -290,8 +290,9 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     headers: clientRawRequest?.headers,
   });
 
-  // Expose raw client headers to translators/executors for session-id resolution
-  if (credentials) credentials.rawHeaders = clientRawRequest?.headers || {};
+  // Expose raw client headers to translators/executors for session-id resolution,
+  // stripping internal 9Router control headers so they can never leak upstream.
+  if (credentials) credentials.rawHeaders = stripInternalClientHeaders(clientRawRequest?.headers || {});
 
   // Auto-strip media blocks the model can't read (vision/audio/pdf) before translation.
   if (!passthrough) {

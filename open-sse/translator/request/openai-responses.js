@@ -13,6 +13,7 @@ import {
   coerceResponsesOutput,
 } from "../formats/responsesApi.js";
 import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM } from "../schema/index.js";
+import { pickResponsesReasoning } from "../concerns/thinkingUnified.js";
 
 const MAX_TOOL_NAME_LEN = 128;
 
@@ -482,7 +483,8 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials)
   }
   if (body.top_p !== undefined) result.top_p = body.top_p;
   if (body.reasoning && typeof body.reasoning === "object" && !Array.isArray(body.reasoning)) {
-    result.reasoning = { ...body.reasoning };
+    const cleanReasoning = pickResponsesReasoning(body.reasoning);
+    if (cleanReasoning) result.reasoning = cleanReasoning;
   } else if (body.reasoning !== undefined) {
     result.reasoning = body.reasoning;
   }
@@ -492,7 +494,7 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials)
       : {};
     const effortLower = String(body.reasoning_effort).toLowerCase();
     result.reasoning = effortLower === "none" || effortLower === "off"
-      ? { ...prev, effort: body.reasoning_effort }
+      ? { effort: body.reasoning_effort }
       : { ...prev, effort: body.reasoning_effort, ...(prev.summary == null || prev.summary === "" ? { summary: "auto" } : {}) };
   }
   if (body.service_tier !== undefined) result.service_tier = body.service_tier;

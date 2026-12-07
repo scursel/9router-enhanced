@@ -201,3 +201,89 @@ describe("translateRequest end-to-end Responses reasoning preservation and clamp
     }
   });
 });
+
+describe("N-1: strict Responses reasoning allowlist (drops OpenRouter-style fields)", () => {
+  const chatReq = (extra) => ({
+    messages: [{ role: "user", content: "hi" }],
+    ...extra,
+  });
+  const responsesReq = (extra) => ({
+    input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }],
+    ...extra,
+  });
+  const pollutedReasoning = {
+    enabled: true,
+    exclude: true,
+    max_tokens: 2048,
+    effort: "high",
+    summary: "concise",
+  };
+
+  it.each([
+    "openai-compatible-responses-subq",
+    "openai-compatible-chat-subq",
+  ])("%s strips OpenRouter-style reasoning keys while keeping allowlisted fields across applyThinking and translateRequest", (provider) => {
+    for (const model of ["gpt-5", "subq-savant-1.4"]) {
+      const applied = { input: [], reasoning: { ...pollutedReasoning } };
+      applyThinking(FORMATS.OPENAI_RESPONSES, model, applied, provider);
+      expect(applied.reasoning).toEqual({ effort: "high", summary: "concise" });
+      expect(applied.reasoning).not.toHaveProperty("enabled");
+      expect(applied.reasoning).not.toHaveProperty("exclude");
+      expect(applied.reasoning).not.toHaveProperty("max_tokens");
+
+      for (const [sourceFormat, req] of [
+        [FORMATS.OPENAI_RESPONSES, responsesReq({ reasoning: { ...pollutedReasoning } })],
+        [FORMATS.OPENAI, chatReq({ reasoning: { ...pollutedReasoning } })],
+      ]) {
+        const out = translateRequest(sourceFormat, FORMATS.OPENAI_RESPONSES, model, req, true, {}, provider);
+        expect(out.reasoning).toEqual({ effort: "high", summary: "concise" });
+        expect(out.reasoning).not.toHaveProperty("enabled");
+        expect(out.reasoning).not.toHaveProperty("exclude");
+        expect(out.reasoning).not.toHaveProperty("max_tokens");
+      }
+    }
+  });
+
+  it.each([
+    "openai-compatible-responses-subq",
+    "openai-compatible-chat-subq",
+  ])("%s with gpt-5 (canDisable:true) and effort:'none' emits exact {effort:'none'} without OpenRouter keys or summary:'auto'", (provider) => {
+    for (const payload of [
+      { enabled: true, exclude: true, max_tokens: 2048, effort: "none" },
+      { enabled: true, exclude: true, max_tokens: 2048, effort: "none", summary: "concise" },
+    ]) {
+      const applied = { input: [], reasoning: { ...payload } };
+      applyThinking(FORMATS.OPENAI_RESPONSES, "gpt-5", applied, provider);
+      expect(applied.reasoning).toEqual({ effort: "none" });
+      expect(applied.reasoning).not.toHaveProperty("enabled");
+      expect(applied.reasoning).not.toHaveProperty("exclude");
+      expect(applied.reasoning).not.toHaveProperty("max_tokens");
+      expect(applied.reasoning).not.toHaveProperty("summary");
+
+      for (const [sourceFormat, req] of [
+        [FORMATS.OPENAI_RESPONSES, responsesReq({ reasoning: { ...payload } })],
+        [FORMATS.OPENAI, chatReq({ reasoning: { ...payload } })],
+      ]) {
+        const out = translateRequest(sourceFormat, FORMATS.OPENAI_RESPONSES, "gpt-5", req, true, {}, provider);
+        expect(out.reasoning).toEqual({ effort: "none" });
+        expect(out.reasoning).not.toHaveProperty("enabled");
+        expect(out.reasoning).not.toHaveProperty("exclude");
+        expect(out.reasoning).not.toHaveProperty("max_tokens");
+        expect(out.reasoning).not.toHaveProperty("summary");
+      }
+    }
+  });
+
+  it("drops OpenRouter-only reasoning object without effort during Chat -> openai-responses translation", () => {
+    const out = translateRequest(
+      FORMATS.OPENAI,
+      FORMATS.OPENAI_RESPONSES,
+      "gpt-5",
+      chatReq({ reasoning: { enabled: true, exclude: true, max_tokens: 2048 } }),
+      true,
+      {},
+      "openai-compatible-responses-subq"
+    );
+    expect(out.reasoning).toBeUndefined();
+  });
+});

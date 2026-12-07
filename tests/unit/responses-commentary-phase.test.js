@@ -12,14 +12,22 @@ const { openaiResponsesToOpenAIResponse } = await import("../../open-sse/transla
 const { initState, translateResponse } = await import("../../open-sse/translator/index.js");
 const { FORMATS } = await import("../../open-sse/translator/formats.js");
 const { createSSETransformStreamWithLogger } = await import("../../open-sse/utils/stream.js");
-const { scanSSEBuffer } = await import("../../open-sse/services/emptyFailover.js");
+const { scanSSEBuffer, shouldCountReasoningAsContent } = await import("../../open-sse/services/emptyFailover.js");
 const { handleForcedSSEToJson } = await import("../../open-sse/handlers/chatCore/sseToJsonHandler.js");
 const { handleStreamingResponse, buildOnStreamComplete } = await import("../../open-sse/handlers/chatCore/streamingHandler.js");
 const { createStreamController } = await import("../../open-sse/utils/streamHandler.js");
 const { handleComboChat } = await import("../../open-sse/services/combo.js");
 const { detectClientTool } = await import("../../open-sse/utils/clientDetector.js");
 const { shouldRouteResponsesCommentaryToReasoning } = await import("../../open-sse/translator/concerns/reasoning.js");
-const { RESPONSES_COMMENTARY_HEADER } = await import("../../open-sse/config/runtimeConfig.js");
+const {
+  RESPONSES_COMMENTARY_HEADER,
+  TOKEN_SAVER_HEADER,
+  hasInternalClientHeader,
+  stripInternalClientHeaders,
+} = await import("../../open-sse/config/runtimeConfig.js");
+const { BaseExecutor } = await import("../../open-sse/executors/base.js");
+const { getExecutor } = await import("../../open-sse/executors/index.js");
+const { mockRootUndiciFetch, unmockRootUndiciFetch } = await import("../helpers/undiciFetchMock.js");
 
 const ORIGINAL_COMMENTARY_ENV = process.env.RESPONSES_COMMENTARY_TO_REASONING;
 
@@ -1152,5 +1160,322 @@ describe("Combo + emptyFailover integration with commentary->reasoning mode", ()
     expect(tried).toEqual(["codex/m0"]);
     expect(out).toContain('"content":"Visible narration"');
     expect(out).not.toContain("reasoning_content");
+  });
+});
+
+describe("x-9router-responses-commentary upstream isolation & cross-model no-op", () => {
+  afterEach(() => {
+    unmockRootUndiciFetch();
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  it("stripInternalClientHeaders and hasInternalClientHeader strip internal headers case-insensitively across container types", () => {
+    const plain = {
+      "Content-Type": "application/json",
+      [RESPONSES_COMMENTARY_HEADER]: "reasoning",
+      "X-9Router-Responses-Commentary": "reasoning",
+      "X-9Router-Token-Saver": "off",
+      Authorization: "Bearer test-token",
+    };
+    expect(hasInternalClientHeader(plain)).toBe(true);
+    const cleanPlain = stripInternalClientHeaders(plain);
+    expect(cleanPlain).toEqual({
+      "Content-Type": "application/json",
+      Authorization: "Bearer test-token",
+    });
+    expect(hasInternalClientHeader(cleanPlain)).toBe(false);
+
+    const headersObj = new Headers([
+      ["Authorization", "Bearer test-token"],
+      ["X-9Router-Responses-Commentary", "reasoning"],
+      ["x-9router-token-saver", "off"],
+    ]);
+    expect(hasInternalClientHeader(headersObj)).toBe(true);
+    const cleanHeadersObj = stripInternalClientHeaders(headersObj);
+    expect(cleanHeadersObj).toBeInstanceOf(Headers);
+    expect(cleanHeadersObj.get("authorization")).toBe("Bearer test-token");
+    expect(cleanHeadersObj.get(RESPONSES_COMMENTARY_HEADER)).toBeNull();
+    expect(cleanHeadersObj.get(TOKEN_SAVER_HEADER)).toBeNull();
+
+    const tuples = [
+      ["Authorization", "Bearer test-token"],
+      ["X-9Router-Responses-Commentary", "reasoning"],
+      ["x-9router-token-saver", "off"],
+    ];
+    expect(hasInternalClientHeader(tuples)).toBe(true);
+    expect(stripInternalClientHeaders(tuples)).toEqual([["Authorization", "Bearer test-token"]]);
+  });
+
+  it("executors never emit x-9router-responses-commentary in buildHeaders and BaseExecutor.execute strips overrides", async () => {
+    const rawHeaders = {
+      [RESPONSES_COMMENTARY_HEADER]: "reasoning",
+      "X-9Router-Responses-Commentary": "reasoning",
+      [TOKEN_SAVER_HEADER]: "off",
+      "user-agent": "HermesAgent/1.0",
+      "anthropic-beta": "context-1m-2025-08-07",
+    };
+
+    const executorCases = [
+      ["openai", "gpt-4o"],
+      ["openrouter", "openai/gpt-4o"],
+      ["claude", "claude-sonnet-4-6"],
+      ["anthropic", "claude-sonnet-4-6"],
+      ["gemini", "gemini-2.5-flash"],
+      ["openai-compatible-chat-subq", "subq-savant-1.4"],
+      ["openai-compatible-responses-subq", "gpt-5"],
+      ["codex", "gpt-5.3-codex"],
+      ["opencode-zen", "muse-spark"],
+      ["opencode-go", "deepseek-v4.1-flash"],
+      ["opencode", "big-pickle"],
+    ];
+
+    for (const [provider, model] of executorCases) {
+      const executor = getExecutor(provider);
+      const credentials = {
+        apiKey: "test-key",
+        accessToken: "test-token",
+        connectionId: "conn-1",
+        rawHeaders: { ...rawHeaders },
+        providerSpecificData: { baseUrl: "https://example.test/v1", apiType: provider.includes("responses") ? "responses" : "chat" },
+      };
+      const built = executor.buildHeaders(credentials, true, "https://example.test/v1/chat/completions", model, {});
+      const lowerKeys = Object.keys(built).map((k) => k.toLowerCase());
+      expect(lowerKeys).not.toContain(RESPONSES_COMMENTARY_HEADER);
+      expect(lowerKeys).not.toContain(TOKEN_SAVER_HEADER);
+    }
+
+    const directFetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const baseExec = new BaseExecutor("openai", { baseUrl: "https://api.example.test/v1/chat/completions", headers: {} });
+    await baseExec.execute({
+      model: "gpt-4o",
+      body: { model: "gpt-4o", messages: [] },
+      stream: false,
+      credentials: { apiKey: "test-key", rawHeaders },
+      providerOverrides: {
+        headers: {
+          "X-9Router-Responses-Commentary": "reasoning",
+          "x-9router-token-saver": "off",
+          "X-Custom-Provider": "keep-me",
+        },
+      },
+      directFetch,
+    });
+
+    expect(directFetch).toHaveBeenCalledOnce();
+    const [, sentOpts] = directFetch.mock.calls[0];
+    const sentLowerKeys = Object.keys(sentOpts.headers).map((k) => k.toLowerCase());
+    expect(sentLowerKeys).not.toContain(RESPONSES_COMMENTARY_HEADER);
+    expect(sentLowerKeys).not.toContain(TOKEN_SAVER_HEADER);
+    expect(sentOpts.headers["X-Custom-Provider"]).toBe("keep-me");
+  });
+
+  it("proxyAwareFetch strips x-9router-responses-commentary and x-9router-token-saver from outbound requests", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response("{}", { status: 200 }));
+    mockRootUndiciFetch(fetchMock);
+    vi.resetModules();
+    const { proxyAwareFetch } = await import("../../open-sse/utils/proxyFetch.js");
+
+    await proxyAwareFetch("https://api.example.test/v1/responses", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer test-key",
+        "Content-Type": "application/json",
+        [RESPONSES_COMMENTARY_HEADER]: "reasoning",
+        "X-9Router-Token-Saver": "off",
+      },
+      body: "{}",
+    });
+
+    await proxyAwareFetch("https://api.example.test/v1/chat/completions", {
+      method: "POST",
+      headers: new Headers({
+        Authorization: "Bearer test-key",
+        "X-9Router-Responses-Commentary": "reasoning",
+        "x-9router-token-saver": "off",
+      }),
+      body: "{}",
+    });
+
+    await proxyAwareFetch("https://api.example.test/v1/chat/completions", {
+      method: "POST",
+      headers: [
+        ["Authorization", "Bearer test-key"],
+        ["X-9Router-Responses-Commentary", "reasoning"],
+        ["x-9router-token-saver", "off"],
+      ],
+      body: "{}",
+    });
+
+    await proxyAwareFetch(
+      "https://api.example.test/v1/chat/completions",
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test-key",
+          "X-9Router-Responses-Commentary": "reasoning",
+          "x-9router-token-saver": "off",
+        },
+        body: "{}",
+      },
+      { vercelRelayUrl: "https://relay.example/api/relay" }
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    for (const [, opts] of fetchMock.mock.calls) {
+      const lowerKeys = (opts.headers instanceof Headers
+        ? [...opts.headers.keys()]
+        : Array.isArray(opts.headers)
+          ? opts.headers.map(([k]) => k)
+          : Object.keys(opts.headers)
+      ).map((k) => k.toLowerCase());
+      expect(lowerKeys).not.toContain(RESPONSES_COMMENTARY_HEADER);
+      expect(lowerKeys).not.toContain(TOKEN_SAVER_HEADER);
+      expect(lowerKeys).toContain("authorization");
+    }
+  });
+
+  it("is a strict no-op for non-Responses providers and non-commentary Responses turns even with header opt-in", async () => {
+    const readStream = async (res) => {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let text = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value, { stream: true });
+      }
+      return text + decoder.decode();
+    };
+
+    for (const [provider, targetFormat, model, sseLines] of [
+      [
+        "openai",
+        FORMATS.OPENAI,
+        "gpt-4o",
+        [
+          'data: {"id":"chat-1","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"},"finish_reason":null}]}\n\n',
+          'data: {"id":"chat-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+          "data: [DONE]\n\n",
+        ],
+      ],
+      [
+        "openrouter",
+        FORMATS.OPENAI,
+        "anthropic/claude-sonnet-4.6",
+        [
+          'data: {"id":"or-1","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"plan","content":"Answer"},"finish_reason":null}]}\n\n',
+          'data: {"id":"or-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+          "data: [DONE]\n\n",
+        ],
+      ],
+      [
+        "claude",
+        FORMATS.CLAUDE,
+        "claude-sonnet-4-6",
+        [
+          'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","role":"assistant","model":"claude-sonnet-4-6"}}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Claude ok"}}\n\n',
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n',
+          'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ],
+      ],
+      [
+        "gemini",
+        FORMATS.GEMINI,
+        "gemini-2.5-flash",
+        [
+          'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Gemini ok"}]},"finishReason":"STOP"}]}\n\n',
+        ],
+      ],
+    ]) {
+      const upstreamStream = new ReadableStream({
+        start(controller) {
+          const enc = new TextEncoder();
+          for (const line of sseLines) controller.enqueue(enc.encode(line));
+          controller.close();
+        },
+      });
+      const providerResponse = new Response(upstreamStream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+      const res = await handleStreamingResponse({
+        providerResponse,
+        provider,
+        model,
+        sourceFormat: FORMATS.OPENAI,
+        targetFormat,
+        body: { model, stream: true, messages: [{ role: "user", content: "hi" }] },
+        stream: true,
+        requestStartTime: Date.now(),
+        connectionId: "conn",
+        apiKey: "sk-x",
+        clientRawRequest: {
+          endpoint: "/v1/chat/completions",
+          headers: { [RESPONSES_COMMENTARY_HEADER]: "reasoning" },
+        },
+        streamController: createStreamController(),
+        onStreamComplete: vi.fn(),
+        reqTag: "noop",
+        routeResponsesCommentaryToReasoning: true,
+      });
+
+      expect(res.success).toBe(true);
+      expect(shouldCountReasoningAsContent(res.response)).toBe(false);
+      const out = await readStream(res.response);
+      expect(out).not.toBe("");
+      if (provider === "openai" || provider === "claude" || provider === "gemini") {
+        expect(out).not.toContain("reasoning_content");
+      }
+    }
+
+    // Responses upstream emitting final_answer / phaseless messages stays 100% in delta.content
+    const normalResponsesSSE = responsesSSE([
+      { type: "response.created", response: { id: "resp_norm", status: "in_progress" } },
+      { type: "response.output_item.added", output_index: 0, item: { id: "m_final", type: "message", role: "assistant", phase: "final_answer", content: [] } },
+      { type: "response.output_text.delta", item_id: "m_final", output_index: 0, delta: "Final only" },
+      { type: "response.output_item.done", output_index: 0, item: msgItem("m_final", "Final only", "final_answer") },
+      { type: "response.output_item.added", output_index: 1, item: { id: "m_plain", type: "message", role: "assistant", content: [] } },
+      { type: "response.output_text.delta", item_id: "m_plain", output_index: 1, delta: " + plain" },
+      { type: "response.output_item.done", output_index: 1, item: msgItem("m_plain", " + plain") },
+      { type: "response.completed", response: { id: "resp_norm", status: "completed" } },
+    ]);
+    const responsesOut = await readStream(
+      (await handleStreamingResponse({
+        providerResponse: new Response(normalResponsesSSE, { status: 200, headers: { "content-type": "text/event-stream" } }),
+        provider: "codex",
+        model: "gpt-6.1-sol",
+        sourceFormat: FORMATS.OPENAI,
+        targetFormat: FORMATS.OPENAI_RESPONSES,
+        body: { model: "gpt-6.1-sol", stream: true, messages: [{ role: "user", content: "hi" }] },
+        stream: true,
+        requestStartTime: Date.now(),
+        connectionId: "conn",
+        apiKey: "sk-x",
+        clientRawRequest: {
+          endpoint: "/v1/chat/completions",
+          headers: { [RESPONSES_COMMENTARY_HEADER]: "reasoning" },
+        },
+        streamController: createStreamController(),
+        onStreamComplete: vi.fn(),
+        reqTag: "noop-resp",
+        routeResponsesCommentaryToReasoning: true,
+      })).response
+    );
+    expect(responsesOut).toContain('"content":"Final only"');
+    expect(responsesOut).toContain('"content":" + plain"');
+    expect(responsesOut).not.toContain("reasoning_content");
+
+    // Non-OpenAI sourceFormat never opts in even with header present
+    for (const sourceFormat of [FORMATS.CLAUDE, FORMATS.OPENAI_RESPONSES, FORMATS.GEMINI]) {
+      expect(
+        shouldRouteResponsesCommentaryToReasoning({
+          sourceFormat,
+          headers: { [RESPONSES_COMMENTARY_HEADER]: "reasoning" },
+        })
+      ).toBe(false);
+    }
   });
 });
