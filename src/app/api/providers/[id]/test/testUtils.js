@@ -9,6 +9,7 @@ import { inspectAndWrapCommandCodeResponse } from "open-sse/executors/commandcod
 import { openaiToCommandCodeRequest } from "open-sse/translator/request/openai-to-commandcode.js";
 import { buildCommandCodeHeaders } from "open-sse/shared/commandCodeHeaders.js";
 import { ROLE } from "open-sse/translator/schema/index.js";
+import { probeDesearchApiKey } from "open-sse/services/desearch.js";
 import { ANTIGRAVITY_IDE_USER_AGENT } from "open-sse/providers/shared.js";
 import { probeBedrockCredentials } from "open-sse/executors/bedrock.js";
 import { resolveOllamaLocalHost, PROVIDERS } from "open-sse/config/providers.js";
@@ -887,6 +888,12 @@ async function inspectCommandCodeProbe(response, model, signal) {
 }
 
 async function testApiKeyConnection(connection, effectiveProxy = null) {
+  if (connection.provider === "desearch") {
+    return probeDesearchApiKey(connection.apiKey, (url, options) =>
+      fetchWithConnectionProxy(url, options, effectiveProxy)
+    );
+  }
+
   if (isOpenAICompatibleProvider(connection.provider)) {
     const modelsBase = connection.providerSpecificData?.baseUrl;
     if (!modelsBase) return { valid: false, error: "Missing base URL" };

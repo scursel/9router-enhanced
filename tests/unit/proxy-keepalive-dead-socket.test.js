@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mockRootUndiciFetch, unmockRootUndiciFetch } from "../helpers/undiciFetchMock.js";
+import { ROOT_UNDICI_ID, mockRootUndiciFetch, unmockRootUndiciFetch } from "../helpers/undiciFetchMock.js";
 
 describe("undici keep-alive dead-socket protection & fresh-socket retry", () => {
   const savedEnv = { ...process.env };
@@ -179,6 +179,63 @@ describe("undici keep-alive dead-socket protection & fresh-socket retry", () => 
     const freshDispatcher = await getFreshRetryDispatcher(false);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][1].dispatcher).toBe(freshDispatcher);
+  });
+
+  it("caps keep-alive on the proxy dispatcher and gives forceFreshSocket its own no-keep-alive dispatcher", async () => {
+    const created = [];
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+    // Root copy: tests/node_modules/undici shadows the bare specifier, so a plain
+    // vi.doMock("undici") would miss the copy proxyFetch actually imports.
+    vi.doMock(ROOT_UNDICI_ID, async () => {
+      const actual = await vi.importActual(ROOT_UNDICI_ID);
+      class ProxyAgent extends actual.Agent {
+        constructor(opts) {
+          super({ keepAliveTimeout: opts.keepAliveTimeout, keepAliveMaxTimeout: opts.keepAliveMaxTimeout });
+          created.push(opts);
+        }
+      }
+      return { ...actual, ProxyAgent, fetch: fetchMock };
+    });
+    const mod = await import("../../open-sse/utils/proxyFetch.js");
+    mod.resetDirectDispatchersForTests();
+
+    const proxyOptions = { enabled: true, url: "http://127.0.0.1:8888" };
+    await mod.proxyAwareFetch("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" }, proxyOptions);
+    await mod.proxyAwareFetch("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" }, proxyOptions);
+    await mod.proxyAwareFetch("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" }, { ...proxyOptions, forceFreshSocket: true });
+
+    expect(created).toHaveLength(2);
+    expect(created[0].keepAliveTimeout).toBe(4_000);
+    expect(created[0].keepAliveMaxTimeout).toBe(4_000);
+    expect(created[1].keepAliveTimeout).toBe(1);
+    expect(created[1].keepAliveMaxTimeout).toBe(1);
+    expect(fetchMock.mock.calls[0][1].dispatcher).toBe(fetchMock.mock.calls[1][1].dispatcher);
+    expect(fetchMock.mock.calls[2][1].dispatcher).not.toBe(fetchMock.mock.calls[0][1].dispatcher);
+  });
+
+  it("replays once on a fresh tunnel when a proxied request dies on a stale socket", async () => {
+    const stale = Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) });
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(stale)
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }));
+    vi.doMock(ROOT_UNDICI_ID, async () => {
+      const actual = await vi.importActual(ROOT_UNDICI_ID);
+      class ProxyAgent extends actual.Agent {}
+      return { ...actual, ProxyAgent, fetch: fetchMock };
+    });
+
+    const { proxyAwareFetch, resetDirectDispatchersForTests } = await import("../../open-sse/utils/proxyFetch.js");
+    resetDirectDispatchersForTests();
+
+    const res = await proxyAwareFetch(
+      "https://api.anthropic.com/v1/messages",
+      { method: "POST", body: "{}" },
+      { enabled: true, url: "http://127.0.0.1:8888", strictProxy: true }
+    );
+
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][1].dispatcher).not.toBe(fetchMock.mock.calls[0][1].dispatcher);
   });
 
   it("BaseExecutor.execute sets forceFreshSocket=true when retrying after connect timeout or 502", async () => {

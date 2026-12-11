@@ -98,7 +98,9 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
   let lastStatus = null;
 
   while (true) {
-    const credentials = await getProviderCredentials(provider, excludeConnectionIds, model);
+    const credentials = provider === "xai"
+      ? await getProviderCredentials(provider, excludeConnectionIds, model, { authType: "apikey" })
+      : await getProviderCredentials(provider, excludeConnectionIds, model);
 
     if (!credentials || credentials.allRateLimited) {
       if (credentials?.allRateLimited) {
@@ -124,7 +126,7 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
     // must not break the request — fall back to the stored credentials.
     let refreshedCredentials = credentials;
     try {
-      refreshedCredentials = await checkAndRefreshToken(provider, credentials);
+      refreshedCredentials = (await checkAndRefreshToken(provider, credentials)) || credentials;
     } catch (err) {
       log.warn("TOKEN", `${provider} | token refresh failed: ${err?.message || err}`);
     }
@@ -132,6 +134,8 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
     const result = await handleTtsCore({ provider, model, input: body.input, credentials: refreshedCredentials, responseFormat, language, style, options: body });
 
     if (result.success) {
+      // Best-effort: the audio is already produced, so a failed status write
+      // must not turn a good response into an error.
       try {
         await clearAccountError(credentials.connectionId, credentials, model);
       } catch (err) {

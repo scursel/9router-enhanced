@@ -96,11 +96,14 @@ export async function handleStt(request) {
 
   // Credentialed — fallback loop
   const excludeConnectionIds = new Set();
+  const isXai = provider === "xai";
   let lastError = null;
   let lastStatus = null;
 
   while (true) {
-    let credentials = await getProviderCredentials(provider, excludeConnectionIds, model);
+    let credentials = isXai
+      ? await getProviderCredentials(provider, excludeConnectionIds, model, { authType: "apikey" })
+      : await getProviderCredentials(provider, excludeConnectionIds, model);
 
     if (!credentials || credentials.allRateLimited) {
       if (credentials?.allRateLimited) {
@@ -119,7 +122,7 @@ export async function handleStt(request) {
     // must not break the request — fall back to the stored credentials.
     let refreshedCredentials = credentials;
     try {
-      refreshedCredentials = await checkAndRefreshToken(provider, credentials);
+      refreshedCredentials = (await checkAndRefreshToken(provider, credentials)) || credentials;
     } catch (err) {
       log.warn("TOKEN", `${provider} | token refresh failed: ${err?.message || err}`);
     }
@@ -134,6 +137,9 @@ export async function handleStt(request) {
         ? await resolveConnectionProxyConfig(refreshedCredentials._connection?.providerSpecificData || refreshedCredentials.providerSpecificData)
         : undefined;
       const args = { provider, model, formData, credentials: refreshedCredentials, sttConfig: AI_PROVIDERS[provider]?.sttConfig, transport: modelTransport, signal, proxyOptions };
+      // xAI transcription is a plain HTTPS upload too, so a connection proxy has
+      // to reach it the same way it reaches Codex.
+      if (isXai) args.proxyOptions = await resolveConnectionProxyConfig(refreshedCredentials._connection?.providerSpecificData || refreshedCredentials.providerSpecificData);
       result = await handleSttCore(args);
       if (isCodex && result.status === 401 && refreshedCredentials.refreshToken && !signal?.aborted) {
         const previous = refreshedCredentials.accessToken;
@@ -160,6 +166,10 @@ export async function handleStt(request) {
     if (signal?.aborted) return errorResponse(504, "Transcription cancelled");
     // Bad audio / unsupported parameters are client errors, not broken accounts.
     if (provider === "codex" && [400, 413, 504].includes(result.status)) {
+      return result.response || errorResponse(result.status, result.error);
+    }
+
+    if (isXai && [400, 413, 415, 422, 504].includes(result.status)) {
       return result.response || errorResponse(result.status, result.error);
     }
 
