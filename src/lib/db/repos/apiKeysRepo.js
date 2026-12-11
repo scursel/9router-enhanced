@@ -4,12 +4,14 @@ import { keyAccessFromColumns, keyAccessToColumns } from "@/shared/utils/keyAcce
 import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
 import { isKeyExpired, limitPeriodBounds } from "@/shared/utils/keyLimits.js";
 
-function limitFromColumns(row) {
+/** Stored columns → the {type,value,reset} shape the API/backup exposes. */
+export function limitFromColumns(row) {
   if (!row.limitType || !(row.limitValue > 0)) return null;
   return { type: row.limitType, value: row.limitValue, reset: row.limitReset || "never" };
 }
 
-function limitToColumns(limit) {
+/** The {type,value,reset} shape → the three stored columns. */
+export function limitToColumns(limit) {
   return limit ? [limit.type, limit.value, limit.reset] : [null, null, null];
 }
 
