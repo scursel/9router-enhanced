@@ -13,6 +13,7 @@ import { handleComboChat } from "open-sse/services/combo.js";
 import { checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { recordModalityUsage, estimateTextTokens } from "../utils/mediaUsage.js";
 import * as log from "../utils/logger.js";
+import { extractClientKey } from "@/shared/utils/clientKey.js";
 
 // Derived from providers.js: any TTS provider not noAuth requires stored credentials
 const CREDENTIALED_PROVIDERS = new Set(
@@ -38,6 +39,10 @@ export async function handleTts(request) {
 
   const settings = await getSettings();
   const apiKey = extractApiKey(request);
+  // Accounting identity: same rule as the dashboard guard and the per-key
+  // limit check, so the spend of a key presented as x-goog-api-key / ?key= is
+  // filed under that key instead of "no key". Auth above is unchanged.
+  const usageApiKey = extractClientKey(request) || apiKey;
   if (settings.requireApiKey) {
     if (!apiKey) return errorResponse(HTTP_STATUS.UNAUTHORIZED, "Missing API key");
     const valid = await isValidApiKey(apiKey);
@@ -61,7 +66,7 @@ export async function handleTts(request) {
     return handleComboChat({
       body,
       models: comboModels,
-      handleSingleModel: (b, m) => handleSingleModelTts(b, m, responseFormat, language, style, { endpoint: url.pathname, apiKey }),
+      handleSingleModel: (b, m) => handleSingleModelTts(b, m, responseFormat, language, style, { endpoint: url.pathname, apiKey: usageApiKey }),
       log,
       comboName: modelStr,
       comboStrategy,
@@ -69,7 +74,7 @@ export async function handleTts(request) {
     });
   }
 
-  return handleSingleModelTts(body, modelStr, responseFormat, language, style, { endpoint: url.pathname, apiKey });
+  return handleSingleModelTts(body, modelStr, responseFormat, language, style, { endpoint: url.pathname, apiKey: usageApiKey });
 }
 
 async function handleSingleModelTts(body, modelStr, responseFormat, language, style, { endpoint, apiKey } = {}) {

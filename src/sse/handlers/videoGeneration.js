@@ -14,6 +14,7 @@ import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { recordModalityUsage, estimateTextTokens } from "../utils/mediaUsage.js";
 import * as log from "../utils/logger.js";
+import { extractClientKey } from "@/shared/utils/clientKey.js";
 
 const NO_AUTH_VIDEO_PROVIDERS = new Set(["veoaifree-web"]);
 
@@ -115,6 +116,9 @@ export async function handleVideoCreate(request, action) {
   if (authError) return authError;
 
   const apiKey = extractApiKey(request);
+  // Accounting identity: same rule as the dashboard guard and the per-key
+  // limit check, so spend follows the key that was checked. Auth unchanged.
+  const usageApiKey = extractClientKey(request) || apiKey;
   const endpoint = new URL(request.url).pathname;
 
   const bodyInfo = await readForwardableBody(request);
@@ -156,7 +160,7 @@ export async function handleVideoCreate(request, action) {
     if (result.success) {
       // Fork: same once-per-create usage line as the credentialed path below.
       recordModalityUsage({
-        provider, model, endpoint, apiKey,
+        provider, model, endpoint, apiKey: usageApiKey,
         tokens: { prompt_tokens: estimateTextTokens(bodyInfo.parsed?.prompt), completion_tokens: 0 },
         response: result.response,
       });
@@ -214,7 +218,7 @@ export async function handleVideoCreate(request, action) {
       // upstream, so recording them would multiply one paid generation across
       // every poll. multipart creates carry no parsable prompt and are skipped.
       recordModalityUsage({
-        provider, model, endpoint, apiKey, connectionId: credentials.connectionId,
+        provider, model, endpoint, apiKey: usageApiKey, connectionId: credentials.connectionId,
         tokens: { prompt_tokens: estimateTextTokens(bodyInfo.parsed?.prompt), completion_tokens: 0 },
         response: result.response,
       });

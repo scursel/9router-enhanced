@@ -18,6 +18,7 @@ import { getComboModels } from "../services/model.js";
 import { getComboByName } from "@/lib/localDb";
 import { assertWebComboKind, resolveWebProviderId, runWebCombo } from "../services/webRouting.js";
 import { getKeyAccessContext, enforceKeyAccessProvider } from "../services/keyAccess.js";
+import { extractClientKey } from "@/shared/utils/clientKey.js";
 
 /**
  * Handle web search request for the SSE/Next.js server.
@@ -43,6 +44,10 @@ export async function handleSearch(request) {
 
   // Log API key (masked)
   const apiKey = extractApiKey(request);
+  // Accounting identity: same rule as the dashboard guard and the per-key
+  // limit check, so the spend of a key presented as x-goog-api-key / ?key= is
+  // filed under that key instead of "no key". Auth above is unchanged.
+  const usageApiKey = extractClientKey(request) || apiKey;
   if (apiKey) {
     log.debug("AUTH", `API Key: ${log.maskKey(apiKey)}`);
   } else {
@@ -104,13 +109,13 @@ export async function handleSearch(request) {
       comboName: providerInput,
       comboStrategy,
       comboStickyLimit,
-      handleSingleProvider: (b, m) => handleSingleProviderSearch(b, m, request, apiKey, settings),
+      handleSingleProvider: (b, m) => handleSingleProviderSearch(b, m, request, usageApiKey, settings),
       handleComboChat,
       log,
     });
   }
 
-  return handleSingleProviderSearch(body, providerInput, request, apiKey, settings);
+  return handleSingleProviderSearch(body, providerInput, request, usageApiKey, settings);
 }
 
 async function handleSingleProviderSearch(body, providerInput, request, apiKey, settings) {

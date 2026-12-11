@@ -15,6 +15,7 @@ import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { saveRequestUsage } from "@/lib/usageDb.js";
+import { extractClientKey } from "@/shared/utils/clientKey.js";
 
 function exactEmbeddingUsage(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.estimated === true) return null;
@@ -47,6 +48,10 @@ export async function handleEmbeddings(request) {
 
   // Log API key (masked)
   const apiKey = extractApiKey(request);
+  // Accounting identity: same rule as the dashboard guard and the per-key
+  // limit check, so the spend of a key presented as x-goog-api-key / ?key= is
+  // filed under that key instead of "no key". Auth above is unchanged.
+  const usageApiKey = extractClientKey(request) || apiKey;
   if (apiKey) {
     log.debug("AUTH", `API Key: ${log.maskKey(apiKey)}`);
   } else {
@@ -149,7 +154,7 @@ export async function handleEmbeddings(request) {
           provider,
           model,
           connectionId: credentials.connectionId,
-          apiKey,
+          apiKey: usageApiKey,
           endpoint: url.pathname,
           tokens: usage,
           status: "success",

@@ -9,6 +9,7 @@ import {
 } from "../services/auth.js";
 import { handleAntigravityQuotaError, clearAntigravityStrikes } from "../services/antigravityQuota.js";
 import { getSettings } from "@/lib/localDb";
+import { extractClientKey } from "@/shared/utils/clientKey.js";
 import { getModelInfo, getComboModels } from "../services/model.js";
 import { handleChatCore } from "open-sse/handlers/chatCore.js";
 import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
@@ -109,6 +110,12 @@ export async function handleChat(request, clientRawRequest = null) {
   // Log API key (masked)
   const authHeader = request.headers.get("Authorization");
   const apiKey = extractApiKey(request);
+  // Accounting identity: the key the per-key limit/access check authorizes,
+  // read with the same rule as the dashboard guard (src/shared/utils/clientKey.js).
+  // Authentication above keeps its own narrower rule — this only decides which
+  // key the usage rows are filed under, so a key sent as x-goog-api-key cannot
+  // authorize a call whose spend is recorded against "no key".
+  const usageApiKey = extractClientKey(request) || apiKey;
   if (authHeader && apiKey) {
     const masked = log.maskKey(apiKey);
     log.debug("AUTH", `API Key: ${masked}`);
@@ -164,7 +171,7 @@ export async function handleChat(request, clientRawRequest = null) {
       return handleFusionChat({
         body,
         models: comboModels,
-        handleSingleModel: fusionMemberHandler(clientRawRequest, request, apiKey, [modelStr]),
+        handleSingleModel: fusionMemberHandler(clientRawRequest, request, usageApiKey, [modelStr]),
         log,
         comboName: modelStr,
         judgeModel: comboStrategies[modelStr]?.judgeModel,
@@ -184,14 +191,14 @@ export async function handleChat(request, clientRawRequest = null) {
       // Chain of combo names already expanded in this request (see the cyclic
       // guard in handleSingleModelChat).
       comboPath: [modelStr],
-      apiKey: apiKey || undefined,
+      apiKey: usageApiKey || undefined,
       endpoint: clientRawRequest?.endpoint || undefined,
     };
     return handleComboChat({
       body,
       models: augmentedModels,
       handleSingleModel: withCapacityAdapterStripping(
-        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, attemptUsage),
+        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, usageApiKey, attemptUsage),
         adapterAdded
       ),
       log,
@@ -225,7 +232,7 @@ export async function handleChat(request, clientRawRequest = null) {
       body,
       models: soloAugmented,
       handleSingleModel: withCapacityAdapterStripping(
-        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey),
+        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, usageApiKey),
         adapterAdded
       ),
       log,
@@ -234,7 +241,7 @@ export async function handleChat(request, clientRawRequest = null) {
     });
   }
 
-  return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, null, contextMarker ? `${modelStr.slice(modelStr.indexOf("/") + 1)}[${contextMarker}]` : null);
+  return handleSingleModelChat(body, modelStr, clientRawRequest, request, usageApiKey, null, contextMarker ? `${modelStr.slice(modelStr.indexOf("/") + 1)}[${contextMarker}]` : null);
 }
 
 // Panel/judge dispatcher for a fusion combo. Carries the chain of combos

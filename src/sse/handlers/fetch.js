@@ -19,6 +19,7 @@ import { getComboByName } from "@/lib/localDb";
 import { getKeyAccessContext, enforceKeyAccessProvider } from "../services/keyAccess.js";
 import { assertPublicUrlResolved } from "@/shared/utils/ssrfGuard.js";
 import { assertWebComboKind, resolveWebProviderId, runWebCombo } from "../services/webRouting.js";
+import { extractClientKey } from "@/shared/utils/clientKey.js";
 
 /**
  * Web-fetch token policy (audit T1.8 F4): a fetch is not a generation, so the
@@ -59,6 +60,10 @@ export async function handleFetch(request) {
 
   // Log API key (masked)
   const apiKey = extractApiKey(request);
+  // Accounting identity: same rule as the dashboard guard and the per-key
+  // limit check, so the spend of a key presented as x-goog-api-key / ?key= is
+  // filed under that key instead of "no key". Auth above is unchanged.
+  const usageApiKey = extractClientKey(request) || apiKey;
   if (apiKey) {
     log.debug("AUTH", `API Key: ${log.maskKey(apiKey)}`);
   } else {
@@ -137,13 +142,13 @@ export async function handleFetch(request) {
       comboName: providerInput,
       comboStrategy,
       comboStickyLimit,
-      handleSingleProvider: (b, m) => handleSingleProviderFetch(b, m, request, apiKey, settings),
+      handleSingleProvider: (b, m) => handleSingleProviderFetch(b, m, request, usageApiKey, settings),
       handleComboChat,
       log,
     });
   }
 
-  return handleSingleProviderFetch(body, providerInput, request, apiKey, settings);
+  return handleSingleProviderFetch(body, providerInput, request, usageApiKey, settings);
 }
 
 async function handleSingleProviderFetch(body, providerInput, request, apiKey, settings) {
