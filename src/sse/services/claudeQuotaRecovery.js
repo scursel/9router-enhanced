@@ -10,7 +10,7 @@
  */
 
 import { getProviderConnections, updateProviderConnection } from "@/lib/localDb";
-import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { describeEgressError, resolveConnectionProxyPolicy } from "@/lib/network/egressPolicy";
 import { isModelLockActive, buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
 import { getClaudeUsage } from "open-sse/services/usage/claude.js";
 import { refreshAndUpdateCredentials } from "@/app/api/usage/[connectionId]/route.js";
@@ -21,16 +21,6 @@ import * as log from "../utils/logger.js";
 // Matches the usage cache TTL so a probe never reads fresher data than the UI.
 const PROBE_TTL_MS = 300_000;
 const probeTimes = new Map();
-
-function buildProxyOptions(config) {
-  return {
-    connectionProxyEnabled: config.connectionProxyEnabled === true,
-    connectionProxyUrl: config.connectionProxyUrl || "",
-    connectionNoProxy: config.connectionNoProxy || "",
-    vercelRelayUrl: config.vercelRelayUrl || "",
-    strictProxy: false,
-  };
-}
 
 function isWindowExhausted(window) {
   if (!window || typeof window !== "object") return false;
@@ -77,15 +67,21 @@ export function isClaudeUsageAvailable(usage, model = null) {
 
 async function probeConnection(conn, model) {
   let connection = conn;
+  // Declared here so the failure log can redact according to the policy that
+  // was actually used, even when resolution itself threw.
+  let proxyOptions = null;
   try {
-    const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
-    const proxyOptions = buildProxyOptions(proxyConfig);
+    // The probe reads the OAuth usage endpoint with the account's bearer, so it
+    // rides the connection's own egress policy: a strict pool never falls back
+    // to the direct IP (the refresh inside this probe neither), and a plain
+    // connection keeps the official fail-open recovery behaviour.
+    proxyOptions = await resolveConnectionProxyPolicy(connection.providerSpecificData || {});
 
     try {
       const refreshed = await refreshAndUpdateCredentials(connection, false, proxyOptions);
       connection = refreshed.connection || connection;
     } catch (refreshError) {
-      log.debug("AUTH", `claude | refresh before usage probe failed: ${refreshError.message}`);
+      log.debug("AUTH", `claude | refresh before usage probe failed: ${describeEgressError(proxyOptions, refreshError)}`);
     }
     if (!connection.accessToken) return false;
 
@@ -99,7 +95,7 @@ async function probeConnection(conn, model) {
     log.info("AUTH", `claude | upstream usage reset detected, cleared locks for ${connection.id?.slice(0, 8)}`);
     return true;
   } catch (error) {
-    log.debug("AUTH", `claude | usage recovery probe failed: ${error.message}`);
+    log.debug("AUTH", `claude | usage recovery probe failed: ${describeEgressError(proxyOptions, error)}`);
     return false;
   }
 }

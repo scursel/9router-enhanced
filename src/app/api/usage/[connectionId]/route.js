@@ -5,7 +5,7 @@ import { getProviderConnectionById, updateProviderConnection } from "@/lib/local
 import { getUsageForProvider } from "open-sse/services/usage.js";
 import { isUnrecoverableRefreshError } from "open-sse/services/tokenRefresh.js";
 import { getExecutor } from "open-sse/executors/index.js";
-import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { resolveConnectionProxyPolicy } from "@/lib/network/egressPolicy";
 import { USAGE_APIKEY_PROVIDERS } from "@/shared/constants/providers";
 import { hasLocalBalanceConfigured } from "open-sse/services/usage/localBalance.js";
 import { fetchUsdToBrlRate } from "@/lib/fxRate.js";
@@ -164,46 +164,30 @@ export async function GET(request, { params }) {
       return Response.json({ message: "Usage not available for this connection" });
     }
 
-    // Resolve connection proxy config; force strictProxy=false so OAuth refresh falls back to direct on failure,
-    // except for cookie-based console quota collectors which must never leak session cookies over direct IP.
+    // Resolve the connection's egress policy once and reuse it for the refresh,
+    // the usage read and the auth-expired retry. A connection with no explicit
+    // strict pool keeps the official behaviour (a failed proxy falls back to
+    // direct); a strict one keeps that isolation for every call below, whether
+    // its pool resolved or not. Cookie-based console collectors must never leak
+    // a session cookie over the direct IP, so for them a merely intended proxy
+    // already demands isolation.
     const isAlibabaQuota = ALIBABA_QUOTA_PROVIDERS.has(connection.provider);
-    const buildQuotaProxyOptions = (conn, cfg) => {
-      const rawPoolId = typeof conn?.providerSpecificData?.proxyPoolId === "string"
-        ? conn.providerSpecificData.proxyPoolId.trim()
-        : "";
-      const hasRawPoolId = Boolean(rawPoolId && rawPoolId !== "__none__");
-      const proxyIntended =
-        Boolean(cfg?.proxyPoolId) ||
-        hasRawPoolId ||
-        cfg?.connectionProxyEnabled === true ||
-        Boolean(cfg?.vercelRelayUrl) ||
-        cfg?.source === "error";
-      const strictProxy = isAlibabaQuota
-        ? (cfg?.strictProxy === true || proxyIntended)
-        : false;
-      const base = {
-        proxyPoolId: cfg?.proxyPoolId || (hasRawPoolId ? rawPoolId : null),
-        proxySource: cfg?.source || "none",
-        connectionProxyEnabled: cfg?.connectionProxyEnabled === true,
-        connectionProxyUrl: cfg?.connectionProxyUrl || "",
-        connectionNoProxy: cfg?.connectionNoProxy || "",
-        vercelRelayUrl: cfg?.vercelRelayUrl || "",
-        strictProxy,
-      };
-      if (!isAlibabaQuota) return base;
+    const egressOptions = { strictWhenProxyIntended: isAlibabaQuota };
+    const quotaEgressPolicy = (policy) => {
+      if (!isAlibabaQuota) return policy;
       return {
-        ...base,
-        proxyIntended,
+        ...policy,
         requireHttpsRelay: true,
-        disableEnvFallback: proxyIntended,
+        disableEnvFallback: policy.proxyIntended === true,
         suppressErrorLogs: true,
         unresolvedRequiredProxy:
-          proxyIntended && !base.connectionProxyUrl && !base.vercelRelayUrl,
+          policy.proxyIntended === true && !policy.connectionProxyUrl && !policy.vercelRelayUrl,
       };
     };
 
-    let proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData);
-    let proxyOptions = buildQuotaProxyOptions(connection, proxyConfig);
+    let proxyOptions = quotaEgressPolicy(
+      await resolveConnectionProxyPolicy(connection.providerSpecificData, egressOptions)
+    );
 
     // Refresh credentials only for OAuth connections (apikey has no token refresh)
     if (isOAuth) {
@@ -244,8 +228,9 @@ export async function GET(request, { params }) {
       }
       if (latest.updatedAt !== connection.updatedAt) {
         connection = latest;
-        proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData);
-        proxyOptions = buildQuotaProxyOptions(connection, proxyConfig);
+        proxyOptions = quotaEgressPolicy(
+          await resolveConnectionProxyPolicy(connection.providerSpecificData, egressOptions)
+        );
       }
     }
 

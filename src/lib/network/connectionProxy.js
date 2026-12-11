@@ -77,6 +77,12 @@ export async function resolveConnectionProxyConfig(
 
     const legacy = normalizeLegacyProxy(providerSpecificData);
 
+    // `strictProxy` is also a persisted connection-level setting (the provider
+    // update route stores it next to proxyPoolId), so an operator who saved it
+    // on the connection keeps isolation even when the pool carries no flag.
+    const explicitStrictProxy =
+      providerSpecificData?.strictProxy === true;
+
     // A strict pool must keep its guarantee even when the pool itself is not
     // usable (inactive, or saved without a url). Otherwise the unusable-pool
     // path below reports strictProxy:false and the request silently leaves
@@ -117,7 +123,7 @@ export async function resolveConnectionProxyConfig(
             connectionProxyUrl: "",
             connectionNoProxy: noProxy,
 
-            strictProxy: proxyPool.strictProxy === true,
+            strictProxy: proxyPool.strictProxy === true || explicitStrictProxy,
 
             vercelRelayUrl: proxyUrl, // Still mapped to vercelRelayUrl in the unified payload since they use the exact same header spec
           };
@@ -136,7 +142,7 @@ export async function resolveConnectionProxyConfig(
           connectionProxyUrl: proxyUrl,
           connectionNoProxy: noProxy,
 
-          strictProxy: proxyPool.strictProxy === true,
+          strictProxy: proxyPool.strictProxy === true || explicitStrictProxy,
         };
       }
     }
@@ -156,7 +162,7 @@ export async function resolveConnectionProxyConfig(
         proxyPoolId: proxyPoolId || null,
         proxyPool: null,
 
-        strictProxy: poolStrictProxy,
+        strictProxy: poolStrictProxy || explicitStrictProxy,
 
         ...legacy,
       };
@@ -173,7 +179,7 @@ export async function resolveConnectionProxyConfig(
       proxyPoolId: proxyPoolId || null,
       proxyPool: null,
 
-      strictProxy: poolStrictProxy,
+      strictProxy: poolStrictProxy || explicitStrictProxy,
 
       ...legacy,
     };
@@ -193,7 +199,9 @@ export async function resolveConnectionProxyConfig(
       connectionProxyUrl: "",
       connectionNoProxy: "",
 
-      strictProxy: false,
+      // Resolution failed, not the connection's request: an explicit
+      // connection-level strict flag still stands.
+      strictProxy: providerSpecificData?.strictProxy === true,
     };
   }
 }

@@ -8,6 +8,7 @@
 // path+query, body and now, and `x-signature` md5(ts + secret [+ body]).
 
 import { createHash } from "node:crypto";
+import { proxyAwareFetch } from "../utils/proxyFetch.js";
 import { getLeaseToken, isLeaseConnection } from "./minimaxCodeLease.js";
 
 const SIGN_SECRET = "I*7Cf%WZ#S&%1RlZJ&C2";
@@ -55,6 +56,18 @@ export function signedAccountRequest(site, path, { access, userID, body, now = D
 
 class AccountRefused extends Error {}
 
+/**
+ * Every request below carries the account's bearer, so it has to ride the
+ * caller's egress policy (usage route: the connection's own proxy, strictProxy
+ * honoured). Without a policy the ambient fetch stays in charge, so an
+ * unconfigured connection keeps exactly the official behaviour — and callers
+ * that inject a fetch (tests) keep working.
+ */
+function egressFetch(fetchImpl, proxyOptions) {
+  if (!proxyOptions) return fetchImpl;
+  return (url, init) => proxyAwareFetch(url, init, proxyOptions);
+}
+
 function checked(env, what) {
   const si = obj(env?.statusInfo);
   if (typeof si?.code === "number" && si.code !== 0) {
@@ -68,9 +81,9 @@ function checked(env, what) {
   return env;
 }
 
-async function accountCall(site, path, opts, what) {
+async function accountCall(site, path, opts, what, fetchImpl = fetch) {
   const { url, init } = signedAccountRequest(site, path, opts);
-  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(15000) });
+  const res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(15000) });
   if (res.status === 401 || res.status === 403) throw new AccountRefused(`${what}: the sign-in was refused (HTTP ${res.status})`);
   if (!res.ok) throw new Error(`${what}: HTTP ${res.status}`);
   let env;
@@ -82,8 +95,8 @@ async function accountCall(site, path, opts, what) {
 }
 
 /** Who the account is: realUserID, email, name (best-effort). */
-export async function getMiniMaxCodeIdentity(site, access) {
-  const env = await accountCall(site, "/v1/api/user/info", { access }, "account");
+export async function getMiniMaxCodeIdentity(site, access, fetchImpl = fetch) {
+  const env = await accountCall(site, "/v1/api/user/info", { access }, "account", fetchImpl);
   const d = obj(env.data);
   const u = obj(d?.userInfo) ?? obj(d?.user_info) ?? obj(env.userInfo) ?? obj(env.user_info);
   const id = str(u, "realUserID") ?? str(u, "real_user_id");
@@ -114,10 +127,10 @@ export function parseMembership(e) {
 }
 
 /** The account's plan and credits: its own workspace (type 0), then the membership API. */
-export async function getMiniMaxCodeMembership(site, access, userID) {
+export async function getMiniMaxCodeMembership(site, access, userID, fetchImpl = fetch) {
   let ws;
   try {
-    const env = await accountCall(site, "/matrix/api/v1/user/get_user_extra_info", { access, userID, body: {} }, "workspace");
+    const env = await accountCall(site, "/matrix/api/v1/user/get_user_extra_info", { access, userID, body: {} }, "workspace", fetchImpl);
     const list = Array.isArray(env.workspaces) ? env.workspaces : Array.isArray(env.data?.workspaces) ? env.data.workspaces : [];
     for (const w of list) {
       if (num(w?.workspace_type) !== 0) continue;
@@ -129,11 +142,11 @@ export async function getMiniMaxCodeMembership(site, access, userID) {
     }
   } catch (e) {
     if (e instanceof AccountRefused) throw e;
-    return parseMembership(await accountCall(site, "/matrix/api/v1/commerce/get_membership_info", { access, userID, body: {} }, "membership"));
+    return parseMembership(await accountCall(site, "/matrix/api/v1/commerce/get_membership_info", { access, userID, body: {} }, "membership", fetchImpl));
   }
   if (!ws) return {};
   try {
-    const m = parseMembership(await accountCall(site, "/matrix/api/v1/commerce/get_membership_info", { access, userID, body: { workspace_id: ws.id } }, "membership"));
+    const m = parseMembership(await accountCall(site, "/matrix/api/v1/commerce/get_membership_info", { access, userID, body: { workspace_id: ws.id } }, "membership", fetchImpl));
     const has = ws.m.hasTokenPlan === true || m.hasTokenPlan === true ? true : ws.m.hasTokenPlan === false || m.hasTokenPlan === false ? false : undefined;
     return { ...ws.m, ...m, ...(has !== undefined ? { hasTokenPlan: has } : {}), ...(ws.m.opGroupId || m.opGroupId ? { opGroupId: ws.m.opGroupId ?? m.opGroupId } : {}) };
   } catch (e) {
@@ -143,8 +156,8 @@ export async function getMiniMaxCodeMembership(site, access, userID) {
 }
 
 /** Read the M Plan's rate windows from coding_plan/remains (plain Bearer). */
-export async function getMiniMaxPlanWindows(site, access, group) {
-  const res = await fetch(`${site.platform}/v1/api/openplatform/coding_plan/remains`, {
+export async function getMiniMaxPlanWindows(site, access, group, fetchImpl = fetch) {
+  const res = await fetchImpl(`${site.platform}/v1/api/openplatform/coding_plan/remains`, {
     headers: { Accept: "application/json", Authorization: `Bearer ${access}`, ...(group ? { "X-Group-Id": group } : {}) },
     signal: AbortSignal.timeout(15000),
   });
@@ -200,8 +213,13 @@ export function parsePlanWindows(body) {
  * parseQuotaData; a refused sign-in becomes an auth-expired message so the
  * route force-refreshes and retries once.
  */
-export async function getMiniMaxCodeUsage(connection) {
+export async function getMiniMaxCodeUsage(connection, fetchImpl = fetch) {
   const site = SITES[connection.provider];
+  // The usage route hands the connection's egress policy over as
+  // `proxyOptions`; the signed account API and the plan-window read both carry
+  // the bearer, so they must not ignore it (a strict connection used to leave
+  // over the direct IP here).
+  const doFetch = egressFetch(fetchImpl, connection.proxyOptions);
   // Lease connections store no token — borrow one from the desktop broker;
   // if the app isn't running, usage falls back to the plain "not implemented"
   // message below instead of surfacing a broker error.
@@ -219,10 +237,10 @@ export async function getMiniMaxCodeUsage(connection) {
     let userID = str(connection.providerSpecificData || {}, "realUserID");
     let who = null;
     if (!userID) {
-      who = await getMiniMaxCodeIdentity(site, access);
+      who = await getMiniMaxCodeIdentity(site, access, doFetch);
       userID = who.realUserID;
     }
-    const m = await getMiniMaxCodeMembership(site, access, userID);
+    const m = await getMiniMaxCodeMembership(site, access, userID, doFetch);
 
     const quotas = {};
     if (m.balance !== undefined) {
@@ -236,7 +254,7 @@ export async function getMiniMaxCodeUsage(connection) {
     }
     if (m.hasTokenPlan && m.opGroupId) {
       try {
-        for (const w of await getMiniMaxPlanWindows(site, access, m.opGroupId)) {
+        for (const w of await getMiniMaxPlanWindows(site, access, m.opGroupId, doFetch)) {
           quotas[w.name] = w;
         }
       } catch (e) {

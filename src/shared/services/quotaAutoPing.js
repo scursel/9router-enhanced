@@ -8,6 +8,7 @@ import { getExecutor } from "open-sse/executors/index.js";
 import { CLAUDE_CLI_SPOOF_HEADERS } from "open-sse/providers/shared.js";
 import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { buildConnectionProxyPolicy, describeEgressError } from "@/lib/network/egressPolicy";
 import { refreshAndUpdateCredentials } from "@/app/api/usage/[connectionId]/route.js";
 import { QUOTA_AUTOPING_CONFIG } from "@/shared/constants/config";
 import { getDuePingSlot, normalizePingSchedule } from "@/shared/services/quotaPingSchedule";
@@ -97,16 +98,6 @@ function shouldPingForReset(providerConfig, cachedReset, resetAt, now) {
 function getConnectionSchedule(settings, providerConfig, connectionId) {
   const schedules = settings?.[providerConfig.settingsKey]?.schedules || {};
   return normalizePingSchedule(schedules[connectionId]);
-}
-
-function buildProxyOptions(cfg) {
-  return {
-    connectionProxyEnabled: cfg.connectionProxyEnabled === true,
-    connectionProxyUrl: cfg.connectionProxyUrl || "",
-    connectionNoProxy: cfg.connectionNoProxy || "",
-    vercelRelayUrl: cfg.vercelRelayUrl || "",
-    strictProxy: false,
-  };
 }
 
 async function sendClaudePing(connection, providerConfig, proxyOptions, deps) {
@@ -202,8 +193,12 @@ async function pingConnection(conn, provider, providerConfig, handler, deps, sta
   // Avoid hammering provider auth/quota endpoints if a ping failed recently.
   if (shouldSkipAfterFailure(state, key)) return;
 
-  const proxyCfg = await deps.resolveConnectionProxyConfig(conn.providerSpecificData);
-  const proxyOptions = buildProxyOptions(proxyCfg);
+  // A ping spends a real request on the account, so it follows the connection's
+  // egress policy: a strict pool keeps its isolation (no direct fallback, no env
+  // proxy, no TLS downgrade), a plain connection keeps the official behaviour.
+  const proxyOptions = buildConnectionProxyPolicy(
+    await deps.resolveConnectionProxyConfig(conn.providerSpecificData)
+  );
 
   let connection = conn;
   try {
@@ -211,7 +206,7 @@ async function pingConnection(conn, provider, providerConfig, handler, deps, sta
     connection = r.connection;
   } catch (e) {
     state.failureCache[key] = Date.now();
-    console.warn(`[AutoPing] ${provider}:${conn.id}: refresh failed: ${e.message}`);
+    console.warn(`[AutoPing] ${provider}:${conn.id}: refresh failed: ${describeEgressError(proxyOptions, e)}`);
     return;
   }
 

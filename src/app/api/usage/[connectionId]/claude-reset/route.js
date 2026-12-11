@@ -4,7 +4,7 @@ import "open-sse/index.js";
 import { getProviderConnectionById, updateProviderConnection } from "@/lib/localDb";
 import { consumeClaudeResetGrant } from "open-sse/services/usage.js";
 import { buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
-import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { resolveConnectionProxyPolicy } from "@/lib/network/egressPolicy";
 import { refreshAndUpdateCredentials } from "../route.js";
 
 // Spend one free Claude "limit reset" grant (irreversible)
@@ -19,14 +19,11 @@ export async function POST(request, { params }) {
       return Response.json({ error: "Limit reset is only available for Claude OAuth connections." }, { status: 400 });
     }
 
-    const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData);
-    const proxyOptions = {
-      connectionProxyEnabled: proxyConfig.connectionProxyEnabled === true,
-      connectionProxyUrl: proxyConfig.connectionProxyUrl || "",
-      connectionNoProxy: proxyConfig.connectionNoProxy || "",
-      vercelRelayUrl: proxyConfig.vercelRelayUrl || "",
-      strictProxy: false,
-    };
+    // Spending a grant is irreversible and carries the OAuth bearer, so the
+    // refresh and the reset call ride the connection's own egress policy: a
+    // strict pool stays strict here, a plain connection keeps the official
+    // fail-open behaviour.
+    const proxyOptions = await resolveConnectionProxyPolicy(connection.providerSpecificData);
 
     ({ connection } = await refreshAndUpdateCredentials(connection, false, proxyOptions));
     const result = await consumeClaudeResetGrant(connection.accessToken, grantId, proxyOptions);

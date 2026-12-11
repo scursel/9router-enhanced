@@ -6,9 +6,11 @@
 //      a dead proxy returns an error and never issues a direct request;
 //   2. the Claude usage probe rides a relay and enforces the https-only guard,
 //      so a relay-configured deployment never dials api.anthropic.com;
-//   3. the Claude OAuth lock probe resolves the connection's proxy config and
-//      hands it to both the refresh and the usage read (fork policy: probe and
-//      refresh paths fail open to direct — pinned so a change is deliberate);
+//   3. the Claude OAuth lock probe resolves the connection's egress policy and
+//      hands it to both the refresh and the usage read, keeping an explicitly
+//      configured isolation (strictProxy/strictTls/disableEnvFallback/log
+//      suppression) while a connection that never asked for isolation keeps the
+//      official fail-open recovery behaviour;
 //   4. a probe that cannot prove capacity keeps the model lock.
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockRootUndiciFetch } from "../helpers/undiciFetchMock.js";
@@ -123,11 +125,47 @@ describe("v0.6.1 usage probes and refresh keep the connection's egress policy", 
     expect(usageMock.getClaudeUsage.mock.calls[0][1]).toMatchObject({
       connectionProxyEnabled: true,
       connectionProxyUrl: PROXY,
-      // Fork policy for refresh/probe paths: a probe may fail open to direct.
+      // No isolation was configured on this connection, so the official
+      // recovery behaviour stands: a failed proxy may fall back to direct.
       strictProxy: false,
     });
+    expect(usageMock.getClaudeUsage.mock.calls[0][1].disableEnvFallback).toBeUndefined();
     expect(recovery.refreshed[0].proxyOptions).toMatchObject({ connectionProxyUrl: PROXY });
     expect(recovery.updates[0].patch.testStatus).toBe("active");
+  });
+
+  it("keeps an explicitly configured isolation on the Claude lock probe", async () => {
+    const { recoverClaudeRateLimitLocks } = await import("../../src/sse/services/claudeQuotaRecovery.js");
+
+    recovery.connections = [{
+      id: "conn-claude-strict",
+      provider: "claude",
+      authType: "oauth",
+      isActive: true,
+      errorCode: 429,
+      "modelLock_claude-opus-4-7": new Date(Date.now() + 3_600_000).toISOString(),
+      accessToken: "fake-access-token-strict",
+      // Persisted connection-level isolation (stored next to proxyPoolId by the
+      // provider update route).
+      providerSpecificData: { connectionProxyEnabled: true, connectionProxyUrl: PROXY, strictProxy: true },
+    }];
+
+    expect(await recoverClaudeRateLimitLocks("claude", "claude-opus-4-7")).toBe(true);
+
+    // Refresh and usage read get the same complete policy: no direct fallback,
+    // no env proxy, no insecure-TLS downgrade, and no transport detail in logs.
+    for (const policy of [recovery.refreshed[0].proxyOptions, usageMock.getClaudeUsage.mock.calls[0][1]]) {
+      expect(policy).toMatchObject({
+        connectionProxyEnabled: true,
+        connectionProxyUrl: PROXY,
+        strictProxy: true,
+        disableEnvFallback: true,
+        suppressErrorLogs: true,
+        strictTls: true,
+        proxyIntended: true,
+        unresolvedRequiredProxy: false,
+      });
+    }
   });
 
   it("a probe that cannot prove capacity keeps the lock", async () => {

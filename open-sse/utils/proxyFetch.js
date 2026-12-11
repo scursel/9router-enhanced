@@ -402,7 +402,11 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
     const dispatcher = await getDispatcher(proxyUrl, false, forceFreshSocket);
     return await rawFetch(url, { ...options, dispatcher });
   } catch (err) {
-    const isStrictSsl = options.strictTls === true || process.env.STRICT_SSL === "true" || process.env.STRICT_SSL === "1";
+    // strictTls may ride the caller's policy as well as the request: probe and
+    // reset paths carry a bearer token and pin it on the policy they hand to
+    // every hop, so honouring only `options` would still let their retry
+    // downgrade to an unverified TLS connection.
+    const isStrictSsl = options.strictTls === true || proxyOptions?.strictTls === true || process.env.STRICT_SSL === "true" || process.env.STRICT_SSL === "1";
     if (!isStrictSsl && isTlsCertError(err)) {
       if (!isBodyReplaySafe(options.body)) {
         throw err;
