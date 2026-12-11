@@ -24,6 +24,7 @@ import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { aggregateComboCapabilities, capabilitiesFromServiceKind, resolveComboOutputPolicy, getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getCatalogCost, getCatalogLifecycle } from "open-sse/providers/catalogOverride.js";
 import { makeComboMemberResolver } from "@/shared/utils/comboMemberResolver";
@@ -76,7 +77,21 @@ const ALIAS_TO_PROVIDER_ID = {
 const LIVE_TIER_PROVIDERS = new Set(["qoder", "qoder-cn"]);
 
 const LIVE_MODEL_RESOLVERS = {
-  minimax: (conn) => resolveMiniMaxModels(conn),
+  minimax: async (conn) => {
+    const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+    const policy = {
+      connectionProxyEnabled: proxy.connectionProxyEnabled === true,
+      connectionProxyUrl: proxy.connectionProxyUrl || "",
+      connectionNoProxy: proxy.connectionNoProxy || "",
+      vercelRelayUrl: proxy.vercelRelayUrl || "",
+      strictProxy: proxy.strictProxy === true,
+    };
+    const isolated = policy.connectionProxyEnabled || policy.connectionProxyUrl
+      || policy.vercelRelayUrl || policy.strictProxy;
+    return isolated
+      ? resolveMiniMaxModels(conn, proxyAwareFetch, policy)
+      : resolveMiniMaxModels(conn);
+  },
   opencode: async (conn) => {
     try {
       const res = await fetch("https://opencode.ai/zen/v1/models", {

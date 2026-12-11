@@ -32,12 +32,14 @@ describe("MiniMax live discovery", () => {
     }));
     const conn = connection("merge");
     const result = await resolveMiniMaxModels(conn, fetchImpl);
+    // The third argument is the caller's proxy policy (null when the caller has
+    // none) — the fork routes discovery through the connection's egress policy.
     expect(fetchImpl).toHaveBeenCalledWith(OPENAI, expect.objectContaining({
       headers: { Authorization: "Bearer fixture-merge" }, redirect: "error",
-    }));
+    }), null);
     expect(fetchImpl).toHaveBeenCalledWith(ANTHROPIC, expect.objectContaining({
       headers: { "x-api-key": "fixture-merge", "anthropic-version": "2023-06-01" },
-    }));
+    }), null);
     expect(result.models.filter(({ id }) => id === "MiniMax-M3.1-Flash")).toEqual([
       { id: "MiniMax-M3.1-Flash", name: "M3.1 Flash" },
     ]);

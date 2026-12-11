@@ -5,13 +5,13 @@ const TTL_MS = 10 * 60 * 1000;
 const MAX_ACCOUNTS = 128;
 const cache = new Map();
 
-async function fetchModels(url, headers, fetchImpl) {
+async function fetchModels(url, headers, fetchImpl, proxyOptions) {
   try {
     const response = await fetchImpl(url, {
       headers,
       redirect: "error",
       signal: AbortSignal.timeout(5000),
-    });
+    }, proxyOptions);
     if (!response.ok) return null;
     const { data } = await response.json();
     if (!Array.isArray(data)) return null;
@@ -22,21 +22,36 @@ async function fetchModels(url, headers, fetchImpl) {
   }
 }
 
-export async function resolveMiniMaxModels(connection, fetchImpl = fetch) {
+/**
+ * Live MiniMax model list.
+ *
+ * `fetchImpl` + `proxyOptions` are the connection's own egress policy: the
+ * discovery request carries the MiniMax key, so a connection that isolates its
+ * traffic must not reach api.minimax.io from the direct IP. Callers with a
+ * configured proxy hand in proxyAwareFetch and the policy (a failed proxy then
+ * fails closed under strictProxy); callers without one keep the ambient fetch,
+ * which is already the env-proxied global.
+ */
+export async function resolveMiniMaxModels(connection, fetchImpl = fetch, proxyOptions = null) {
   const key = connection?.apiKey;
   if (!key) return null;
-  const fingerprint = createHash("sha256").update(key).digest("hex");
+  // The proxy policy is part of the cache identity: two connections may share a
+  // key while requiring different egress.
+  const proxyTag = proxyOptions
+    ? `${proxyOptions.connectionProxyUrl || ""}|${proxyOptions.vercelRelayUrl || ""}|${proxyOptions.strictProxy ? 1 : 0}|${proxyOptions.disableEnvFallback ? 1 : 0}`
+    : "";
+  const fingerprint = createHash("sha256").update(`${key}\u0000${proxyTag}`).digest("hex");
   const previous = cache.get(fingerprint);
   if (previous?.pending) return previous.pending;
   if (previous?.expiresAt > Date.now()) return previous.result;
 
   const pending = (async () => {
     const [openai, anthropic] = await Promise.all([
-      fetchModels("https://api.minimax.io/v1/models", { Authorization: `Bearer ${key}` }, fetchImpl),
+      fetchModels("https://api.minimax.io/v1/models", { Authorization: `Bearer ${key}` }, fetchImpl, proxyOptions),
       fetchModels("https://api.minimax.io/anthropic/v1/models", {
         "x-api-key": key,
         "anthropic-version": "2023-06-01",
-      }, fetchImpl),
+      }, fetchImpl, proxyOptions),
     ]);
     const lists = {
       openai: openai ?? previous?.lists?.openai,

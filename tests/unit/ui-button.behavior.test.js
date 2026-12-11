@@ -53,10 +53,14 @@ describe("Button rendered behavior (a11y)", () => {
     expect(spinner.textContent.trim()).toBe("progress_activity");
   });
 
-  it("keeps the keyboard focus-visible ring classes", () => {
+  it("stays focusable and never cancels the global focus ring", () => {
     render(<Button>Save</Button>);
 
-    expect(screen.getByRole("button").className).toContain("focus-visible:ring-2");
-    expect(screen.getByRole("button").className).toContain("focus-visible:outline-none");
+    const button = screen.getByRole("button");
+    // The ring itself lives in globals.css (:where(...):focus-visible); the
+    // component must keep the native button semantics so the rule applies.
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.tabIndex).toBeGreaterThanOrEqual(0);
+    expect(button.className).not.toContain("focus-visible:outline-none");
   });
 });

@@ -23,8 +23,11 @@ describe("Codex settings refresh", () => {
   it("keeps an unmatched active URL in the custom endpoint slot", async () => {
     const selectorSource = await readSource("../../src/app/(dashboard)/dashboard/cli-tools/components/BaseUrlSelect.js");
 
-    expect(selectorSource).toContain("if (current) {");
-    expect(selectorSource).toContain("setCustomInput(current);");
-    expect(selectorSource).toContain("onChange(current);");
+    // v0.6.1 rewrote the selector around a `currentUrl` prop; the behaviour this
+    // test protects is unchanged: an active URL that matches no preset is still
+    // adopted verbatim instead of falling back to the first option.
+    expect(selectorSource).toContain("if (!currentUrl) return;");
+    expect(selectorSource).toContain("onChange(match ? match.url : desired);");
+    expect(selectorSource).toContain("if (normalizeUrl(value, withV1) === desired) return;");
   });
 });

@@ -11,6 +11,7 @@ import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels } from "open-sse/services/qoderModels.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveClineModels, resolveClinepassModels } from "open-sse/services/clinepassModels.js";
@@ -338,9 +339,24 @@ const PROVIDER_MODELS_CONFIG = {
     },
   },
   minimax: {
-    customResolver: async (conn) => (await resolveMiniMaxModels(conn)) ?? {
-      models: getStaticProviderModels("minimax"),
-      warning: "MiniMax returned no live models; falling back to static catalog.",
+    customResolver: async (conn) => {
+      const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
+      const policy = {
+        connectionProxyEnabled: proxy.connectionProxyEnabled === true,
+        connectionProxyUrl: proxy.connectionProxyUrl || "",
+        connectionNoProxy: proxy.connectionNoProxy || "",
+        vercelRelayUrl: proxy.vercelRelayUrl || "",
+        strictProxy: proxy.strictProxy === true,
+      };
+      const isolated = policy.connectionProxyEnabled || policy.connectionProxyUrl
+        || policy.vercelRelayUrl || policy.strictProxy;
+      const live = isolated
+        ? await resolveMiniMaxModels(conn, proxyAwareFetch, policy)
+        : await resolveMiniMaxModels(conn);
+      return live ?? {
+        models: getStaticProviderModels("minimax"),
+        warning: "MiniMax returned no live models; falling back to static catalog.",
+      };
     },
   },
   anthropic: {
