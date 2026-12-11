@@ -77,11 +77,15 @@ export async function resolveConnectionProxyConfig(
 
     const legacy = normalizeLegacyProxy(providerSpecificData);
 
-    // `strictProxy` is also a persisted connection-level setting (the provider
-    // update route stores it next to proxyPoolId), so an operator who saved it
-    // on the connection keeps isolation even when the pool carries no flag.
+    // `strictProxy` and `vercelRelayUrl` are also persisted connection-level
+    // settings (the provider update route stores them next to proxyPoolId), so
+    // an operator who saved isolation on the connection keeps it — and the
+    // relay they configured — even when no pool carries it.
     const explicitStrictProxy =
       providerSpecificData?.strictProxy === true;
+    const explicitRelayUrl = normalizeString(
+      providerSpecificData?.vercelRelayUrl
+    );
 
     // A strict pool must keep its guarantee even when the pool itself is not
     // usable (inactive, or saved without a url). Otherwise the unusable-pool
@@ -164,6 +168,8 @@ export async function resolveConnectionProxyConfig(
 
         strictProxy: poolStrictProxy || explicitStrictProxy,
 
+        ...(explicitRelayUrl ? { vercelRelayUrl: explicitRelayUrl } : {}),
+
         ...legacy,
       };
     }
@@ -180,6 +186,8 @@ export async function resolveConnectionProxyConfig(
       proxyPool: null,
 
       strictProxy: poolStrictProxy || explicitStrictProxy,
+
+      ...(explicitRelayUrl ? { vercelRelayUrl: explicitRelayUrl } : {}),
 
       ...legacy,
     };

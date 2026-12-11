@@ -24,6 +24,7 @@
 //   9. Codex lock recovery: strict probe fails closed and keeps the lock;
 //  10. MiniMax Code quota query: strict policy honoured;
 //  11. a strict policy never downgrades TLS (no insecure retry);
+//  11b. a strict connection never rides a plaintext relay (refused before egress);
 //  12. describeEgressError redacts the proxy for a suppressing policy.
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockRootUndiciFetch } from "../helpers/undiciFetchMock.js";
@@ -330,6 +331,18 @@ describe("probe/reset paths keep the connection's egress policy", () => {
     expect(String(usage.message || "")).toMatch(/strictProxy|proxy/i);
     expect(credentialCalls(fetchMock).length).toBeGreaterThan(0);
     expect(directCalls(fetchMock)).toBe(0);
+  });
+
+  it("refuses a plaintext relay for a strict connection before any egress", async () => {
+    db.connection = minimaxConnection({ vercelRelayUrl: "http://relay.example.test/proxy", strictProxy: true });
+    const fetchMock = vi.fn(async () => jsonResponse(MINIMAX_QUOTA));
+    fetchState.impl = fetchMock;
+
+    const GET = await loadUsageRoute();
+    const body = await (await callUsage(GET)).json();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(String(body.message || body.error)).toMatch(/HTTPS relay/i);
   });
 
   it("never downgrades TLS on a strict probe", async () => {
