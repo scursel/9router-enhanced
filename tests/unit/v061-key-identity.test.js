@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
   getSettings: vi.fn(),
   saveRequestUsage: vi.fn(async () => {}),
 }));
-const fx = vi.hoisted(() => ({ keys: {} }));
+const fx = vi.hoisted(() => ({ keys: {}, lookups: [] }));
 
 vi.mock("@/lib/localDb", () => ({
   getSettings: mocks.getSettings,
@@ -34,7 +34,7 @@ vi.mock("@/lib/localDb", () => ({
 vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => ({}) }));
 vi.mock("@/lib/db/repos/combosRepo.js", () => ({ getCombos: async () => [] }));
 vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({
-  getApiKeyByKey: async (k) => fx.keys[k] || null,
+  getApiKeyByKey: async (k) => { fx.lookups.push(k); return fx.keys[k] || null; },
   getApiKeyPeriodUsage: async () => ({ cost: 0, tokens: 0 }),
 }));
 vi.mock("@/lib/usageDb.js", () => ({ saveRequestUsage: mocks.saveRequestUsage }));
@@ -85,12 +85,13 @@ vi.mock("open-sse/handlers/embeddingsCore.js", () => ({
 }));
 
 const { extractClientKey, normalizeClientKey } = await import("../../src/shared/utils/clientKey.js");
-const { extractClientApiKey } = await import("../../src/sse/services/keyAccess.js");
+const { extractClientApiKey, getKeyAccessContext } = await import("../../src/sse/services/keyAccess.js");
 const guard = await import("../../src/dashboardGuard.js");
 const { handleChat } = await import("../../src/sse/handlers/chat.js");
 const { handleTts } = await import("../../src/sse/handlers/tts.js");
 const { handleEmbeddings } = await import("../../src/sse/handlers/embeddings.js");
 const { handleVideoCreate } = await import("../../src/sse/handlers/videoGeneration.js");
+const geminiRoute = await import("../../src/app/api/v1beta/models/[...path]/route.js");
 
 const enc = new TextEncoder();
 const sse = (frames) => new Response(new ReadableStream({
@@ -99,6 +100,24 @@ const sse = (frames) => new Response(new ReadableStream({
 
 const GOOG_KEY = "sk-goog-identity";
 const QUERY_KEY = "sk-query-identity";
+const API_KEY_HEADER_KEY = "sk-api-key-side";
+
+const AUDIO_BODY = {
+  contents: [{ parts: [{ text: "Say hello" }] }],
+  generationConfig: { responseModalities: ["AUDIO"] },
+};
+
+// Gemini-native audio call: the route answers Google directly, so it is the one
+// entry point whose access/limit gate and usage row are computed separately.
+const geminiAudio = (modelPath, headers = {}) => geminiRoute.POST(
+  new Request(`https://router.test/v1beta/models/${modelPath}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(AUDIO_BODY),
+  }),
+  // Route params never carry the query string (the URL does).
+  { params: Promise.resolve({ path: [modelPath.split("?")[0]] }) },
+);
 
 // recordModalityUsage persists on a microtask (fire-and-forget by design), so
 // assertions about its row need one tick.
@@ -115,7 +134,9 @@ beforeEach(() => {
   fx.keys = {
     [GOOG_KEY]: { id: "g", name: "goog", isActive: true, access: { restricted: false, allow: [] } },
     [QUERY_KEY]: { id: "q", name: "query", isActive: true, access: { restricted: false, allow: [] } },
+    [API_KEY_HEADER_KEY]: { id: "a", name: "api-key-side", isActive: true, access: { restricted: false, allow: [] } },
   };
+  fx.lookups.length = 0;
   mocks.getSettings.mockResolvedValue({ requireApiKey: false, comboStrategy: "fallback" });
   mocks.getProviderCredentials.mockResolvedValue({ connectionId: "conn-1", connectionName: "mock" });
   mocks.handleChatCore.mockImplementation(async () => ({
@@ -156,6 +177,30 @@ describe("one client-key identity for the check and the usage row", () => {
       // The guard's helper is the same function (exported for its tests).
       expect(guard.__testing?.extractApiKey?.(request) ?? canonical).toBe(canonical);
     }
+  });
+
+  it("lets a route hand its resolved identity to the gate instead of re-extracting", async () => {
+    // A request carrying two accepted presentations: the canonical reader picks
+    // x-api-key, so a route that bills x-goog-api-key can hand that identity in
+    // and the limit check follows it. Without the option the gate keeps its
+    // historical canonical precedence.
+    const request = headersOnly({
+      headers: { "x-api-key": "sk-api-key-side", "x-goog-api-key": GOOG_KEY },
+      query: `?key=${QUERY_KEY}`,
+    });
+
+    fx.lookups.length = 0;
+    await getKeyAccessContext(request);
+    expect(fx.lookups).toEqual(["sk-api-key-side"]);
+
+    fx.lookups.length = 0;
+    await getKeyAccessContext(request, { apiKey: GOOG_KEY });
+    expect(fx.lookups).toEqual([GOOG_KEY]);
+
+    // An explicit "no key" is honoured too (unrestricted, no lookup).
+    fx.lookups.length = 0;
+    expect(await getKeyAccessContext(request, { apiKey: null })).toBeNull();
+    expect(fx.lookups).toEqual([]);
   });
 
   it("files chat usage under an x-goog-api-key identity instead of no key", async () => {
@@ -200,6 +245,47 @@ describe("one client-key identity for the check and the usage row", () => {
     await flush();
     const row = mocks.saveRequestUsage.mock.calls.map(([r]) => r).find((r) => r?.model === "grok-imagine-video");
     expect(row?.apiKey).toBe(QUERY_KEY);
+  });
+
+  it("checks and bills the same key on the Gemini-native audio route when several are presented", async () => {
+    mocks.getProviderCredentials.mockResolvedValue({
+      apiKey: "real-gemini-key",
+      connectionId: "gemini-conn",
+      connectionName: "Gemini",
+      providerSpecificData: {},
+    });
+    global.fetch = vi.fn(async () => Response.json({
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16", data: "AAAA" } }] } }],
+      usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 4, totalTokenCount: 7 },
+    }));
+
+    // Three accepted presentations at once. The access/limit gate has always
+    // used the canonical precedence (x-api-key first), so that is the identity
+    // the usage row must carry — the route used to prefer x-goog-api-key here
+    // and could check one key while billing another.
+    const res = await geminiAudio(
+      "gemini-2.5-flash-preview-tts:generateContent?key=" + QUERY_KEY,
+      { "x-api-key": API_KEY_HEADER_KEY, "x-goog-api-key": GOOG_KEY },
+    );
+    expect(res.status).toBe(200);
+    await flush();
+
+    expect(fx.lookups).toEqual([API_KEY_HEADER_KEY]);
+    const row = mocks.saveRequestUsage.mock.calls.at(-1)?.[0];
+    expect(row?.apiKey).toBe(API_KEY_HEADER_KEY);
+    expect(row?.tokens).toEqual({ prompt_tokens: 3, completion_tokens: 4 });
+  });
+
+  it("keeps the Gemini-native auth rule narrow: x-api-key alone does not authenticate", async () => {
+    mocks.getSettings.mockResolvedValue({ requireApiKey: true });
+    global.fetch = vi.fn(async () => Response.json({ candidates: [] }));
+
+    // Authentication still reads Bearer / x-goog-api-key / ?key= on this
+    // route; the accounting identity must never widen it.
+    const res = await geminiAudio("gemini-2.5-flash-preview-tts:generateContent", { "x-api-key": API_KEY_HEADER_KEY });
+    expect(res.status).toBe(401);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(mocks.saveRequestUsage).not.toHaveBeenCalled();
   });
 
   it("does not widen authentication: requireApiKey still demands Bearer or x-api-key", async () => {

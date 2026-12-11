@@ -253,16 +253,22 @@ async function forwardGeminiNativeRequest(request, body, model, action) {
 
   // This path answers Gemini directly (no handleChat), so it used to check the
   // key and then write nothing: paid TTS/audio calls were invisible to usage,
-  // to the per-key limits and to the dashboard. One row per answered request,
-  // under the same key identity the checks above used.
-  const usageApiKey = extractGeminiClientApiKey(request) || extractClientKey(request);
+  // to the per-key limits and to the dashboard.
+  //
+  // ONE identity for both: the per-key access/limit gate below checks it and
+  // the usage row is filed under it. Authentication keeps its own narrower rule
+  // (validateGeminiNativeClientKey reads Bearer / x-goog-api-key / ?key=, never
+  // x-api-key), so this is the canonical reader, not a re-extraction with
+  // another precedence — otherwise a request carrying two accepted
+  // presentations would be checked on one key and accounted on the other.
+  const clientKey = extractClientKey(request);
   const usageEndpoint = new URL(request.url).pathname;
   const recordUsage = (response, connectionId) => withModalityUsage(response, {
     provider: "gemini",
     model: normalizeGeminiNativeModel(model),
     endpoint: usageEndpoint,
     connectionId,
-    apiKey: usageApiKey,
+    apiKey: clientKey,
     fromPayload: (payload) => geminiUsageToTokens(payload?.usageMetadata),
     // An audio generation is billed per request; when the upstream reports no
     // usageMetadata the row still exists, with the tokens we know (zero) and
@@ -277,7 +283,14 @@ async function forwardGeminiNativeRequest(request, body, model, action) {
 
   // Per-key access control: this path calls Gemini directly (not via handleChat),
   // so restricted keys are checked here, before any credential lookup.
-  const keyAccessDenied = await enforceKeyAccessResolved(await getKeyAccessContext(request), model, "gemini", modelId);
+  // Same identity the usage row uses (resolved above), so the key that is
+  // checked can never differ from the key that is billed.
+  const keyAccessDenied = await enforceKeyAccessResolved(
+    await getKeyAccessContext(request, { apiKey: clientKey }),
+    model,
+    "gemini",
+    modelId,
+  );
   if (keyAccessDenied) return keyAccessDenied;
   const excludeConnectionIds = new Set();
   const bodyText = JSON.stringify(body);
