@@ -11,7 +11,11 @@
 //      the frame that carries usageMetadata;
 //   4. an SSE answer without usage still records one request row;
 //   5. a cancelled stream records once, as "cancelled";
-//   6. the row carries the client-key identity the checks resolved;
+//   6. with requireApiKey on, authentication, permission and the row are ONE
+//      identity: the accepted Gemini presentations are preserved, an x-api-key
+//      alone is still refused, and a request whose accepted key differs from
+//      the canonical (x-api-key) identity is refused instead of being billed to
+//      a key that was never authenticated;
 //   7. an upstream error terminal for the request writes no success row;
 //   8. geminiUsageToTokens maps the provider fields without inventing tokens;
 //   9. a body above JSON_PARSE_MAX_CHARS still yields the reported
@@ -28,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   markAccountUnavailable: vi.fn(),
   clearAccountError: vi.fn(),
   saveRequestUsage: vi.fn(async () => {}),
+  getApiKeyByKey: vi.fn(async () => null),
 }));
 
 vi.mock("@/sse/handlers/chat.js", () => ({ handleChat: mocks.handleChat }));
@@ -40,7 +45,7 @@ vi.mock("@/sse/services/auth.js", () => ({
 vi.mock("@/lib/localDb", () => ({ getSettings: mocks.getSettings }));
 vi.mock("@/lib/usageDb.js", () => ({ saveRequestUsage: mocks.saveRequestUsage }));
 vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({
-  getApiKeyByKey: async () => null,
+  getApiKeyByKey: mocks.getApiKeyByKey,
   getApiKeyPeriodUsage: async () => ({ cost: 0, tokens: 0 }),
 }));
 
@@ -82,6 +87,8 @@ const rows = () => mocks.saveRequestUsage.mock.calls.map(([row]) => row);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.getApiKeyByKey.mockReset();
+  mocks.getApiKeyByKey.mockResolvedValue(null);
   mocks.getSettings.mockResolvedValue({ requireApiKey: true });
   mocks.isValidApiKey.mockResolvedValue(true);
   mocks.getProviderCredentials.mockResolvedValue({
@@ -286,6 +293,123 @@ describe("Gemini-native audio records usage once per request", () => {
       tokens: { prompt_tokens: 0, completion_tokens: 0 },
       status: "success",
     });
+  });
+
+  it("authenticates and bills the accepted Gemini presentations unchanged", async () => {
+    const shapes = [
+      { headers: { Authorization: "Bearer bearer-key" }, key: "bearer-key" },
+      { headers: { "x-goog-api-key": "goog-key" }, key: "goog-key" },
+      { query: "?key=query-key", key: "query-key" },
+      // Surrounding whitespace is normalized once, so auth and billing still
+      // see the same string.
+      { headers: { "x-goog-api-key": "  padded-key  " }, key: "padded-key" },
+    ];
+    const checked = [];
+    mocks.getApiKeyByKey.mockImplementation(async (key) => {
+      checked.push(key);
+      return { id: "k", name: "k", isActive: true, access: { restricted: false, allow: [] } };
+    });
+    global.fetch = vi.fn(async () => json({
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16", data: "AAAA" } }] } }],
+      usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 3, totalTokenCount: 5 },
+    }));
+
+    for (const shape of shapes) {
+      mocks.saveRequestUsage.mockClear();
+      checked.length = 0;
+      const res = await call(
+        `gemini-2.5-flash-preview-tts:generateContent${shape.query || ""}`,
+        shape.headers || {},
+      );
+      expect(res.status).toBe(200);
+      await flush();
+      // Same identity in the gate and in the row.
+      expect(checked).toEqual([shape.key]);
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0].apiKey).toBe(shape.key);
+    }
+  });
+
+  it("refuses divergent accepted and canonical keys instead of billing an unauthenticated one", async () => {
+    const checked = [];
+    mocks.getApiKeyByKey.mockImplementation(async (key) => {
+      checked.push(key);
+      return { id: "canonical", name: "canonical", isActive: true, access: { restricted: false, allow: [] } };
+    });
+    // The narrow reader validates x-goog-api-key; the canonical one (which the
+    // gate and the row use) would answer x-api-key.
+    mocks.isValidApiKey.mockResolvedValue(true);
+    global.fetch = vi.fn(async () => json({ candidates: [] }));
+
+    for (const headers of [
+      { "x-api-key": "canonical-key", "x-goog-api-key": "accepted-key" },
+      { "x-api-key": "canonical-key" },
+    ]) {
+      checked.length = 0;
+      mocks.saveRequestUsage.mockClear();
+      const res = await call("gemini-2.5-flash-preview-tts:generateContent", headers);
+      const body = await res.json();
+
+      expect(res.status).toBe(401);
+      expect(global.fetch).not.toHaveBeenCalled();
+      // Nothing was looked up, nothing was billed.
+      expect(checked).toEqual([]);
+      expect(rows()).toHaveLength(0);
+      if (headers["x-goog-api-key"]) {
+        expect(String(body.error?.message)).toMatch(/Conflicting API keys/i);
+      } else {
+        expect(String(body.error?.message)).toMatch(/Missing API key/i);
+      }
+    }
+  });
+
+  it("accepts the same key presented twice (no false conflict)", async () => {
+    const checked = [];
+    mocks.getApiKeyByKey.mockImplementation(async (key) => {
+      checked.push(key);
+      return { id: "k", name: "k", isActive: true, access: { restricted: false, allow: [] } };
+    });
+    global.fetch = vi.fn(async () => json({
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16", data: "AAAA" } }] } }],
+      usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 4, totalTokenCount: 7 },
+    }));
+
+    const res = await call(
+      "gemini-2.5-flash-preview-tts:generateContent?key=same-key",
+      { "x-api-key": "same-key", "x-goog-api-key": "same-key" },
+    );
+    expect(res.status).toBe(200);
+    await flush();
+
+    expect(checked).toEqual(["same-key"]);
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].apiKey).toBe("same-key");
+  });
+
+  it("keeps the canonical key as the only identity when requireApiKey is off", async () => {
+    mocks.getSettings.mockResolvedValue({ requireApiKey: false });
+    const checked = [];
+    mocks.getApiKeyByKey.mockImplementation(async (key) => {
+      checked.push(key);
+      return { id: "k", name: "k", isActive: true, access: { restricted: false, allow: [] } };
+    });
+    global.fetch = vi.fn(async () => json({
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16", data: "AAAA" } }] } }],
+      usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+    }));
+
+    // Nothing is authenticated in this mode (the guard covers remote callers),
+    // so the gate and the row both use the canonical key rather than diverging.
+    const res = await call(
+      "gemini-2.5-flash-preview-tts:generateContent",
+      { "x-api-key": "canonical-key", "x-goog-api-key": "accepted-key" },
+    );
+    expect(res.status).toBe(200);
+    await flush();
+
+    expect(checked).toEqual(["canonical-key"]);
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].apiKey).toBe("canonical-key");
   });
 
   it("maps usageMetadata without inventing tokens", () => {

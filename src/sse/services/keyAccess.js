@@ -90,17 +90,9 @@ export async function checkKeyLimits(record, now = new Date()) {
  * that is neither expired nor over its limit). `denied` is the limit Response
  * every enforce* gate returns first. Keys are only authenticated elsewhere
  * (middleware / requireApiKey); this decides what an identified key may call.
- *
- * `options.apiKey` lets a route hand in the identity it already resolved (and
- * will file the usage row under) instead of extracting it a second time: when a
- * request carries more than one accepted presentation, two extractions can pick
- * different keys — a limit check on one key and accounting on another.
- * @param {{ apiKey?: string|null }} [options]
  */
-export async function getKeyAccessContext(request, options = undefined) {
-  const apiKey = options && Object.prototype.hasOwnProperty.call(options, "apiKey")
-    ? options.apiKey
-    : extractClientApiKey(request);
+export async function getKeyAccessContext(request) {
+  const apiKey = extractClientApiKey(request);
   if (!apiKey) return null;
   const record = await getApiKeyByKey(apiKey);
   if (!record) return null;

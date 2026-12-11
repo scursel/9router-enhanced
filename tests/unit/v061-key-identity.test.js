@@ -85,7 +85,7 @@ vi.mock("open-sse/handlers/embeddingsCore.js", () => ({
 }));
 
 const { extractClientKey, normalizeClientKey } = await import("../../src/shared/utils/clientKey.js");
-const { extractClientApiKey, getKeyAccessContext } = await import("../../src/sse/services/keyAccess.js");
+const { extractClientApiKey } = await import("../../src/sse/services/keyAccess.js");
 const guard = await import("../../src/dashboardGuard.js");
 const { handleChat } = await import("../../src/sse/handlers/chat.js");
 const { handleTts } = await import("../../src/sse/handlers/tts.js");
@@ -179,30 +179,6 @@ describe("one client-key identity for the check and the usage row", () => {
     }
   });
 
-  it("lets a route hand its resolved identity to the gate instead of re-extracting", async () => {
-    // A request carrying two accepted presentations: the canonical reader picks
-    // x-api-key, so a route that bills x-goog-api-key can hand that identity in
-    // and the limit check follows it. Without the option the gate keeps its
-    // historical canonical precedence.
-    const request = headersOnly({
-      headers: { "x-api-key": "sk-api-key-side", "x-goog-api-key": GOOG_KEY },
-      query: `?key=${QUERY_KEY}`,
-    });
-
-    fx.lookups.length = 0;
-    await getKeyAccessContext(request);
-    expect(fx.lookups).toEqual(["sk-api-key-side"]);
-
-    fx.lookups.length = 0;
-    await getKeyAccessContext(request, { apiKey: GOOG_KEY });
-    expect(fx.lookups).toEqual([GOOG_KEY]);
-
-    // An explicit "no key" is honoured too (unrestricted, no lookup).
-    fx.lookups.length = 0;
-    expect(await getKeyAccessContext(request, { apiKey: null })).toBeNull();
-    expect(fx.lookups).toEqual([]);
-  });
-
   it("files chat usage under an x-goog-api-key identity instead of no key", async () => {
     const res = await handleChat(new Request("http://localhost/v1/chat/completions", {
       method: "POST",
@@ -259,10 +235,10 @@ describe("one client-key identity for the check and the usage row", () => {
       usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 4, totalTokenCount: 7 },
     }));
 
-    // Three accepted presentations at once. The access/limit gate has always
-    // used the canonical precedence (x-api-key first), so that is the identity
-    // the usage row must carry — the route used to prefer x-goog-api-key here
-    // and could check one key while billing another.
+    // No requireApiKey on this deployment, so nothing is authenticated and the
+    // canonical identity is what the gate checks and the row carries (the
+    // documented no-auth mode). With requireApiKey on, the same divergence is
+    // refused outright — see v061-gemini-native-usage.test.js.
     const res = await geminiAudio(
       "gemini-2.5-flash-preview-tts:generateContent?key=" + QUERY_KEY,
       { "x-api-key": API_KEY_HEADER_KEY, "x-goog-api-key": GOOG_KEY },

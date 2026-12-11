@@ -13,7 +13,7 @@ import { FORMATS } from "open-sse/translator/formats.js";
 import { OPENAI_FINISH } from "open-sse/translator/schema/index.js";
 import { openaiToGeminiResponse } from "open-sse/translator/response/openai-to-gemini.js";
 import { getKeyAccessContext, enforceKeyAccessResolved } from "@/sse/services/keyAccess.js";
-import { extractClientKey } from "@/shared/utils/clientKey.js";
+import { extractClientKey, normalizeClientKey } from "@/shared/utils/clientKey.js";
 import { withModalityUsage, geminiUsageToTokens } from "@/sse/utils/mediaUsage.js";
 
 let initialized = false;
@@ -135,15 +135,29 @@ export async function POST(request, { params }) {
   }
 }
 
+/**
+ * The client-key presentations this Gemini-native route authenticates, in
+ * precedence order: Bearer, x-goog-api-key, ?key=. x-api-key is deliberately
+ * absent — it is an Anthropic header, and accepting it here would widen this
+ * route's authentication. Values are normalized with the shared rule so the
+ * comparison against the canonical identity cannot fail on whitespace.
+ */
 function extractGeminiClientApiKey(request) {
-  const authHeader = request.headers.get("Authorization");
-  if (authHeader?.startsWith("Bearer ")) return authHeader.slice(7);
-
-  const googleApiKey = request.headers.get("x-goog-api-key");
-  if (googleApiKey) return googleApiKey;
-
-  const url = new URL(request.url);
-  return url.searchParams.get("key");
+  const headers = request?.headers;
+  if (headers?.get) {
+    const authHeader = headers.get("Authorization");
+    if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+      const bearer = normalizeClientKey(authHeader.slice(7));
+      if (bearer) return bearer;
+    }
+    const googleApiKey = normalizeClientKey(headers.get("x-goog-api-key"));
+    if (googleApiKey) return googleApiKey;
+  }
+  try {
+    return normalizeClientKey(new URL(request.url).searchParams.get("key"));
+  } catch {
+    return null;
+  }
 }
 
 function normalizeGeminiNativeModel(model) {
@@ -193,12 +207,25 @@ async function validateGeminiNativeClientKey(request) {
   const settings = await getSettings();
   if (!settings.requireApiKey) return null;
 
-  const apiKey = extractGeminiClientApiKey(request);
-  if (!apiKey) {
+  const acceptedKey = extractGeminiClientApiKey(request);
+  if (!acceptedKey) {
     return Response.json({ error: { message: "Missing API key" } }, { status: 401 });
   }
 
-  const valid = await isValidApiKey(apiKey);
+  // The per-key access/limit gate and the usage row read the CANONICAL key
+  // (Bearer → x-api-key → x-goog-api-key → ?key=), which answers a different
+  // header when x-api-key is present. Authenticating the accepted key while the
+  // gate and the bill use another would authorize and charge an identity this
+  // route never validated, so a divergent pair is refused instead of guessed.
+  const accountedKey = extractClientKey(request);
+  if (accountedKey !== acceptedKey) {
+    return Response.json(
+      { error: { message: "Conflicting API keys in this request: send a single client key" } },
+      { status: 401 },
+    );
+  }
+
+  const valid = await isValidApiKey(acceptedKey);
   if (!valid) {
     return Response.json({ error: { message: "Invalid API key" } }, { status: 401 });
   }
@@ -255,12 +282,10 @@ async function forwardGeminiNativeRequest(request, body, model, action) {
   // key and then write nothing: paid TTS/audio calls were invisible to usage,
   // to the per-key limits and to the dashboard.
   //
-  // ONE identity for both: the per-key access/limit gate below checks it and
-  // the usage row is filed under it. Authentication keeps its own narrower rule
-  // (validateGeminiNativeClientKey reads Bearer / x-goog-api-key / ?key=, never
-  // x-api-key), so this is the canonical reader, not a re-extraction with
-  // another precedence — otherwise a request carrying two accepted
-  // presentations would be checked on one key and accounted on the other.
+  // The usage row and the access/limit gate below both read the canonical key,
+  // which is also the identity authenticate-and-reject settled above when
+  // requireApiKey is on: a request whose accepted key differs from the canonical
+  // one never reaches this far.
   const clientKey = extractClientKey(request);
   const usageEndpoint = new URL(request.url).pathname;
   const recordUsage = (response, connectionId) => withModalityUsage(response, {
@@ -282,11 +307,10 @@ async function forwardGeminiNativeRequest(request, body, model, action) {
   }
 
   // Per-key access control: this path calls Gemini directly (not via handleChat),
-  // so restricted keys are checked here, before any credential lookup.
-  // Same identity the usage row uses (resolved above), so the key that is
-  // checked can never differ from the key that is billed.
+  // so restricted keys are checked here, before any credential lookup. The gate
+  // reads the same canonical key the usage row above carries.
   const keyAccessDenied = await enforceKeyAccessResolved(
-    await getKeyAccessContext(request, { apiKey: clientKey }),
+    await getKeyAccessContext(request),
     model,
     "gemini",
     modelId,
