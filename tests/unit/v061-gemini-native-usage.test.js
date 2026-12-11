@@ -11,9 +11,13 @@
 //      the frame that carries usageMetadata;
 //   4. an SSE answer without usage still records one request row;
 //   5. a cancelled stream records once, as "cancelled";
-//   6. the row carries the same client-key identity the checks used;
+//   6. the row carries the client-key identity the checks resolved;
 //   7. an upstream error terminal for the request writes no success row;
-//   8. geminiUsageToTokens maps the provider fields without inventing tokens.
+//   8. geminiUsageToTokens maps the provider fields without inventing tokens;
+//   9. a body above JSON_PARSE_MAX_CHARS still yields the reported
+//      usageMetadata (the OpenAI-only fallback used to miss it);
+//  10. the LAST usage-bearing frame wins, not the first;
+//  11. binary audio is forwarded byte-identical and never scanned as text.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -70,7 +74,8 @@ const call = (path, headers = {}) => POST(
     headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(AUDIO_BODY),
   }),
-  { params: Promise.resolve({ path: [path] }) },
+  // Route params never carry the query string (the URL does).
+  { params: Promise.resolve({ path: [path.split("?")[0]] }) },
 );
 
 const rows = () => mocks.saveRequestUsage.mock.calls.map(([row]) => row);
@@ -202,6 +207,85 @@ describe("Gemini-native audio records usage once per request", () => {
     await flush();
 
     expect(rows()).toHaveLength(0);
+  });
+
+  it("reads usageMetadata out of an audio answer above the JSON parse cap", async () => {
+    // Bigger than JSON_PARSE_MAX_CHARS (1 MiB): the body cannot be parsed as a
+    // whole, so only the token members are sliced out of it.
+    const audio = "A".repeat(1_500_000);
+    global.fetch = vi.fn(async () => json({
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16", data: audio } }] } }],
+      usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 480, thoughtsTokenCount: 8, totalTokenCount: 500 },
+    }));
+
+    const res = await call("gemini-2.5-flash-preview-tts:generateContent", { "x-goog-api-key": "client-key-large" });
+    expect(res.status).toBe(200);
+    await flush();
+
+    const recorded = rows();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({
+      apiKey: "client-key-large",
+      tokens: { prompt_tokens: 12, completion_tokens: 488 },
+    });
+  });
+
+  it("keeps the OpenAI usage reading for a large body", async () => {
+    const audio = "B".repeat(1_500_000);
+    global.fetch = vi.fn(async () => json({
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16", data: audio } }] } }],
+      usage: { prompt_tokens: 5, completion_tokens: 7 },
+    }));
+
+    const res = await call("gemini-2.5-flash-preview-tts:generateContent", { "x-goog-api-key": "client-key-large-openai" });
+    expect(res.status).toBe(200);
+    await flush();
+
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].tokens).toEqual({ prompt_tokens: 5, completion_tokens: 7 });
+  });
+
+  it("records the last usage-bearing SSE frame, not the first", async () => {
+    global.fetch = vi.fn(async () => sse([
+      'data: {"candidates":[{"content":{"parts":[{"text":"a"}]}}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":5,"totalTokenCount":12}}\r\n\r\n',
+      'data: {"candidates":[{"content":{"parts":[{"text":"b"}]}}]}\r\n\r\n',
+      // Gemini closes with the cumulative count.
+      'data: {"candidates":[{"content":{"role":"model","parts":[{"text":""}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":30,"totalTokenCount":37}}\r\n\r\n',
+    ]));
+
+    const res = await call("gemini-3.1-flash-tts-preview:streamGenerateContent", { "x-goog-api-key": "client-key-last-frame" });
+    await res.text();
+    await flush();
+
+    const recorded = rows();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0].tokens).toEqual({ prompt_tokens: 7, completion_tokens: 30 });
+  });
+
+  it("never scans a binary audio answer, and forwards it byte-identical", async () => {
+    // The bytes even contain a usage-looking string: a binary payload must not
+    // be decoded as text, so it may not be counted.
+    const bytes = new Uint8Array([
+      ...new TextEncoder().encode('data: {"usageMetadata":{"promptTokenCount":999,"candidatesTokenCount":999}}\n'),
+      0x00, 0xff, 0x10, 0x80,
+    ]);
+    global.fetch = vi.fn(async () => new Response(bytes, {
+      status: 200,
+      headers: { "Content-Type": "audio/L16" },
+    }));
+
+    const res = await call("gemini-2.5-flash-preview-tts:generateContent", { "x-goog-api-key": "client-key-binary" });
+    const received = new Uint8Array(await res.arrayBuffer());
+    expect(Array.from(received)).toEqual(Array.from(bytes));
+    await flush();
+
+    const recorded = rows();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({
+      apiKey: "client-key-binary",
+      tokens: { prompt_tokens: 0, completion_tokens: 0 },
+      status: "success",
+    });
   });
 
   it("maps usageMetadata without inventing tokens", () => {

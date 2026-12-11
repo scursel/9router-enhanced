@@ -99,13 +99,13 @@ function sliceJsonObject(text, start) {
 }
 
 /**
- * Read a `usage` member out of a JSON body WITHOUT parsing the whole body
+ * Slice one JSON object member out of a body WITHOUT parsing the whole body
  * (image/audio responses carry MBs of base64 next to it). Used as the
  * large-payload fallback of readUpstreamTokens.
  */
-function usageFromJsonText(text) {
+function jsonMember(text, name) {
   if (!text) return null;
-  const keyAt = text.search(/"usage"\s*:\s*\{/);
+  const keyAt = text.search(new RegExp(`"${name}"\\s*:\\s*\\{`));
   if (keyAt < 0) return null;
   const braceAt = text.indexOf("{", keyAt);
   const slice = sliceJsonObject(text, braceAt);
@@ -115,6 +115,19 @@ function usageFromJsonText(text) {
   } catch {
     return null;
   }
+}
+
+/**
+ * The token-carrying members a provider may report, sliced without parsing the
+ * launch payload: `usage` (OpenAI shape) and `usageMetadata` (Gemini shape).
+ * Returning both lets the caller's own mapper read whichever it knows, so a
+ * provider that reports counts inside a multi-MB audio answer is still counted.
+ */
+function usageMembersFromJsonText(text) {
+  return {
+    usage: jsonMember(text, "usage"),
+    usageMetadata: jsonMember(text, "usageMetadata"),
+  };
 }
 
 /**
@@ -153,9 +166,15 @@ export function readUpstreamTokens(response, fromPayload = (payload) => canonica
         }
       }
       if (payload && typeof payload === "object") return fromPayload(payload);
-      // Body too big (or unparseable) for a full parse: still honour a flat
-      // `usage` member, which is where providers put the numbers.
-      return canonicalTokens(usageFromJsonText(raw));
+      // Body too big (or unparseable) for a full parse: slice out only the
+      // token-carrying members and let the caller's mapper read them. A Gemini
+      // audio answer above the parse cap still reports `usageMetadata`, and
+      // this path used to look for the OpenAI `usage` member alone, so those
+      // calls were recorded with no tokens at all.
+      const sliced = usageMembersFromJsonText(raw);
+      const fromSlices = fromPayload(sliced) || null;
+      // Last resort keeps the historical OpenAI-only reading.
+      return fromSlices || canonicalTokens(sliced.usage);
     })
     .catch(() => null);
 }
@@ -247,10 +266,14 @@ function usageFromSseText(text, fromPayload) {
  * Record one usage row for a response that must stream through untouched.
  *
  * The body is piped through a pass-through transform: chunks reach the client
- * unchanged and in order, while the frames are scanned for usage. The row is
- * written exactly once — on the last frame (`flush`), or on client cancel — so
- * a streamed audio/TTS answer is accounted like a buffered one instead of
- * leaving no trace at all.
+ * unchanged and in order, while the frames are scanned for usage. Every frame
+ * is scanned and the LAST usage-bearing one wins, because a provider may report
+ * a partial count mid-stream and the final total on its closing frame (Gemini
+ * sends cumulative `usageMetadata`), which stopping at the first hit would
+ * under-count. The row is written exactly once — on the last frame (`flush`),
+ * or on client cancel — so a streamed audio/TTS answer is accounted like a
+ * buffered one instead of leaving no trace at all. Only textual bodies are
+ * decoded: a binary audio/image payload is forwarded verbatim and never parsed.
  *
  * @param {Response} response upstream response (its body is consumed)
  * @param {object} ctx same shape as recordModalityUsage, plus allowZeroUsage
@@ -261,6 +284,10 @@ export function recordStreamedModalityUsage({ response, provider, model, endpoin
 
   const usageEventId = randomUUID();
   const decoder = new TextDecoder();
+  // A binary payload (audio/L16, image/png, octet-stream) carries no readable
+  // usage and must not be decoded at all: forward it and record the request.
+  const contentType = String(response.headers?.get?.("content-type") || "");
+  const scannable = /event-stream|json|text\/|xml/i.test(contentType);
   let pending = "";
   let seen = null;
   let written = false;
@@ -287,7 +314,7 @@ export function recordStreamedModalityUsage({ response, provider, model, endpoin
     transform(chunk, controller) {
       // Forward first: accounting must never delay or alter the client's bytes.
       controller.enqueue(chunk);
-      if (seen) return;
+      if (!scannable) return;
       pending += decoder.decode(chunk, { stream: true });
       const lastBreak = pending.lastIndexOf("\n");
       if (lastBreak >= 0) {
@@ -296,6 +323,8 @@ export function recordStreamedModalityUsage({ response, provider, model, endpoin
         const tokens = usageFromSseText(complete, fromPayload);
         if (tokens) seen = tokens;
       }
+      // Only a partial line is retained; a line that never ends is dropped
+      // rather than buffered (it cannot be a usage frame at that size).
       if (pending.length > STREAM_USAGE_MAX_LINE_CHARS) pending = "";
     },
     flush() {
