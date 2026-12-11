@@ -11,6 +11,7 @@ import { hasLocalBalanceConfigured } from "open-sse/services/usage/localBalance.
 import { fetchUsdToBrlRate } from "@/lib/fxRate.js";
 import { isLeaseConnection } from "open-sse/services/minimaxCodeLease.js";
 import { ALIBABA_QUOTA_PROVIDERS } from "open-sse/config/alibabaQuotaConstants.js";
+import { releaseRateLimitFromUsage } from "@/sse/services/auth.js";
 
 // Detect auth-expired messages returned by usage providers instead of throwing
 const AUTH_EXPIRED_PATTERNS = ["expired", "authentication", "unauthorized", "401", "re-authorize"];
@@ -217,6 +218,8 @@ export async function GET(request, { params }) {
       }
     }
 
+    // A 429-limited account needs a fresh read (not the cached one) to prove its quota is back.
+    const isRateLimited = Number(connection.errorCode) === 429;
     let liveFxRate = null;
     const localCfg = connection.providerSpecificData?.localBalance;
     if (
@@ -246,11 +249,14 @@ export async function GET(request, { params }) {
       }
     }
 
+    const readOptions = { force: force || isRateLimited, liveFxRate };
+    const readStartedAt = Date.now();
+
     // Fetch usage from provider API (connection.id originates from DB connection record / route params)
     let usage = await getUsageForProvider(
       { ...connection, id: connection.id || connectionId },
       proxyOptions,
-      { force, liveFxRate },
+      readOptions,
     );
 
     // If provider returned an auth-expired message instead of throwing,
@@ -262,10 +268,18 @@ export async function GET(request, { params }) {
         usage = await getUsageForProvider(
           { ...connection, id: connection.id || connectionId },
           proxyOptions,
-          { force, liveFxRate },
+          readOptions,
         );
       } catch (retryError) {
         console.warn(`[Usage] ${connection.provider}: force refresh failed: ${retryError.message}`);
+      }
+    }
+
+    if (isRateLimited) {
+      try {
+        await releaseRateLimitFromUsage(connection.id, usage, readStartedAt);
+      } catch (error) {
+        console.warn(`[Usage] ${connection.provider}: failed to release 429 lock: ${error.message}`);
       }
     }
 

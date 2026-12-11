@@ -18,6 +18,7 @@ export const SECRET_PROVIDER_SPECIFIC_KEYS = new Set([
   "mimoPassToken",
   "opendesignControlKey",
   "sessionToken",
+  "dpopJwk",
   "alibabaConsoleCookie",
   "qwenCloudCookie",
   "alibabaConsoleSecToken",

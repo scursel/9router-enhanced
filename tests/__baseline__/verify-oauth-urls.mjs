@@ -24,6 +24,7 @@ const resolved = {
     kimi: PROVIDERS.kimi?.tokenUrl,
     "minimax-code": PROVIDERS["minimax-code"]?.tokenUrl,
     "minimax-code-global": PROVIDERS["minimax-code-global"]?.tokenUrl,
+    "google-ai-plan": PROVIDERS["google-ai-plan"]?.tokenUrl,
   },
   authUrls: {
     iflow: PROVIDERS.iflow?.authUrl,
@@ -40,6 +41,7 @@ const resolved = {
     codex: PROVIDERS.codex?.clientId,
     iflow: PROVIDERS.iflow?.clientId,
     kimi: PROVIDERS.kimi?.clientId,
+    "google-ai-plan": PROVIDERS["google-ai-plan"]?.clientId,
     "grok-cli": PROVIDERS["grok-cli"]?.clientId,
   },
 };

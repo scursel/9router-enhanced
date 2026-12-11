@@ -5,6 +5,7 @@
  */
 
 import { RESPONSES_STATUS } from "../translator/schema/index.js";
+import { readResponsesJsonChunk } from "../utils/responsesJsonIdleTimeout.js";
 
 function extractErrorObj(parsed) {
   const err = parsed?.response?.error || parsed?.error;
@@ -148,7 +149,7 @@ export async function convertResponsesStreamToJson(stream) {
 
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readResponsesJsonChunk(reader);
       if (done) break;
 
       buffer += decoder.decode(value, { stream: true });

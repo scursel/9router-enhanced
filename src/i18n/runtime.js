@@ -23,20 +23,64 @@ async function loadTranslations(locale) {
   }
 }
 
+// Attributes translated in place; text nodes alone miss tooltips, placeholders
+// and accessible labels.
+export const TRANSLATABLE_ATTRIBUTES = ["placeholder", "title", "aria-label", "alt"];
+
+// Source values live on the element itself (a symbol prop React leaves alone),
+// so a locale switch can restore them before translating again.
+const ATTRIBUTE_STATE = Symbol("i18nAttributeOriginals");
+
 // Translate text - exported for use in components
 export function translate(text) {
   if (!text || typeof text !== "string") return text;
-  const trimmed = text.trim();
-  if (!trimmed) return text;
+  const core = text.trim();
+  if (!core) return text;
   if (currentLocale === "en") return text;
-  const hit = translationMap[trimmed];
+  const hit = translationMap[core];
   if (!hit) return text;
   // Keep the surrounding spaces: JSX like `{n} Connected` is its own text
   // node " Connected", and dropping the space renders "1Conectado".
-  if (trimmed === text) return hit;
-  const lead = text.slice(0, text.indexOf(trimmed));
-  const trail = text.slice(lead.length + trimmed.length);
+  if (core === text) return hit;
+  const lead = text.slice(0, text.indexOf(core));
+  const trail = text.slice(lead.length + core.length);
   return lead + hit + trail;
+}
+
+// Translate one attribute, remembering its source value so locale switches and
+// React re-renders stay idempotent.
+function processAttribute(element, name) {
+  if (!element || typeof element.hasAttribute !== "function" || !element.hasAttribute(name)) return;
+
+  for (let el = element; el; el = el.parentElement) {
+    if (el.hasAttribute && el.hasAttribute("data-i18n-skip")) return;
+  }
+
+  const current = element.getAttribute(name);
+  if (!current || !current.trim()) return;
+
+  const state = element[ATTRIBUTE_STATE] || (element[ATTRIBUTE_STATE] = {});
+
+  const original = state[name];
+  const isOurTranslation = original != null && current === translate(original);
+  if (original == null || (current !== original && !isOurTranslation)) {
+    state[name] = current;
+  }
+
+  const translated = translate(state[name]);
+  if (translated !== current) element.setAttribute(name, translated);
+}
+
+// Put every translated attribute back to its source text before reloading.
+function restoreAttributes() {
+  const selector = TRANSLATABLE_ATTRIBUTES.map((attr) => `[${attr}]`).join(",");
+  document.querySelectorAll(selector).forEach((el) => {
+    const state = el[ATTRIBUTE_STATE];
+    if (!state) return;
+    TRANSLATABLE_ATTRIBUTES.forEach((attr) => {
+      if (state[attr] != null) el.setAttribute(attr, state[attr]);
+    });
+  });
 }
 
 // Get current locale - exported for use in components
@@ -69,6 +113,9 @@ function processTextNode(node) {
     }
     element = element.parentElement;
   }
+
+  // Icon font ligatures carry their glyph name as text; never translate those.
+  if (parent.classList && parent.classList.contains("material-symbols-outlined")) return;
 
   const tagName = parent.tagName?.toLowerCase();
 
@@ -123,6 +170,15 @@ function processElement(element) {
   
   // Process collected nodes
   nodesToProcess.forEach(processTextNode);
+
+  // Attributes on the root and every descendant
+  TRANSLATABLE_ATTRIBUTES.forEach((attr) => processAttribute(element, attr));
+  if (element.querySelectorAll) {
+    const selector = TRANSLATABLE_ATTRIBUTES.map((attr) => `[${attr}]`).join(",");
+    element.querySelectorAll(selector).forEach((el) => {
+      TRANSLATABLE_ATTRIBUTES.forEach((attr) => processAttribute(el, attr));
+    });
+  }
 }
 
 // Initialize runtime i18n
@@ -145,6 +201,10 @@ export async function initRuntimeI18n() {
         processTextNode(mutation.target);
         return;
       }
+      if (mutation.type === "attributes") {
+        processAttribute(mutation.target, mutation.attributeName);
+        return;
+      }
       mutation.addedNodes.forEach((node) => {
         if (node.nodeType === Node.ELEMENT_NODE) {
           processElement(node);
@@ -159,6 +219,8 @@ export async function initRuntimeI18n() {
     childList: true,
     subtree: true,
     characterData: true,
+    attributes: true,
+    attributeFilter: TRANSLATABLE_ATTRIBUTES,
   });
 }
 
@@ -170,6 +232,7 @@ export async function reloadTranslations() {
   // Notify all registered callbacks
   reloadCallbacks.forEach(callback => callback());
   
-  // Re-process entire DOM (will use stored original text)
+  // Restore attributes to their source text, then translate from scratch
+  restoreAttributes();
   processElement(document.body);
 }

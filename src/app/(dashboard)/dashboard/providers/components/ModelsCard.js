@@ -56,8 +56,8 @@ export function ModelRow({ model, fullModel, copied, onCopy, testStatus, isCusto
         </div>
         {onTest && (
           <div className="relative group/btn">
-            <button onClick={onTest} disabled={isTesting} aria-label={isTesting ? translate("Testing...") : translate("Test")} className={`p-1.5 -m-1 hover:bg-sidebar rounded text-text-muted hover:text-primary transition-opacity ${isTesting ? "opacity-100" : revealClass}`}>
-              <span className="material-symbols-outlined text-base" aria-hidden="true" style={isTesting ? { animation: "spin 1s linear infinite" } : undefined}>
+            <button type="button" aria-label={`Test ${fullModel}`} onClick={onTest} disabled={isTesting} className={`p-0.5 hover:bg-sidebar rounded text-text-muted hover:text-primary transition-opacity ${isTesting ? "opacity-100" : "opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"}`}>
+              <span className="material-symbols-outlined text-sm" style={isTesting ? { animation: "spin 1s linear infinite" } : undefined}>
                 {isTesting ? "progress_activity" : "science"}
               </span>
             </button>
@@ -67,14 +67,14 @@ export function ModelRow({ model, fullModel, copied, onCopy, testStatus, isCusto
           </div>
         )}
         <div className="relative group/btn">
-          <button onClick={() => onCopy(fullModel, `model-${model.id}`)} aria-label={translate("Copy")} className="p-1.5 -m-1 hover:bg-sidebar rounded text-text-muted hover:text-primary">
-            <span className="material-symbols-outlined text-base" aria-hidden="true">{copied === `model-${model.id}` ? "check" : "content_copy"}</span>
+          <button type="button" aria-label={`Copy ${fullModel}`} onClick={() => onCopy(fullModel, `model-${model.id}`)} className="p-0.5 hover:bg-sidebar rounded text-text-muted hover:text-primary">
+            <span className="material-symbols-outlined text-sm">{copied === `model-${model.id}` ? "check" : "content_copy"}</span>
           </button>
           <span className="pointer-events-none absolute mt-1 top-5 left-1/2 -translate-x-1/2 text-[11px] text-text-muted whitespace-nowrap opacity-0 group-hover/btn:opacity-100 group-focus-within/btn:opacity-100 transition-opacity">
             {copied === `model-${model.id}` ? translate("Copied!") : translate("Copy")}
           </span>
         </div>
-        {isFree && <span className="text-[11px] font-bold text-green-500 bg-green-500/10 px-1.5 py-0.5 rounded">FREE</span>}
+        {isFree && <span className="text-[10px] font-bold text-green-700 dark:text-green-400 bg-green-500/10 px-1.5 py-0.5 rounded">FREE</span>}
         {lifecycle && (
           <span
             title={lifecycleChip ? translate(lifecycleChip.tip) : `${translate("Upstream lifecycle:")} ${lifecycle}`}
@@ -84,8 +84,8 @@ export function ModelRow({ model, fullModel, copied, onCopy, testStatus, isCusto
           </span>
         )}
         {isCustom && (
-          <button onClick={onDeleteAlias} aria-label={translate("Remove custom model")} className={`p-1.5 -m-1 hover:bg-red-500/10 rounded text-text-muted hover:text-red-500 ${revealClass} transition-opacity ml-auto`} title={translate("Remove custom model")}>
-            <span className="material-symbols-outlined text-base" aria-hidden="true">close</span>
+          <button type="button" aria-label={`Remove ${fullModel}`} onClick={onDeleteAlias} className="p-0.5 hover:bg-red-500/10 rounded text-text-muted hover:text-red-500 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-opacity ml-auto" title="Remove custom model">
+            <span className="material-symbols-outlined text-sm">close</span>
           </button>
         )}
       </div>

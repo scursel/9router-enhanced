@@ -66,65 +66,68 @@ export default function ModelRow({ model, fullModel, alias, copied, onCopy, test
             <CapacityBadges caps={caps ? { ...caps, reasoning: false } : caps} colorOverride="text-text-muted/70" size={14} />
           </span>
         </div>
-        {/* Phones: actions get their own line so the model id is never cut. */}
-        <div className="flex basis-full items-center justify-end gap-0.5 sm:basis-auto sm:shrink-0">
-        {providerId && (
-          <DetectMetaButton
-            providerId={providerId}
-            modelId={model.id}
-            buttonClassName="rounded p-1.5 text-text-muted transition-opacity opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-visible:opacity-100 pointer-fine:group-focus-within:opacity-100 hover:bg-sidebar hover:text-primary"
-          />
-        )}
-        {onTest && (
+        <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+          {providerId && (
+            <DetectMetaButton
+              providerId={providerId}
+              modelId={model.id}
+              buttonClassName="rounded p-0.5 text-text-muted transition-opacity opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 hover:bg-sidebar hover:text-primary"
+            />
+          )}
+          {onTest && (
+            <div className="relative shrink-0 group/btn">
+              <button
+                type="button"
+                aria-label={`Test ${displayModel}`}
+                onClick={onTest}
+                disabled={isTesting}
+                className={`rounded p-0.5 text-text-muted transition-opacity hover:bg-sidebar hover:text-primary ${isTesting ? "opacity-100" : "opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"}`}
+              >
+                <span className="material-symbols-outlined text-base" style={isTesting ? { animation: "spin 1s linear infinite" } : undefined}>
+                  {isTesting ? "progress_activity" : "science"}
+                </span>
+              </button>
+              <span className="pointer-events-none absolute mt-1 top-5 left-1/2 -translate-x-1/2 text-[10px] text-text-muted whitespace-nowrap opacity-0 group-hover/btn:opacity-100 transition-opacity">
+                {isTesting ? "Testing..." : "Test"}
+              </span>
+            </div>
+          )}
           <div className="relative shrink-0 group/btn">
             <button
-              onClick={onTest}
-              disabled={isTesting}
-              aria-label={translate("Test")}
-              className={`rounded p-1.5 text-text-muted transition-opacity hover:bg-sidebar hover:text-primary ${isTesting ? "opacity-100" : "opacity-100 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-visible:opacity-100 pointer-fine:group-focus-within:opacity-100"}`}
+              type="button"
+              aria-label={`Copy ${displayModel}`}
+              onClick={() => onCopy(displayModel, `model-${model.id}`)}
+              className="rounded p-0.5 text-text-muted hover:bg-sidebar hover:text-primary"
             >
-              <span className="material-symbols-outlined text-[17px]" style={isTesting ? { animation: "spin 1s linear infinite" } : undefined}>
-                {isTesting ? "progress_activity" : "science"}
+              <span className="material-symbols-outlined text-base">
+                {copied === `model-${model.id}` ? "check" : "content_copy"}
               </span>
             </button>
             <span className="pointer-events-none absolute mt-1 top-5 left-1/2 -translate-x-1/2 text-[10px] text-text-muted whitespace-nowrap opacity-0 group-hover/btn:opacity-100 transition-opacity">
               {isTesting ? translate("Testing...") : translate("Test")}
             </span>
           </div>
-        )}
-        <div className="relative shrink-0 group/btn">
-          <button
-            onClick={() => onCopy(displayModel, `model-${model.id}`)}
-            aria-label={translate("Copy")}
-            className="rounded p-1.5 text-text-muted hover:bg-sidebar hover:text-primary"
-          >
-            <span className="material-symbols-outlined text-[17px]">
-              {copied === `model-${model.id}` ? "check" : "content_copy"}
-            </span>
-          </button>
-          <span className="pointer-events-none absolute mt-1 top-5 left-1/2 -translate-x-1/2 text-[10px] text-text-muted whitespace-nowrap opacity-0 group-hover/btn:opacity-100 transition-opacity">
-            {copied === `model-${model.id}` ? translate("Copied!") : translate("Copy")}
-          </span>
-        </div>
-        {isCustom ? (
-          <button
-            onClick={onDeleteAlias}
-            className="ml-auto rounded p-1.5 text-text-muted opacity-100 transition-opacity hover:bg-red-500/10 hover:text-red-500 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-visible:opacity-100 pointer-fine:group-focus-within:opacity-100"
-            title={translate("Remove custom model")}
-            aria-label={translate("Remove custom model")}
-          >
-            <span className="material-symbols-outlined text-[17px]">close</span>
-          </button>
-        ) : onDisable ? (
-          <button
-            onClick={onDisable}
-            className="ml-auto rounded p-1.5 text-text-muted opacity-100 transition-opacity hover:bg-red-500/10 hover:text-red-500 pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-visible:opacity-100 pointer-fine:group-focus-within:opacity-100"
-            title={translate("Disable this model")}
-            aria-label={translate("Disable this model")}
-          >
-            <span className="material-symbols-outlined text-[17px]">close</span>
-          </button>
-        ) : null}
+          {isCustom ? (
+            <button
+              type="button"
+              aria-label={`Remove ${displayModel}`}
+              onClick={onDeleteAlias}
+              className="rounded p-0.5 text-text-muted opacity-100 transition-opacity hover:bg-red-500/10 hover:text-red-500 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+              title="Remove custom model"
+            >
+              <span className="material-symbols-outlined text-base">close</span>
+            </button>
+          ) : onDisable ? (
+            <button
+              type="button"
+              aria-label={`Disable ${displayModel}`}
+              onClick={onDisable}
+              className="rounded p-0.5 text-text-muted opacity-100 transition-opacity hover:bg-red-500/10 hover:text-red-500 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+              title="Disable this model"
+            >
+              <span className="material-symbols-outlined text-base">close</span>
+            </button>
+          ) : null}
         </div>
       </div>
     </div>
