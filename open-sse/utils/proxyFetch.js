@@ -384,11 +384,21 @@ function isBodyReplaySafe(body) {
   return !(body && typeof body.getReader === "function" && body.locked);
 }
 
-async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = false) {
+async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = false, proxyOptions = null) {
   try {
     // Protocol adapters may need Node's HTTP/1 transport on the direct path.
-    // Keep proxy/no-proxy resolution and strict-proxy enforcement here.
-    if (!proxyUrl && options.directFetch) return await options.directFetch(url, forceFreshSocket ? { ...options, forceFreshSocket } : options);
+    // Keep proxy/no-proxy resolution and strict-proxy enforcement here. The
+    // caller's proxy policy rides along as the adapter's 4th argument: an
+    // adapter that replays natively must reuse that policy, never rebuild a
+    // reduced one (that is how a strictProxy request used to leave directly).
+    if (!proxyUrl && options.directFetch) {
+      return await options.directFetch(
+        url,
+        forceFreshSocket ? { ...options, forceFreshSocket } : options,
+        undefined,
+        proxyOptions,
+      );
+    }
     const dispatcher = await getDispatcher(proxyUrl, false, forceFreshSocket);
     return await rawFetch(url, { ...options, dispatcher });
   } catch (err) {
@@ -415,7 +425,7 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
       && isStaleSocketError(err)
     ) {
       dbg("FETCH", `stale keep-alive socket (${err.cause?.code || err.code || err.message}), retrying on fresh socket: ${url}`);
-      return await fetchWithTlsFallback(url, options, proxyUrl, true);
+      return await fetchWithTlsFallback(url, options, proxyUrl, true, proxyOptions);
     }
     throw err;
   }
@@ -596,9 +606,20 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
   // Only adapters that declare `proxyCapable` opt in — any other adapter
   // ignores the proxy URL and would leave over the direct interface, so they
   // keep the undici path below.
+  // The caller's proxy policy is the 4th adapter argument. An adapter that
+  // replays a failed attempt on the native transport must reuse it verbatim
+  // (pinning `url` to the resolved proxy) instead of rebuilding `{enabled,url}`:
+  // the reduced object drops strictProxy, disableEnvFallback and
+  // suppressErrorLogs, so the replay could succeed over a direct connection
+  // while the caller asked for "never leave the proxy".
   if (proxyUrl && options?.directFetch?.proxyCapable === true) {
     try {
-      const res = await options.directFetch(url, { ...options, proxyUrl, ...(forceFreshSocket ? { forceFreshSocket } : {}) }, proxyUrl);
+      const res = await options.directFetch(
+        url,
+        { ...options, proxyUrl, ...(forceFreshSocket ? { forceFreshSocket } : {}) },
+        proxyUrl,
+        proxyOptions,
+      );
       // Reported only after the adapter that holds the tunnel returned.
       const via = res?.headers?.get?.("x-9r-proxy-via");
       dbg("PROXY", `PROXY ROUTING VERIFIED | ${safeTargetHost(targetUrl)} | transport=adapter | proxy=${via || safeProxyHost(proxyUrl)} | status=${res?.status}`);
@@ -620,7 +641,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     if (proxyUrl) {
       // Proxy resolves DNS externally (not affected by /etc/hosts) — use proxy directly
       try {
-        return await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket);
+        return await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket, proxyOptions);
       } catch (proxyError) {
         if (proxyOptions?.strictProxy === true) {
           throw new Error(
@@ -648,7 +669,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
 
   if (proxyUrl) {
     try {
-      return await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket);
+      return await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket, proxyOptions);
     } catch (proxyError) {
       // If strictProxy is enabled, fail hard instead of falling back to direct
       if (proxyOptions?.strictProxy === true) {
@@ -661,7 +682,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       if (!suppressLogs) {
         console.warn(`[ProxyFetch] Proxy failed, falling back to direct: ${proxyError.message}`);
       }
-      return fetchWithTlsFallback(url, options, null, forceFreshSocket);
+      return fetchWithTlsFallback(url, options, null, forceFreshSocket, proxyOptions);
     }
   }
 
@@ -688,7 +709,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
 
   // got-scraping disabled — use native fetch directly
   // (Re-enable per-host by wrapping with tryGotScrapingFetch when needed)
-  return fetchWithTlsFallback(url, options, null, forceFreshSocket);
+  return fetchWithTlsFallback(url, options, null, forceFreshSocket, proxyOptions);
 }
 
 /**

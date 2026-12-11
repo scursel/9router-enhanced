@@ -13,21 +13,41 @@ import { extractClaudeSessionIdFromUserId, finalizeClaudeRequest, applyClaudeReq
 import { wantsGeminiLongDecode, withGeminiLongDecode } from "../utils/geminiLongDecode.js";
 import { claudeTlsFetch, isClaudeTlsReady, isClaudeTlsCertError, disableClaudeTls } from "../services/claudeTlsClient.js";
 
-// wreq-js drives the proxy tunnel itself, so proxyAwareFetch hands it the resolved proxy URL.
-// A cert failure (TLS-inspecting proxy/antivirus) replays once on the native path, which owns the insecure fallback.
-const CLAUDE_TLS_DIRECT_FETCH = Object.assign(
-  async (url, options, proxyUrl) => {
+// wreq-js drives the proxy tunnel itself, so proxyAwareFetch hands it the resolved proxy URL
+// and the caller's proxy policy (4th argument). A cert failure (TLS-inspecting proxy/antivirus)
+// replays once on the native path, which owns the insecure fallback. The replay MUST keep the
+// caller's policy: rebuilding `{enabled, url}` dropped strictProxy (a failed proxy retry could
+// then answer over a direct connection), disableEnvFallback (an env proxy could be picked up
+// again) and suppressErrorLogs. `url` is pinned to the proxy that was already resolved, and
+// every other field (strictProxy, proxyIntended, noProxy, ...) is preserved — except the
+// host-exclusion list, which was already applied to produce that URL.
+export const CLAUDE_TLS_DIRECT_FETCH = Object.assign(
+  async (url, options, proxyUrl, proxyOptions = null) => {
     try {
       return await claudeTlsFetch(url, options, proxyUrl);
     } catch (error) {
-      if (!isClaudeTlsCertError(error)) throw error;
+      // A caller abort is not a TLS-capability problem: never retry it, never disable the wire.
+      if (options.signal?.aborted || !isClaudeTlsCertError(error)) throw error;
       disableClaudeTls(error.message);
       const { directFetch, proxyUrl: _proxyUrl, ...nativeOptions } = options;
-      return proxyAwareFetch(url, nativeOptions, proxyUrl ? { enabled: true, url: proxyUrl } : null);
+      return proxyAwareFetch(url, nativeOptions, nativeRetryPolicy(proxyUrl, proxyOptions));
     }
   },
   { proxyCapable: true }
 );
+
+/**
+ * Proxy policy for the native replay: the caller's own policy, pinned to the proxy that just
+ * carried the attempt. Returns null when there is no policy and no proxy (plain direct call).
+ */
+export function nativeRetryPolicy(proxyUrl, proxyOptions = null) {
+  if (!proxyUrl) return proxyOptions ?? null;
+  if (!proxyOptions) return { enabled: true, url: proxyUrl };
+  // noProxy/connectionNoProxy were already applied when proxyUrl was resolved; keeping them
+  // would let the replay re-exclude the very proxy that carried the first attempt.
+  const { noProxy: _noProxy, connectionNoProxy: _connectionNoProxy, ...policy } = proxyOptions;
+  return { ...policy, enabled: true, url: proxyUrl };
+}
 
 // Auth header descriptors — derived from registry transport.auth, fallback to hardcoded defaults.
 const BEARER = { combined: true, header: "Authorization", scheme: "bearer" };
