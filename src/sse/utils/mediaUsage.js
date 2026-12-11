@@ -56,6 +56,25 @@ export function canonicalTokens(usage) {
   return { prompt_tokens: promptTokens, completion_tokens: completionTokens };
 }
 
+/**
+ * Gemini's `usageMetadata` → the canonical storage pair. `thoughtsTokenCount`
+ * is billed as output and is not part of `candidatesTokenCount`, so it is added
+ * to the output side; `totalTokenCount` is only used when the split is missing.
+ * Returns null when the provider reported nothing countable.
+ */
+export function geminiUsageToTokens(usageMetadata) {
+  if (!usageMetadata || typeof usageMetadata !== "object") return null;
+  const count = (value) => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const promptTokens = count(usageMetadata.promptTokenCount);
+  const output = count(usageMetadata.candidatesTokenCount) + count(usageMetadata.thoughtsTokenCount);
+  const completionTokens = output || Math.max(0, count(usageMetadata.totalTokenCount) - promptTokens);
+  if (!promptTokens && !completionTokens) return null;
+  return { prompt_tokens: promptTokens, completion_tokens: completionTokens };
+}
+
 /** Slice the JSON object that starts at `start` (index of its `{`), string-aware. */
 function sliceJsonObject(text, start) {
   let depth = 0;
@@ -155,8 +174,12 @@ export function readUpstreamTokens(response, fromPayload = (payload) => canonica
  * @param {Response} [ctx.response] upstream response to peek for real usage
  * @param {(payload: any) => object|null} [ctx.fromPayload] how to read tokens
  *        out of the peeked JSON body (defaults to its `usage` member)
+ * @param {boolean} [ctx.allowZeroUsage] write the row even when nothing
+ *        countable came back (a per-request billed endpoint whose upstream
+ *        reports no tokens). Cost still comes from the pricing tables, so a
+ *        missing price stays 0 — never an invented one.
  */
-export function recordModalityUsage({ provider, model, endpoint, connectionId, apiKey, tokens, response, fromPayload }) {
+export function recordModalityUsage({ provider, model, endpoint, connectionId, apiKey, tokens, response, fromPayload, allowZeroUsage = false }) {
   const usageEventId = randomUUID();
   // Started synchronously so the response clone lands before the caller returns.
   const upstream = readUpstreamTokens(response, fromPayload);
@@ -164,7 +187,20 @@ export function recordModalityUsage({ provider, model, endpoint, connectionId, a
   Promise.resolve(upstream)
     .then((realTokens) => {
       const final = realTokens || tokens;
-      if (!final || (final.prompt_tokens <= 0 && final.completion_tokens <= 0)) return;
+      if (!final || (final.prompt_tokens <= 0 && final.completion_tokens <= 0)) {
+        if (!allowZeroUsage) return undefined;
+        return saveRequestUsage({
+          usageEventId,
+          provider: provider || "unknown",
+          model: model || "unknown",
+          tokens: { prompt_tokens: 0, completion_tokens: 0 },
+          timestamp: new Date().toISOString(),
+          connectionId: connectionId || undefined,
+          apiKey: apiKey || undefined,
+          endpoint: endpoint || null,
+          status: "success",
+        });
+      }
       return saveRequestUsage({
         usageEventId,
         provider: provider || "unknown",
@@ -179,4 +215,121 @@ export function recordModalityUsage({ provider, model, endpoint, connectionId, a
     })
     // A failed write is a reporting gap, never a client-visible error.
     .catch(() => {});
+}
+
+/**
+ * Buffer cap for one usage frame. A frame carrying `usageMetadata` is a few
+ * hundred bytes; anything larger is model output and is not worth keeping.
+ */
+const STREAM_USAGE_MAX_LINE_CHARS = 256 * 1024;
+
+/** Last full SSE frame in `buffer` that carries usage. */
+function usageFromSseText(text, fromPayload) {
+  let found = null;
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (!line.startsWith("data:")) continue;
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") continue;
+    let payload;
+    try {
+      payload = JSON.parse(data);
+    } catch {
+      continue;
+    }
+    const tokens = fromPayload(payload) || null;
+    if (tokens) found = tokens;
+  }
+  return found;
+}
+
+/**
+ * Record one usage row for a response that must stream through untouched.
+ *
+ * The body is piped through a pass-through transform: chunks reach the client
+ * unchanged and in order, while the frames are scanned for usage. The row is
+ * written exactly once — on the last frame (`flush`), or on client cancel — so
+ * a streamed audio/TTS answer is accounted like a buffered one instead of
+ * leaving no trace at all.
+ *
+ * @param {Response} response upstream response (its body is consumed)
+ * @param {object} ctx same shape as recordModalityUsage, plus allowZeroUsage
+ * @returns {Response} a response carrying the same bytes
+ */
+export function recordStreamedModalityUsage({ response, provider, model, endpoint, connectionId, apiKey, fromPayload, allowZeroUsage = false }) {
+  if (!response?.body) return recordModalityUsage({ response, provider, model, endpoint, connectionId, apiKey, fromPayload, allowZeroUsage }) || response;
+
+  const usageEventId = randomUUID();
+  const decoder = new TextDecoder();
+  let pending = "";
+  let seen = null;
+  let written = false;
+
+  const write = (status) => {
+    if (written) return;
+    written = true;
+    const tokens = seen || (allowZeroUsage ? { prompt_tokens: 0, completion_tokens: 0 } : null);
+    if (!tokens) return;
+    Promise.resolve(saveRequestUsage({
+      usageEventId,
+      provider: provider || "unknown",
+      model: model || "unknown",
+      tokens,
+      timestamp: new Date().toISOString(),
+      connectionId: connectionId || undefined,
+      apiKey: apiKey || undefined,
+      endpoint: endpoint || null,
+      status,
+    })).catch(() => {});
+  };
+
+  const scanner = new TransformStream({
+    transform(chunk, controller) {
+      // Forward first: accounting must never delay or alter the client's bytes.
+      controller.enqueue(chunk);
+      if (seen) return;
+      pending += decoder.decode(chunk, { stream: true });
+      const lastBreak = pending.lastIndexOf("\n");
+      if (lastBreak >= 0) {
+        const complete = pending.slice(0, lastBreak + 1);
+        pending = pending.slice(lastBreak + 1);
+        const tokens = usageFromSseText(complete, fromPayload);
+        if (tokens) seen = tokens;
+      }
+      if (pending.length > STREAM_USAGE_MAX_LINE_CHARS) pending = "";
+    },
+    flush() {
+      if (!seen && pending) {
+        const tokens = usageFromSseText(pending, fromPayload);
+        if (tokens) seen = tokens;
+      }
+      write("success");
+    },
+    cancel() {
+      // Client went away: the spend already happened upstream.
+      write("cancelled");
+    },
+  });
+
+  return new Response(response.body.pipeThrough(scanner), {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
+/**
+ * Record one request for a response whose shape may be JSON or SSE.
+ * JSON keeps the existing clone-and-peek path (no body copy), streams are
+ * scanned in flight. Either way exactly one row is written per response.
+ */
+export function withModalityUsage(response, ctx) {
+  if (!response) return response;
+  const contentType = String(response?.headers?.get?.("content-type") || "");
+  const streamed = !!response.body && !contentType.includes("json");
+  if (!streamed) {
+    recordModalityUsage({ ...ctx, response });
+    return response;
+  }
+  return recordStreamedModalityUsage({ ...ctx, response });
 }

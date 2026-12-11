@@ -13,6 +13,8 @@ import { FORMATS } from "open-sse/translator/formats.js";
 import { OPENAI_FINISH } from "open-sse/translator/schema/index.js";
 import { openaiToGeminiResponse } from "open-sse/translator/response/openai-to-gemini.js";
 import { getKeyAccessContext, enforceKeyAccessResolved } from "@/sse/services/keyAccess.js";
+import { extractClientKey } from "@/shared/utils/clientKey.js";
+import { withModalityUsage, geminiUsageToTokens } from "@/sse/utils/mediaUsage.js";
 
 let initialized = false;
 const GEMINI_NATIVE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -249,6 +251,25 @@ async function forwardGeminiNativeRequest(request, body, model, action) {
   const authError = await validateGeminiNativeClientKey(request);
   if (authError) return authError;
 
+  // This path answers Gemini directly (no handleChat), so it used to check the
+  // key and then write nothing: paid TTS/audio calls were invisible to usage,
+  // to the per-key limits and to the dashboard. One row per answered request,
+  // under the same key identity the checks above used.
+  const usageApiKey = extractGeminiClientApiKey(request) || extractClientKey(request);
+  const usageEndpoint = new URL(request.url).pathname;
+  const recordUsage = (response, connectionId) => withModalityUsage(response, {
+    provider: "gemini",
+    model: normalizeGeminiNativeModel(model),
+    endpoint: usageEndpoint,
+    connectionId,
+    apiKey: usageApiKey,
+    fromPayload: (payload) => geminiUsageToTokens(payload?.usageMetadata),
+    // An audio generation is billed per request; when the upstream reports no
+    // usageMetadata the row still exists, with the tokens we know (zero) and
+    // whatever price the pricing tables hold — never an invented price.
+    allowZeroUsage: true,
+  });
+
   const modelId = normalizeGeminiNativeModel(model);
   if (!GEMINI_NATIVE_MODEL_PATTERN.test(modelId)) {
     return Response.json({ error: { message: "Invalid model" } }, { status: 400 });
@@ -348,11 +369,11 @@ async function forwardGeminiNativeRequest(request, body, model, action) {
 
     if (upstreamResponse.ok) {
       await clearAccountError(credentials.connectionId, credentials, modelId);
-      return new Response(upstreamResponse.body, {
+      return recordUsage(new Response(upstreamResponse.body, {
         status: upstreamResponse.status,
         statusText: upstreamResponse.statusText,
         headers: corsHeadersFrom(upstreamResponse),
-      });
+      }), credentials.connectionId);
     }
 
     const errorText = await upstreamResponse.text();

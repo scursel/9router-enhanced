@@ -1,0 +1,218 @@
+// The Gemini-native audio/TTS path answers Google directly (no handleChat), so
+// it used to validate the client key and then write nothing: paid speech calls
+// were invisible to usage, to the per-key limits and to the dashboard.
+//
+// Pinned here, offline (upstream fetch mocked, no real credential):
+//   1. a JSON audio answer records ONE row with the provider's usageMetadata
+//      (prompt + candidates + thoughts, no invented price);
+//   2. a JSON answer with no usageMetadata still records one request row
+//      (zero tokens, no cost field — the repo prices it, we never guess);
+//   3. an SSE answer streams through byte-identical and records one row from
+//      the frame that carries usageMetadata;
+//   4. an SSE answer without usage still records one request row;
+//   5. a cancelled stream records once, as "cancelled";
+//   6. the row carries the same client-key identity the checks used;
+//   7. an upstream error terminal for the request writes no success row;
+//   8. geminiUsageToTokens maps the provider fields without inventing tokens.
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  handleChat: vi.fn(),
+  getSettings: vi.fn(),
+  isValidApiKey: vi.fn(),
+  getProviderCredentials: vi.fn(),
+  markAccountUnavailable: vi.fn(),
+  clearAccountError: vi.fn(),
+  saveRequestUsage: vi.fn(async () => {}),
+}));
+
+vi.mock("@/sse/handlers/chat.js", () => ({ handleChat: mocks.handleChat }));
+vi.mock("@/sse/services/auth.js", () => ({
+  getProviderCredentials: mocks.getProviderCredentials,
+  isValidApiKey: mocks.isValidApiKey,
+  markAccountUnavailable: mocks.markAccountUnavailable,
+  clearAccountError: mocks.clearAccountError,
+}));
+vi.mock("@/lib/localDb", () => ({ getSettings: mocks.getSettings }));
+vi.mock("@/lib/usageDb.js", () => ({ saveRequestUsage: mocks.saveRequestUsage }));
+vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({
+  getApiKeyByKey: async () => null,
+  getApiKeyPeriodUsage: async () => ({ cost: 0, tokens: 0 }),
+}));
+
+const { POST } = await import("../../src/app/api/v1beta/models/[...path]/route.js");
+const { geminiUsageToTokens } = await import("../../src/sse/utils/mediaUsage.js");
+
+const { TextEncoder } = globalThis;
+const enc = new TextEncoder();
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const AUDIO_BODY = {
+  contents: [{ parts: [{ text: "Say hello" }] }],
+  generationConfig: { responseModalities: ["AUDIO"] },
+};
+
+const json = (payload, headers = {}) => new Response(JSON.stringify(payload), {
+  status: 200,
+  headers: { "Content-Type": "application/json", ...headers },
+});
+
+const sse = (frames) => new Response(new ReadableStream({
+  start(controller) {
+    for (const frame of frames) controller.enqueue(enc.encode(frame));
+    controller.close();
+  },
+}), { status: 200, headers: { "Content-Type": "text/event-stream" } });
+
+const call = (path, headers = {}) => POST(
+  new Request(`https://router.test/v1beta/models/${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(AUDIO_BODY),
+  }),
+  { params: Promise.resolve({ path: [path] }) },
+);
+
+const rows = () => mocks.saveRequestUsage.mock.calls.map(([row]) => row);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.getSettings.mockResolvedValue({ requireApiKey: true });
+  mocks.isValidApiKey.mockResolvedValue(true);
+  mocks.getProviderCredentials.mockResolvedValue({
+    apiKey: "real-gemini-key",
+    connectionId: "gemini-conn-1",
+    connectionName: "Gemini Test",
+    providerSpecificData: {},
+  });
+  mocks.markAccountUnavailable.mockResolvedValue({ shouldFallback: false });
+  mocks.clearAccountError.mockResolvedValue(undefined);
+});
+
+describe("Gemini-native audio records usage once per request", () => {
+  it("records provider usageMetadata from a JSON answer", async () => {
+    global.fetch = vi.fn(async () => json({
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16", data: "AAAA" } }] } }],
+      usageMetadata: { promptTokenCount: 11, candidatesTokenCount: 220, thoughtsTokenCount: 9, totalTokenCount: 240 },
+    }));
+
+    const res = await call("gemini-2.5-flash-preview-tts:generateContent", { "x-goog-api-key": "client-key-json" });
+    expect(res.status).toBe(200);
+    await flush();
+
+    const recorded = rows();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({
+      provider: "gemini",
+      model: "gemini-2.5-flash-preview-tts",
+      endpoint: "/v1beta/models/gemini-2.5-flash-preview-tts:generateContent",
+      connectionId: "gemini-conn-1",
+      apiKey: "client-key-json",
+      status: "success",
+      tokens: { prompt_tokens: 11, completion_tokens: 229 },
+    });
+    // No price is invented here: cost is the repo's job.
+    expect(recorded[0].cost).toBeUndefined();
+    expect(String(recorded[0].usageEventId).length).toBeGreaterThan(10);
+  });
+
+  it("records one request row when the audio answer carries no usage at all", async () => {
+    global.fetch = vi.fn(async () => json({
+      candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16", data: "AAAA" } }] } }],
+    }));
+
+    const res = await call("gemini-2.5-flash-preview-tts:generateContent", { Authorization: "Bearer client-key-bearer" });
+    expect(res.status).toBe(200);
+    await flush();
+
+    const recorded = rows();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({
+      provider: "gemini",
+      model: "gemini-2.5-flash-preview-tts",
+      apiKey: "client-key-bearer",
+      tokens: { prompt_tokens: 0, completion_tokens: 0 },
+    });
+  });
+
+  it("streams SSE through unchanged and records the frame's usage", async () => {
+    const frames = [
+      'data: {"candidates":[{"content":{"parts":[{"text":"he"}]}}]}\r\n\r\n',
+      'data: {"candidates":[{"content":{"parts":[{"text":"llo"}]}}]}\r\n\r\n',
+      'data: {"candidates":[{"content":{"role":"model","parts":[{"text":""}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":30,"totalTokenCount":37}}\r\n\r\n',
+    ];
+    global.fetch = vi.fn(async () => sse(frames));
+
+    const res = await call("gemini-3.1-flash-tts-preview:streamGenerateContent", { "x-goog-api-key": "client-key-stream" });
+    expect(res.status).toBe(200);
+    // The client's bytes are untouched by the accounting pass-through.
+    expect(await res.text()).toBe(frames.join(""));
+    await flush();
+
+    const recorded = rows();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({
+      model: "gemini-3.1-flash-tts-preview",
+      apiKey: "client-key-stream",
+      status: "success",
+      tokens: { prompt_tokens: 7, completion_tokens: 30 },
+    });
+  });
+
+  it("records one row for an SSE answer without usageMetadata", async () => {
+    global.fetch = vi.fn(async () => sse([
+      'data: {"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}\r\n\r\n',
+    ]));
+
+    const res = await call("gemini-3.1-flash-tts-preview:streamGenerateContent", { "x-goog-api-key": "client-key-stream-2" });
+    await res.text();
+    await flush();
+
+    const recorded = rows();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0].tokens).toEqual({ prompt_tokens: 0, completion_tokens: 0 });
+    expect(recorded[0].status).toBe("success");
+  });
+
+  it("records a cancelled stream once, marked cancelled", async () => {
+    global.fetch = vi.fn(async () => sse([
+      'data: {"candidates":[{"content":{"parts":[{"text":"hi"}]}}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4}}\r\n\r\n',
+      'data: {"candidates":[{"content":{"parts":[{"text":"there"}]}}]}\r\n\r\n',
+    ]));
+
+    const res = await call("gemini-3.1-flash-tts-preview:streamGenerateContent", { "x-goog-api-key": "client-key-cancel" });
+    const reader = res.body.getReader();
+    await reader.read();
+    await reader.cancel().catch(() => {});
+    await flush();
+
+    const recorded = rows();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({ apiKey: "client-key-cancel", status: "cancelled" });
+  });
+
+  it("writes no success row when the upstream answer is an error", async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ error: { message: "boom" } }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    }));
+
+    const res = await call("gemini-2.5-flash-preview-tts:generateContent", { "x-goog-api-key": "client-key-error" });
+    expect(res.status).toBe(400);
+    await flush();
+
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("maps usageMetadata without inventing tokens", () => {
+    expect(geminiUsageToTokens({ promptTokenCount: 5, candidatesTokenCount: 6, thoughtsTokenCount: 2, totalTokenCount: 13 }))
+      .toEqual({ prompt_tokens: 5, completion_tokens: 8 });
+    // Missing split: total minus prompt is the output side.
+    expect(geminiUsageToTokens({ promptTokenCount: 5, totalTokenCount: 20 }))
+      .toEqual({ prompt_tokens: 5, completion_tokens: 15 });
+    expect(geminiUsageToTokens({ promptTokenCount: 5 })).toEqual({ prompt_tokens: 5, completion_tokens: 0 });
+    expect(geminiUsageToTokens({})).toBeNull();
+    expect(geminiUsageToTokens(null)).toBeNull();
+    expect(geminiUsageToTokens({ promptTokenCount: -1, candidatesTokenCount: "x" })).toBeNull();
+  });
+});
