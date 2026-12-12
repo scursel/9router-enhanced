@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-const { getCredentials, markUnavailable, proxyFetch } = vi.hoisted(() => ({
-  getCredentials: vi.fn(), markUnavailable: vi.fn(), proxyFetch: vi.fn(),
+const { getCredentials, markUnavailable, proxyFetch, checkRefresh } = vi.hoisted(() => ({
+  getCredentials: vi.fn(), markUnavailable: vi.fn(), proxyFetch: vi.fn(), checkRefresh: vi.fn(),
 }));
 
 vi.mock("@/lib/localDb", () => ({ getSettings: async () => ({ requireApiKey: false }), getCustomModels: async () => [] }));
@@ -16,7 +16,12 @@ vi.mock("@/sse/services/model.js", () => ({
   },
 }));
 vi.mock("@/sse/services/keyAccess.js", () => ({ getKeyAccessContext: vi.fn(), enforceKeyAccessResolved: vi.fn() }));
-vi.mock("@/sse/services/tokenRefresh.js", () => ({ checkAndRefreshToken: vi.fn() }));
+vi.mock("@/sse/services/tokenRefresh.js", () => ({ checkAndRefreshToken: checkRefresh }));
+vi.mock("@/sse/utils/mediaUsage.js", () => ({
+  recordModalityUsage: () => {},
+  estimateTextTokens: () => 1,
+  canonicalTokens: () => null,
+}));
 vi.mock("@/lib/network/connectionProxy.js", () => ({
   resolveConnectionProxyConfig: async () => ({ proxyPoolId: "pool-1", strictProxy: true }),
 }));
@@ -44,6 +49,10 @@ function send(fields = {}) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  // Fork handler refreshes tokens for every provider (upstream only Codex);
+  // an API-key credential has nothing to refresh, so pass it through.
+  checkRefresh.mockImplementation(async (_provider, credentials) => credentials);
+  markUnavailable.mockResolvedValue({ shouldFallback: false });
   getCredentials.mockResolvedValue({
     connectionId: "xai-1", apiKey: "fixture-key",
     providerSpecificData: { baseUrl: "https://example.invalid/ignore" },

@@ -7,7 +7,7 @@ import { FORMATS } from "../formats.js";
 import { buildChunk } from "../concerns/chunk.js";
 import { buildUsage } from "../concerns/usage.js";
 import { fallbackToolCallId } from "../concerns/toolCall.js";
-import { reasoningDelta, extractReasoningText } from "../concerns/reasoning.js";
+import { reasoningDelta, extractReasoningText, normalizeResponsesPhase, isResponsesCommentaryPhase } from "../concerns/reasoning.js";
 import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM, OPENAI_FINISH, MODEL_FALLBACK, RESPONSES_STATUS, RESPONSES_INCOMPLETE_FINISH } from "../schema/index.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
 
@@ -501,7 +501,26 @@ function flushEvents(state) {
 }
 
 // currentToolCallId is intentionally sticky for the current turn so flush/completion
-  // can still finalize as tool_calls even if the tool call was emitted before stream end.
+// can still finalize as tool_calls even if the tool call was emitted before stream end.
+//
+// When commentary->reasoning routing is opted in (for OpenAI Chat Completions clients
+// with thinking-only recovery such as Hermes — never Claude /v1/messages or generic
+// Chat clients) and a turn emitted only phase:"commentary"/"analysis" (or reasoning_content)
+// with no final_answer and no tool_calls while upstream reported status:"completed", we keep
+// finish_reason:"stop" (never synthesizing "length"):
+//   - Thinking-only recovery clients (Hermes) recognize (finish_reason:"stop", empty content,
+//     non-empty reasoning_content) as an incomplete turn and nudge completion without disabling
+//     reasoning or printing false max-token warnings (whereas "length" triggers truncation
+//     recovery that disables reasoning and injects a prose continuation).
+//   - Opted-in Responses streams mark their Response for emptyFailover.js so combo peek
+//     treats reasoning_content as deliverable output and commits immediately instead of holding
+//     for EMPTY_PEEK_DEADLINE_MS (45s) or failing over mid-session.
+//   - Streaming vs buffered trade-off: streaming routes opted-in commentary deltas into
+//     reasoning_content immediately as they arrive (zero TTFT buffering penalty, matching
+//     Hermes's native Codex Responses adapter), whereas buffered sseToJsonHandler inspects
+//     the completed output[] and keeps commentary visible whenever tool_calls are present.
+//   - Pivoted Claude/Gemini clients never opt into commentary->reasoning and never get
+//     synthetic "length" for completed turns; only response.incomplete maps to "length".
 function computeFinishReason(state) {
    return state.toolCallIndex > 0 || state.currentToolCallId
     ? OPENAI_FINISH.TOOL_CALLS
@@ -524,7 +543,80 @@ function registerToolChatIndex(state, idx, item, dataItemId, callId) {
   if (callId) state.respToolChatIndex.set(callId, idx);
 }
 
-function recoverOutputItem(item, state) {
+/**
+ * Record the normalized message `phase` by item_id and output_index so subsequent
+ * output_text deltas and item completions route commentary/analysis to reasoning_content.
+ */
+function recordMessagePhase(state, item, dataItemId, outputIndex) {
+  const phase = normalizeResponsesPhase(item?.phase);
+  state.respMessagePhase ??= new Map();
+  state.respOutputIndexPhase ??= new Map();
+  if (item?.id) state.respMessagePhase.set(item.id, phase);
+  if (dataItemId) state.respMessagePhase.set(dataItemId, phase);
+  if (Number.isInteger(outputIndex)) state.respOutputIndexPhase.set(outputIndex, phase);
+  return phase;
+}
+
+/**
+ * Resolve the active phase for a `response.output_text.delta` event.
+ */
+function resolveDeltaMessagePhase(state, data) {
+  const direct = normalizeResponsesPhase(data?.phase);
+  if (direct !== null) return direct;
+  if (data?.item_id && state.respMessagePhase?.has(data.item_id)) {
+    return state.respMessagePhase.get(data.item_id);
+  }
+  if (Number.isInteger(data?.output_index) && state.respOutputIndexPhase?.has(data.output_index)) {
+    return state.respOutputIndexPhase.get(data.output_index);
+  }
+  if (!data?.item_id || data.item_id === state.respActiveMessageItemId) {
+    return state.respActiveMessagePhase ?? null;
+  }
+  return null;
+}
+
+/**
+ * Resolve the phase of a completed message item without consulting active-stream fallback,
+ * preventing stale phase bleed onto phaseless items in `response.completed.output`.
+ */
+function resolveCompletedMessagePhase(state, item, outputIndex = undefined) {
+  const direct = normalizeResponsesPhase(item?.phase);
+  if (direct !== null) return direct;
+  if (item?.id && state.respMessagePhase?.has(item.id)) {
+    return state.respMessagePhase.get(item.id);
+  }
+  if (Number.isInteger(outputIndex) && state.respOutputIndexPhase?.has(outputIndex)) {
+    return state.respOutputIndexPhase.get(outputIndex);
+  }
+  return null;
+}
+
+/**
+ * Emit a streamed `reasoning_content` chunk while inserting a `\n\n` boundary whenever
+ * consecutive reasoning chunks come from distinct logical blocks (e.g., a reasoning summary
+ * followed by a commentary message, or two separate commentary messages).
+ */
+function emitReasoningChunk(state, text, blockKey) {
+  let out = text;
+  if (
+    state.respReasoningEmitted &&
+    state.respLastReasoningBlockKey &&
+    state.respLastReasoningBlockKey !== blockKey &&
+    !state.respReasoningEndsWithNewline &&
+    !out.startsWith("\n")
+  ) {
+    out = `\n\n${out}`;
+  }
+  state.respReasoningEmitted = true;
+  state.respLastReasoningBlockKey = blockKey;
+  state.respReasoningEndsWithNewline = out.endsWith("\n");
+  return buildChunk(
+    { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
+    reasoningDelta(out)
+  );
+}
+
+function recoverOutputItem(item, state, outputIndex = undefined) {
   if (!item || typeof item !== "object") return [];
   const chunks = [];
 
@@ -533,6 +625,9 @@ function recoverOutputItem(item, state) {
     state.respTextItems ??= new Set();
     if (state.respTextAnonymous) return [];
     if (item.id && state.respTextItems.has(item.id)) return [];
+
+    const itemPhase = resolveCompletedMessagePhase(state, item, outputIndex);
+    const isCommentary = Boolean(state.routeResponsesCommentaryToReasoning) && isResponsesCommentaryPhase(itemPhase);
 
     let text = "";
     if (Array.isArray(item.content)) {
@@ -550,19 +645,26 @@ function recoverOutputItem(item, state) {
       state.respTextItems.add(item.id);
     } else {
       // No id to correlate: the same text can arrive in output_item.done and again in
-      // response.completed, while distinct id-less messages must all be kept.
+      // response.completed, while distinct id-less messages (and commentary vs final_answer)
+      // must all be kept.
       state.respAnonymousTexts ??= new Set();
-      if (state.respAnonymousTexts.has(text)) return [];
-      state.respAnonymousTexts.add(text);
+      const anonKey = `${isCommentary ? "commentary" : "content"}:${text}`;
+      if (state.respAnonymousTexts.has(anonKey)) return [];
+      state.respAnonymousTexts.add(anonKey);
     }
 
     if (text) {
-      chunks.push(
-        buildChunk(
-          { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
-          { content: text }
-        )
-      );
+      if (isCommentary) {
+        const blockKey = `commentary:${item.id ?? (Number.isInteger(outputIndex) ? `idx:${outputIndex}` : `rec:${state.respReasoningBlockSeq = (state.respReasoningBlockSeq || 0) + 1}`)}`;
+        chunks.push(emitReasoningChunk(state, text, blockKey));
+      } else {
+        chunks.push(
+          buildChunk(
+            { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
+            { content: text }
+          )
+        );
+      }
     }
     return chunks;
   }
@@ -691,6 +793,11 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
       state.respTextAnonymous = true;
     }
 
+    const phase = resolveDeltaMessagePhase(state, data);
+    if (state.routeResponsesCommentaryToReasoning && isResponsesCommentaryPhase(phase)) {
+      const blockKey = `commentary:${data.item_id ?? state.respActiveMessageItemId ?? (Number.isInteger(data.output_index) ? `idx:${data.output_index}` : `seq:${state.respMessageSeq || 0}`)}`;
+      return emitReasoningChunk(state, delta, blockKey);
+    }
     return buildChunk(
       { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
       { content: delta }
@@ -700,6 +807,20 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
   // Text content done (ignore, we handle via delta)
   if (eventType === "response.output_text.done") {
     return null;
+  }
+
+  // Track message item phase on output_item.added; clear active-message phase when any
+  // non-message item starts so stale commentary phase cannot leak onto later phaseless text.
+  if (eventType === "response.output_item.added") {
+    if (data.item?.type === RESPONSES_ITEM.MESSAGE || data.item?.type === "message") {
+      state.respMessageSeq = (state.respMessageSeq || 0) + 1;
+      const phase = recordMessagePhase(state, data.item, data.item_id, data.output_index);
+      state.respActiveMessagePhase = phase;
+      state.respActiveMessageItemId = data.item.id || data.item_id || null;
+      return null;
+    }
+    state.respActiveMessagePhase = null;
+    state.respActiveMessageItemId = null;
   }
 
   // Function call started (standard function_call or custom_tool_call).
@@ -745,9 +866,20 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
     );
   }
 
-  // Message done (standard message output_item.done)
+  // Message done (standard message output_item.done).
+  // Edge case (A-6): if an upstream omits `phase` on output_item.added and output_text.delta
+  // and only sets `phase: "commentary"` here in output_item.done, those earlier deltas were
+  // already streamed as `content` (without buffering every message item) and recoverOutputItem
+  // deduplicates via respTextItems, so late-only phase metadata only routes items without deltas.
   if (eventType === "response.output_item.done" && (data.item?.type === RESPONSES_ITEM.MESSAGE || data.item?.type === "message")) {
-    const recovered = recoverOutputItem(data.item, state);
+    if (data.item.phase !== undefined) {
+      recordMessagePhase(state, data.item, data.item_id, data.output_index);
+    }
+    const recovered = recoverOutputItem(data.item, state, data.output_index);
+    if (!data.item.id || data.item.id === state.respActiveMessageItemId) {
+      state.respActiveMessagePhase = null;
+      state.respActiveMessageItemId = null;
+    }
     if (recovered.length > 0) {
       return recovered.length === 1 ? recovered[0] : recovered;
     }
@@ -800,6 +932,8 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
       return null;
     }
 
+    state.respActiveMessagePhase = null;
+    state.respActiveMessageItemId = null;
     const recovered = [];
     if (Array.isArray(data.response?.output)) {
       for (const item of data.response.output) {
@@ -866,10 +1000,10 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
   if (eventType === "response.reasoning_summary_text.delta" || eventType === "response.reasoning_text.delta") {
     const delta = data.delta || "";
     if (!delta) return null;
-    return buildChunk(
-      { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
-      reasoningDelta(delta)
-    );
+    const blockKey = eventType === "response.reasoning_summary_text.delta"
+      ? `reasoning_summary:${data.item_id ?? data.output_index ?? ""}:${data.summary_index ?? 0}`
+      : `reasoning_text:${data.item_id ?? data.output_index ?? ""}:${data.content_index ?? 0}`;
+    return emitReasoningChunk(state, delta, blockKey);
   }
 
   // Ignore other events

@@ -2,9 +2,15 @@
 
 import { useEffect, useState } from "react";
 import { Modal, Button } from "@/shared/components";
-import { readKeyPresets, deleteKeyPreset, subscribeKeyPresets } from "./cliEndpointPresets";
+import { readKeyPresets, upsertKeyPreset, deleteKeyPreset, subscribeKeyPresets } from "./cliEndpointPresets";
+import { maskApiKey } from "@/shared/utils/maskApiKey";
 
-export default function ApiKeySelect({ value, onChange, apiKeys = [], className = "" }) {
+export { maskApiKey };
+
+// Masked picker ported from upstream ea51fca8 (adapted to fork styling).
+// Fork behavior preserved: the cloud/no-keys hint span and save-as-preset.
+
+export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabled = false, className = "" }) {
   const [savedKeys, setSavedKeys] = useState([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [draftKey, setDraftKey] = useState("");
@@ -16,23 +22,13 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], className 
     return subscribeKeyPresets(sync);
   }, []);
 
-  useEffect(() => {
-    if (pickerOpen) {
-      setDraftKey("");
-      setShowDraft(false);
-    }
-  }, [pickerOpen]);
-
-  const mask = (key) => {
-    if (!key) return "";
-    return key.length <= 12 ? "••••" : `${key.slice(0, 6)}…${key.slice(-4)}`;
-  };
-
   const selected = apiKeys.find((key) => key.key === value) || savedKeys.find((preset) => preset.key === value);
+  // Saved-preset names default to the key itself in cliEndpointPresets — never render a name equal to the key.
+  const selectedName = selected?.name && selected.name !== value ? selected.name : null;
   const selectedLabel = value
-    ? selected?.name
-      ? `${selected.name} · ${mask(value)}`
-      : mask(value)
+    ? selectedName
+      ? `${selectedName} · ${maskApiKey(value)}`
+      : maskApiKey(value)
     : "Select API key";
 
   const choose = (key) => {
@@ -40,23 +36,44 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], className 
     setPickerOpen(false);
   };
 
-  const useCustom = () => {
-    const key = draftKey.trim();
-    if (key) choose(key);
+  const draft = draftKey.trim();
+  const applyCustom = () => {
+    if (draft) choose(draft);
   };
+  // Legacy alias kept for compatibility with older pickers/tests.
+  const useCustom = applyCustom;
+  const saveCustom = () => {
+    if (!draft) return;
+    upsertKeyPreset(draft);
+    choose(draft);
+  };
+  const canSave = draft.length > 0 && !apiKeys.some((k) => k.key === draft) && !savedKeys.some((pr) => pr.key === draft);
 
   const removeSaved = (name) => {
+    const wasSelected = savedKeys.some((preset) => preset.name === name && preset.key === value);
     deleteKeyPreset(name);
-    if (savedKeys.some((preset) => preset.name === name && preset.key === value)) {
-      onChange("");
+    if (wasSelected) {
+      // Fork behavior (pre-picker): fall back to another key instead of clearing the selection.
+      const fallback = apiKeys[0]?.key ?? savedKeys.find((preset) => preset.name !== name)?.key ?? "";
+      onChange(fallback);
     }
   };
+
+  // Fork: with no keys anywhere, keep the static hint instead of a picker.
+  const noKeys = apiKeys.length === 0 && savedKeys.length === 0 && !value;
+  if (noKeys) {
+    return (
+      <span className={`min-w-0 rounded bg-surface/40 px-2 py-2 text-xs text-text-muted sm:py-1.5 ${className}`}>
+        {cloudEnabled ? "No API keys - Create one in Keys page" : "sk_9router (default)"}
+      </span>
+    );
+  }
 
   return (
     <div className={className}>
       <button
         type="button"
-        onClick={() => setPickerOpen(true)}
+        onClick={() => { setDraftKey(""); setShowDraft(false); setPickerOpen(true); }}
         aria-haspopup="dialog"
         aria-expanded={pickerOpen}
         aria-label={`API key: ${selectedLabel}`}
@@ -70,9 +87,9 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], className 
 
       <Modal isOpen={pickerOpen} onClose={() => setPickerOpen(false)} title="Select API Key" size="md">
         <div className="flex flex-col gap-1.5">
-          {apiKeys.map((key) => (
+          {apiKeys.map((key, idx) => (
             <button
-              key={key.key}
+              key={key.id ?? `${key.key}:${idx}`}
               type="button"
               onClick={() => choose(key.key)}
               aria-pressed={value === key.key}
@@ -80,7 +97,7 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], className 
                 value === key.key ? "bg-primary/10 text-primary" : "text-text-main hover:bg-surface-2"
               }`}
             >
-              <span className="min-w-0 truncate font-mono">{key.name ? `${key.name} · ` : ""}{mask(key.key)}</span>
+              <span className="min-w-0 truncate font-mono">{key.name ? `${key.name} · ` : ""}{maskApiKey(key.key)}</span>
               {value === key.key && <span className="material-symbols-outlined text-[16px]">check</span>}
             </button>
           ))}
@@ -95,7 +112,7 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], className 
                   value === preset.key ? "bg-primary/10 text-primary" : "text-text-main hover:bg-surface-2"
                 }`}
               >
-                <span className="min-w-0 truncate font-mono">{preset.name ? `${preset.name} · ` : ""}{mask(preset.key)}</span>
+                <span className="min-w-0 truncate font-mono">{preset.name && preset.name !== preset.key ? `${preset.name} · ` : ""}{maskApiKey(preset.key)}</span>
                 {value === preset.key && <span className="material-symbols-outlined text-[16px]">check</span>}
               </button>
               <button
@@ -123,7 +140,7 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], className 
                   type={showDraft ? "text" : "password"}
                   value={draftKey}
                   onChange={(event) => setDraftKey(event.target.value)}
-                  onKeyDown={(event) => { if (event.key === "Enter") useCustom(); }}
+                  onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); applyCustom(); } }}
                   placeholder="sk-..."
                   aria-label="Custom API key"
                   aria-describedby="custom-key-help"
@@ -140,9 +157,14 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], className 
                   <span className="material-symbols-outlined" style={{ fontSize: "16px" }}>{showDraft ? "visibility_off" : "visibility"}</span>
                 </button>
               </div>
-              <Button size="sm" onClick={useCustom} disabled={!draftKey.trim()}>
+              <Button type="button" size="sm" onClick={useCustom} disabled={!draft}>
                 Use key
               </Button>
+              {canSave && (
+                <Button type="button" size="sm" variant="ghost" onClick={saveCustom}>
+                  Save preset
+                </Button>
+              )}
             </div>
           </div>
         </div>

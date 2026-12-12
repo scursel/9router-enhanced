@@ -80,7 +80,7 @@ describe("v0.6.1 key limits and expiry", () => {
       expect(body.error.type).toBe("authentication_error");
 
       // The same denial reaches the /v1 gates, ahead of the allow list.
-      const ctx = await keyAccess.getKeyAccessContext(req(record.key));
+      const ctx = await keyAccess.getKeyAccessContext(req(record.key), now);
       const gate = await keyAccess.enforceKeyAccess(ctx, "anything");
       expect(gate.status).toBe(401);
     }
@@ -109,12 +109,12 @@ describe("v0.6.1 key limits and expiry", () => {
     expect(body.error.message).toContain("daily limit");
 
     // Restricted key over budget: quota wins over the allow list.
-    const ctx = await keyAccess.getKeyAccessContext(req(scoped.key));
+    const ctx = await keyAccess.getKeyAccessContext(req(scoped.key), now);
     expect(ctx.restricted).toBe(true);
     expect(ctx.denied?.status).toBe(429);
     expect((await keyAccess.enforceKeyAccess(ctx, "Mine")).status).toBe(429);
     // Unrestricted key under budget stays unrestricted (no context at all).
-    expect(await keyAccess.getKeyAccessContext(req(open.key))).toBeNull();
+    expect(await keyAccess.getKeyAccessContext(req(open.key), now)).toBeNull();
   });
 
   it("scopes the counter to the period: daily ignores yesterday, never counts everything", async () => {

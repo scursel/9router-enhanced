@@ -127,6 +127,8 @@ describe("Claude usage lock recovery", () => {
   it("clears a stale lock when live OAuth usage reports capacity available", async () => {
     const locked = lockedConnection();
     mocks.getProviderConnections.mockResolvedValue([locked]);
+    // The probe releases through releaseRateLimitFromUsage, which re-reads by id.
+    mocks.getProviderConnectionById.mockResolvedValue(locked);
     mocks.getClaudeUsage.mockResolvedValue(healthyUsage());
 
     const { recoverClaudeRateLimitLocks } = await import("@/sse/services/claudeQuotaRecovery.js");
@@ -190,6 +192,8 @@ describe("Claude usage lock recovery", () => {
       .mockResolvedValueOnce([locked])
       .mockResolvedValueOnce([locked])
       .mockResolvedValue([clearedConnection(locked)]);
+    // The probe releases through releaseRateLimitFromUsage, which re-reads by id.
+    mocks.getProviderConnectionById.mockResolvedValue(locked);
     mocks.getClaudeUsage.mockResolvedValue(healthyUsage());
 
     const { getProviderCredentials } = await import("@/sse/services/auth.js");

@@ -19,11 +19,27 @@ data
 logs
 
 # Local env files (inject at runtime via --env-file or -e)
-.env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env*
+!.env.example
+
+# Machine state / secrets that must never enter the build context
+# (the builder runs `COPY . ./`; .build-home holds jwt-secret + SQLite state)
+.commandcode
+**/.commandcode
+.next-cli-build
+cli/.build-home
+cli/app
+*.tgz
+*.tar
+*.zip
+**/jwt-secret
+**/machine-id
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+**/*.sqlite-journal
+**/*.db
+tests/results.json
 
 # Debug logs
 npm-debug.log*

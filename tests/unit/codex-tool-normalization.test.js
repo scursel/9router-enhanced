@@ -362,4 +362,51 @@ describe("CodexExecutor tool normalization", () => {
       expect(parsed[0].parameters.properties[name].pattern).toBe(patterns[name]);
     }
   });
+
+  it("strips uniqueItems and lookaround patterns while preserving map keys and literal data", () => {
+    const patterns = {
+      lookahead: "^(?=abc)abc$",
+      lookbehind: "(?<=prefix)suffix$",
+      negativeLookbehind: "(?<!prefix)suffix$",
+      escaped: "^\\(?=literal$",
+      characterClass: "^[(?=!<]+$",
+      compatible: "^(?:abc|def)$",
+    };
+    const sourceParameters = {
+      type: "object",
+      properties: {
+        tags: { type: "array", items: { type: "string" }, uniqueItems: true },
+        // A property *named* "uniqueItems" is a map key, not the keyword; its
+        // `default`/`enum` values are literal data and must survive verbatim.
+        uniqueItems: { type: "boolean", default: { uniqueItems: true }, enum: [{ uniqueItems: false }] },
+        ...Object.fromEntries(Object.entries(patterns).map(([name, pattern]) => [name, { type: "string", pattern, minLength: 1 }])),
+      },
+      $defs: {
+        UniqueList: { type: "array", items: { type: "string" }, uniqueItems: false },
+        // A $defs entry *named* "pattern" is a map key, not the keyword.
+        pattern: { type: "string", pattern: "^[a-z]+$" },
+      },
+    };
+    const tools = normalizeTools([{ type: "function", name: "probe", parameters: sourceParameters }]);
+    const params = tools[0].parameters;
+
+    expect(params.properties.tags).toEqual({ type: "array", items: { type: "string" } });
+    expect(params.properties.uniqueItems).toEqual({
+      type: "boolean",
+      default: { uniqueItems: true },
+      enum: [{ uniqueItems: false }],
+    });
+    expect(params.$defs.UniqueList).toEqual({ type: "array", items: { type: "string" } });
+    expect(params.$defs.pattern.pattern).toBe("^[a-z]+$");
+    for (const name of ["lookahead", "lookbehind", "negativeLookbehind"]) {
+      expect(params.properties[name]).toEqual({ type: "string", minLength: 1 });
+      expect(sourceParameters.properties[name].pattern).toBe(patterns[name]);
+    }
+    for (const name of ["escaped", "characterClass", "compatible"]) {
+      expect(params.properties[name].pattern).toBe(patterns[name]);
+    }
+    // Copy-on-write: the caller's schema is untouched for other providers.
+    expect(sourceParameters.properties.tags.uniqueItems).toBe(true);
+  });
+
 });

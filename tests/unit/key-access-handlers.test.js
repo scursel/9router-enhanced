@@ -48,6 +48,25 @@ vi.mock("@/sse/services/tokenRefresh.js", () => ({
   updateProviderCredentials: vi.fn(),
 }));
 vi.mock("open-sse/handlers/chatCore.js", () => ({ handleChatCore: mocks.handleChatCore }));
+// handleFetch runs the real SSRF guard (assertPublicUrlResolved) on its target
+// URL BEFORE the per-key gate below, and the fetch cases use
+// https://example.com. On an offline machine that DNS lookup hangs until the
+// OS resolver gives up, blowing the test timeout before the access check is
+// even reached. Fixture only example.com's DNS answer — a public address, so
+// the guard's real blocked-address check still runs over it; every other host
+// still resolves through the real node:dns. File-scoped: vitest mocks this
+// module only within this test file's module graph.
+vi.mock("node:dns", async (importOriginal) => {
+  const actual = await importOriginal();
+  const lookup = async (host, options) => (host === "example.com"
+    ? [{ address: "93.184.216.34", family: 4 }]
+    : actual.default.promises.lookup(host, options));
+  return {
+    ...actual,
+    default: { ...actual.default, promises: { ...actual.default.promises, lookup } },
+    promises: { ...actual.promises, lookup },
+  };
+});
 
 const { handleChat } = await import("../../src/sse/handlers/chat.js");
 const { handleEmbeddings } = await import("../../src/sse/handlers/embeddings.js");

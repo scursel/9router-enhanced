@@ -5,7 +5,13 @@ import { join } from "path";
 import { CommandCodeExecutor } from "../../../open-sse/executors/commandcode.js";
 import { openaiToCommandCodeRequest } from "../../../open-sse/translator/request/openai-to-commandcode.js";
 
-describe("Live verification: CommandCode real upstream call", () => {
+// Gated by RUN_REAL=1 like every other file in real/ (tests/translator/AGENTS.md
+// §3): the default offline suite must never make live calls or read the real
+// ~/.commandcode credentials. Without this gate, merely having auth.json on
+// the machine turned the default run into a live upstream call (429 ≠ 200).
+const RUN_REAL = process.env.RUN_REAL === "1";
+
+describe.skipIf(!RUN_REAL)("Live verification: CommandCode real upstream call", () => {
   it("authenticates and streams SSE response via CommandCodeExecutor", async () => {
     const authPath = join(homedir(), ".commandcode", "auth.json");
     if (!existsSync(authPath)) {

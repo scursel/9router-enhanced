@@ -20,8 +20,23 @@ import { CLAUDE_BLOCK, RESPONSES_ITEM } from "../translator/schema/blocks.js";
 import { CLAUDE_EVENT, CLAUDE_DELTA, RESPONSES_EVENT, RESPONSES_EVENT_PREFIX } from "../translator/schema/streamEvents.js";
 import { toOpenAIFinish } from "../translator/concerns/finishReason.js";
 import { FORMATS } from "../translator/formats.js";
+import { extractReasoningText } from "../translator/concerns/reasoning.js";
 import { EMPTY_PEEK_DEADLINE_MS } from "../config/runtimeConfig.js";
 import { parseSSELine } from "../utils/streamHelpers.js";
+
+const reasoningAsContentResponses = new WeakSet();
+
+// Mark a streamed Response whose reasoning_content carries actionable client output
+// (e.g. Responses commentary->reasoning mode) so combo empty-failover commits on
+// the first reasoning delta instead of holding until deadline or failing over.
+export function markReasoningAsContentResponse(response) {
+  if (response && typeof response === "object") reasoningAsContentResponses.add(response);
+  return response;
+}
+
+export function shouldCountReasoningAsContent(response) {
+  return Boolean(response && typeof response === "object" && reasoningAsContentResponses.has(response));
+}
 
 // OpenAI chat content test. A chunk counts as content only if it carries
 // assistant output the caller can consume:
@@ -32,8 +47,9 @@ import { parseSSELine } from "../utils/streamHelpers.js";
 //     content; treating it as content would defeat the whole check (and A0's own retry,
 //     which is gated on "no chunk received yet").
 //   * reasoning_content / delta.reasoning — a think-then-abort produces reasoning only,
-//     which A0 treats as an unusable-but-non-empty turn; it must still fall through.
-export function deltaHasClientContent(delta) {
+//     which A0 treats as an unusable-but-non-empty turn; it must still fall through,
+//     unless countReasoningAsContent is opted in for commentary->reasoning streams.
+export function deltaHasClientContent(delta, { countReasoningAsContent = false } = {}) {
   if (!delta || typeof delta !== "object") return false;
   const c = delta.content;
   if (typeof c === "string" && c.length > 0) return true;
@@ -41,6 +57,7 @@ export function deltaHasClientContent(delta) {
   if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) return true;
   // OpenAI "Responses" style / non-chat deltas occasionally use output_text
   if (typeof delta.output_text === "string" && delta.output_text.length > 0) return true;
+  if (countReasoningAsContent && extractReasoningText(delta).length > 0) return true;
   return false;
 }
 
@@ -104,7 +121,7 @@ function inspectResponsesEvent(obj) {
 
 // Inspect one complete client-format SSE line (parsed with the shared parseSSELine) and report
 // whether it carries content and/or a finish reason. Non-data lines and "[DONE]" carry nothing.
-export function inspectSSELine(line) {
+export function inspectSSELine(line, options = {}) {
   const parsed = parseSSELine(line.trimStart());
   if (!parsed || parsed.done) return { content: false, finishReason: null };
   if (typeof parsed.type === "string" && !Array.isArray(parsed.choices)) {
@@ -112,7 +129,7 @@ export function inspectSSELine(line) {
   }
   let content = false, finishReason = null;
   for (const choice of parsed.choices || []) {
-    if (deltaHasClientContent(choice.delta || choice.message || {})) content = true;
+    if (deltaHasClientContent(choice.delta || choice.message || {}, options)) content = true;
     if (choice.finish_reason) finishReason = choice.finish_reason;
   }
   return { content, finishReason };
@@ -121,11 +138,11 @@ export function inspectSSELine(line) {
 // Scan the COMPLETE lines of a decoded SSE buffer and update the running decision.
 // The trailing fragment (a line still being received) is not parsed — it is returned in
 // `state.pending` for the caller to prepend to the next chunk. `sawContent` latches true.
-export function scanSSEBuffer(text, state = { sawContent: false, finishReason: null }) {
+export function scanSSEBuffer(text, state = { sawContent: false, finishReason: null }, options = {}) {
   const lines = text.split("\n");
   state.pending = lines.pop();
   for (const line of lines) {
-    const info = inspectSSELine(line);
+    const info = inspectSSELine(line, options);
     if (info.content) state.sawContent = true;
     if (info.finishReason) state.finishReason = info.finishReason;
   }
@@ -145,11 +162,12 @@ export function isNoRetryFinish(finishReason) {
 // possibly-valid slow stream). Returns the decision, the buffered head bytes, the live reader,
 // and — if the deadline fired mid-read — the still-pending read() (`pendingRead`) so the caller
 // can resume from it WITHOUT abandoning the chunk it will deliver.
-export async function peekStreamForContent(body, { deadlineMs = EMPTY_PEEK_DEADLINE_MS } = {}) {
+export async function peekStreamForContent(body, { deadlineMs = EMPTY_PEEK_DEADLINE_MS, countReasoningAsContent = false } = {}) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const headChunks = [];
   const state = { sawContent: false, finishReason: null };
+  const scanOpts = countReasoningAsContent ? { countReasoningAsContent: true } : undefined;
   let textBuf = "";
 
   // Clamp: 0 / NaN / negative would otherwise disable the timeout and let a stalled-but-open
@@ -179,12 +197,12 @@ export async function peekStreamForContent(body, { deadlineMs = EMPTY_PEEK_DEADL
     const { done, value } = res;
     pendingRead = null;
     if (done) {
-      if (textBuf) scanSSEBuffer(textBuf + "\n", state); // final line without a trailing newline
+      if (textBuf) scanSSEBuffer(textBuf + "\n", state, scanOpts); // final line without a trailing newline
       return settle({ outcome: state.sawContent ? "content" : "empty", timedOut: false, head: headChunks, reader, pendingRead: null, finishReason: state.finishReason });
     }
     headChunks.push(value);
     textBuf += decoder.decode(value, { stream: true });
-    scanSSEBuffer(textBuf, state);
+    scanSSEBuffer(textBuf, state, scanOpts);
     textBuf = state.pending; // only the not-yet-complete line carries over
     if (state.sawContent) {
       return settle({ outcome: "content", timedOut: false, head: headChunks, reader, pendingRead: null, finishReason: state.finishReason });

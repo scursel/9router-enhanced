@@ -12,7 +12,10 @@ const mocks = vi.hoisted(() => ({
 
 const realpathSync = vi.hoisted(() => vi.fn(() => { throw new Error("not found"); }));
 
-vi.mock("node:fs", () => ({ realpathSync }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, realpathSync };
+});
 
 vi.mock("child_process", () => ({
   execSync: mocks.execSync,
@@ -57,6 +60,13 @@ describe("headroom detect", () => {
     });
 
     expect(findPython310()).toBe(binPython);
+    // --version runs without a shell and is time-bounded (upstream 17427458).
+    expect(mocks.execFileSync).toHaveBeenCalledWith(
+      binPython,
+      ["--version"],
+      expect.objectContaining({ windowsHide: true, timeout: 8000 }),
+    );
+    expect(mocks.execSync).not.toHaveBeenCalledWith(expect.stringContaining("--version"), expect.anything());
   });
 
   it("uses the pipx environment behind the Headroom executable symlink", () => {

@@ -361,7 +361,11 @@ function convertOpenAIToolChoice(choice) {
   // OpenAI string forms: "auto" | "none" | "required"
   if (typeof choice === "string") {
     if (choice === "required") return { type: "any" };
-    return { type: "auto" }; // "auto", "none", or anything unexpected
+    // Claude rejects nothing here: "auto" and "none" are both native types,
+    // and collapsing "none" into "auto" flips "do not call tools" into
+    // "call freely" — a behavior change the client never asked for.
+    if (choice === "none") return { type: "none" };
+    return { type: "auto" }; // "auto", or anything unexpected
   }
 
   if (typeof choice === "object") {

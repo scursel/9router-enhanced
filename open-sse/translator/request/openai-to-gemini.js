@@ -142,16 +142,23 @@ function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG
 
   // Convert messages
   if (body.messages && Array.isArray(body.messages)) {
+    // Accumulate every system message instead of overwriting: an OpenAI client
+    // may send several system turns (e.g. a framework rule stacked on the chat's
+    // own system prompt). Each overwrote the previous systemInstruction, silently
+    // dropping every rule but the last. Gemini takes one systemInstruction with
+    // repeated parts, so keep one part per system message, in order.
+    const systemParts = [];
+    const pushSystemPart = (content) => {
+      const text = typeof content === "string" ? content : extractTextContent(content);
+      if (text) systemParts.push({ text });
+    };
     for (let i = 0; i < body.messages.length; i++) {
       const msg = body.messages[i];
       const role = msg.role;
       const content = msg.content;
 
       if (role === ROLE.SYSTEM && body.messages.length > 1) {
-        result.systemInstruction = {
-          role: GEMINI_ROLE.USER,
-          parts: [{ text: typeof content === "string" ? content : extractTextContent(content) }]
-        };
+        pushSystemPart(content);
       } else if (role === ROLE.USER || (role === ROLE.SYSTEM && body.messages.length === 1)) {
         const parts = convertOpenAIContentToParts(content);
         if (parts.length > 0) {
@@ -275,6 +282,9 @@ function openaiToGeminiBase(model, body, stream, signature = DEFAULT_THINKING_AG
           result.contents.push({ role: GEMINI_ROLE.MODEL, parts });
         }
       }
+    }
+    if (systemParts.length > 0) {
+      result.systemInstruction = { role: GEMINI_ROLE.USER, parts: systemParts };
     }
   }
 

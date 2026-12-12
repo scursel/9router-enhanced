@@ -25,6 +25,21 @@ function sanitizeQuery(query) {
   return { clean };
 }
 
+/** Redact the credential (raw and URL-encoded forms) from text bound for logs/clients. */
+function redactToken(text, token) {
+  if (!text || token == null) return text;
+  const raw = typeof token === "string" ? token : String(token);
+  if (!raw || raw === "[object Object]") return text;
+  const forms = new Set([raw]);
+  try { forms.add(encodeURIComponent(raw)); } catch { /* keep raw form only */ }
+  try { forms.add(new URLSearchParams({ k: raw }).toString().slice(2)); } catch { /* keep raw form only */ }
+  let out = String(text);
+  for (const form of [...forms].sort((a, b) => b.length - a.length)) {
+    if (form) out = out.replaceAll(form, "[redacted]");
+  }
+  return out;
+}
+
 // Strip non-ASCII chars from header values (HTTP headers must be ByteString).
 function sanitizeHeaders(headers) {
   if (!headers) return headers;
@@ -107,7 +122,7 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
     // this is the belt-and-braces so no builder path can skip that check.
     assertCredentialDestination({ id: provider.id, ...providerConfig }, params, url);
   } catch (err) {
-    return { success: false, status: 400, error: err?.message || `Invalid request for ${provider.id}` };
+    return { success: false, status: 400, error: redactToken(err?.message || `Invalid request for ${provider.id}`, token) };
   }
 
   // Timeout = min(provider timeout, remaining global)
@@ -129,7 +144,7 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
     clearTimeout(timer);
     if (!resp.ok) {
       const errText = await resp.text().catch(() => "");
-      const detail = (token ? errText.replaceAll(token, "[redacted]") : errText).slice(0, 200);
+      const detail = redactToken(errText, token).slice(0, 200);
       log?.error?.("SEARCH", `${provider.id} ${resp.status}: ${detail}`);
       return { success: false, status: resp.status, error: `${provider.id} returned ${resp.status}: ${detail}` };
     }
@@ -165,8 +180,7 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
     clearTimeout(timer);
     const isTimeout = err.name === "AbortError";
     const status = isTimeout ? 504 : 502;
-    const detail = token ? err.message.replaceAll(token, "[redacted]") : err.message;
-    const error = `${provider.id} ${isTimeout ? "timeout" : "error"}: ${detail}`;
+    const error = `${provider.id} ${isTimeout ? "timeout" : "error"}: ${redactToken(err.message, token)}`;
     log?.error?.("SEARCH", error);
     return { success: false, status, error };
   }

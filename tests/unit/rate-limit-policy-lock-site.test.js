@@ -174,6 +174,29 @@ vi.mock("@/sse/utils/logger.js", () => ({ debug: vi.fn(), info: vi.fn(), warn: v
 vi.mock("../../src/sse/services/codexQuotaRecovery.js", () => ({
   recoverCodexRateLimitLocks: vi.fn(async () => false),
 }));
+// auth.js imports these statically too. Leaving them real drags the usage
+// route -> open-sse/index.js graph (executors/handlers/translators) into the
+// first dynamic import below, which then exceeds the 5s test timeout; the
+// aborted test's pending markAccountUnavailable resolves later and writes
+// into the NEXT test's dbMocks.writes (duplicate write). Mocking them here
+// (same surface as sse-rate-limit-recovery-wiring) isolates the lock site —
+// markAccountUnavailable never calls any of them.
+vi.mock("../../src/sse/services/claudeQuotaRecovery.js", () => ({
+  recoverClaudeRateLimitLocks: vi.fn(async () => false),
+}));
+vi.mock("../../src/sse/services/antigravityQuota.js", () => ({
+  getAntigravityQuotaCache: () => new Map(),
+  getAntigravityModelQuota: () => null,
+}));
+vi.mock("@/lib/localBalanceGuard.js", () => ({
+  preloadLocalBalanceGuard: vi.fn(async () => ({ liveRate: null })),
+  isConnectionLocalBalanceExhaustedSync: vi.fn(() => ({ exhausted: false })),
+}));
+
+// Top-level (module evaluation, not inside a test): importing auth.js inside
+// the first test charges the whole remaining module graph to that test's 5s
+// timeout — see the mock note above.
+const { markAccountUnavailable } = await import("../../src/sse/services/auth.js");
 
 describe("markAccountUnavailable — pooled throttle stops rotation but still records the wait", () => {
   // Three credentials at the ladder ceiling, exactly as observed live.
@@ -201,7 +224,6 @@ describe("markAccountUnavailable — pooled throttle stops rotation but still re
   // Mirrors chat.js: the loop continues to the next account ONLY while
   // shouldFallback is true.
   async function simulateComboLoop(status, errorText, model) {
-    const { markAccountUnavailable } = await import("../../src/sse/services/auth.js");
     let tried = 0;
     for (const acc of ACCOUNTS) {
       tried++;

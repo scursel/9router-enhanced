@@ -125,11 +125,11 @@ async function runHeavyStartup() {
       .catch((e) => console.log("[AutoPing] scheduler start failed:", e.message));
   }
 
-  // Proactive OAuth token refresh (e.g. grok-cli ~6h TTL). Module is idempotent
-  // and also started from custom-server.js when that entry is used.
-  import("@/sse/services/backgroundTokenRefresh.js")
-    .then(({ startBackgroundTokenRefresh }) => startBackgroundTokenRefresh())
-    .catch((e) => console.log("[BackgroundTokenRefresh] scheduler start failed:", e.message));
+  // Proactive OAuth renewal is intentionally NOT started here: this only runs
+  // from the dashboard layout, so a gateway-only process would be uncovered.
+  // The sole owner is tokenHealth via src/instrumentation.js, which Next runs
+  // at server boot before any route is served. Arming a second sweep here
+  // would duplicate refresh POSTs against rotating refresh tokens.
 }
 
 // Cheap local check: keeps the scheduler module (and its provider graph) unloaded

@@ -30,6 +30,10 @@ vi.mock("open-sse/services/usage/claude.js", () => ({
 }));
 vi.mock("../../src/lib/localDb.js", () => ({
   getProviderConnections: async () => recovery.connections,
+  // The Claude probe releases through releaseRateLimitFromUsage, which re-reads
+  // the connection by id before clearing (fresh-429 guard) — mirror the real
+  // localDb shape so the re-read resolves the same locked connection.
+  getProviderConnectionById: async (id) => recovery.connections.find((c) => String(c.id) === String(id)) ?? null,
   updateProviderConnection: async (id, patch) => { recovery.updates.push({ id, patch }); },
 }));
 vi.mock("../../src/app/api/usage/[connectionId]/route.js", () => ({

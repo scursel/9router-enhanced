@@ -10,7 +10,13 @@ import { parseModel } from "./model.js";
 import { extractTextContent } from "../translator/formats/gemini.js";
 import { saveComboAttemptFailure } from "../handlers/chatCore/requestDetail.js";
 import { COMBO_STREAM_READINESS_TIMEOUT_MS } from "../config/runtimeConfig.js";
-import { peekStreamForContent, reconstructStream, isNoRetryFinish } from "./emptyFailover.js";
+import {
+  peekStreamForContent,
+  reconstructStream,
+  isNoRetryFinish,
+  markReasoningAsContentResponse,
+  shouldCountReasoningAsContent,
+} from "./emptyFailover.js";
 import {
   getStickyComboModel,
   setStickyComboModel,
@@ -82,15 +88,17 @@ function recordAttemptFailure(attemptUsage, status, error) {
 // Peek a 2xx combo response for real content. Returns null for non-SSE responses (leave
 // them untouched). For SSE, returns { outcome: "content"|"empty", finishReason, response }
 // where `response` is a faithful replay of the original stream (head buffer + live reader).
-async function peekComboResponse(result, log) {
+async function peekComboResponse(result, log, { countReasoningAsContent = false } = {}) {
   const ct = (result.headers?.get?.("content-type") || "").toLowerCase();
   if (!result.body || !ct.includes("text/event-stream")) return null;
-  const peeked = await peekStreamForContent(result.body);
+  const allowReasoning = Boolean(countReasoningAsContent || shouldCountReasoningAsContent(result));
+  const peeked = await peekStreamForContent(result.body, { countReasoningAsContent: allowReasoning });
   const response = new Response(reconstructStream(peeked.head, peeked.reader, peeked.pendingRead), {
     status: result.status,
     statusText: result.statusText,
     headers: result.headers,
   });
+  if (allowReasoning) markReasoningAsContentResponse(response);
   return { outcome: peeked.outcome, finishReason: peeked.finishReason, timedOut: peeked.timedOut, response };
 }
 
@@ -460,6 +468,7 @@ export async function handleComboChat({
   sessionSticky = true,
   confidenceThreshold = 0.8,
   resolveSmartChoice = null,
+  countReasoningAsContent = false,
 }) {
   let rotatedModels = models;
   let activeStickyModel = null;
@@ -618,7 +627,7 @@ export async function handleComboChat({
 
         let peeked = null;
         try {
-          peeked = await peekComboResponse(result, log);
+          peeked = await peekComboResponse(result, log, { countReasoningAsContent });
         } catch (peekErr) {
           // peekStreamForContent is written not to throw; if reconstruction/Response
           // construction ever does, result.body is already locked by getReader() and can no

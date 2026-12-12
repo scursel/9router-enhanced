@@ -210,11 +210,96 @@ function isTrustedOrigin(rawUrl, trustedOrigins) {
   }
 }
 
+// Credential-bearing request headers. Native fetch strips Authorization on a
+// cross-origin redirect; a manual redirect loop that replays `init` verbatim
+// would otherwise forward every credential the caller attached for the first
+// origin — Authorization, provider API-key/token headers (X-API-Key,
+// x-goog-api-key, X-Subscription-Token, …), Cookie — to whatever public origin
+// the first hop redirects to. Matching is by name pattern, case-insensitively,
+// so provider-specific spellings are covered without enumerating each one.
+const CREDENTIAL_HEADER_EXACT = new Set([
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "cookie2",
+  "referer",
+  "referrer",
+]);
+
+function isCredentialHeader(name) {
+  const n = String(name).trim().toLowerCase();
+  return (
+    CREDENTIAL_HEADER_EXACT.has(n) ||
+    n.includes("api-key") ||
+    n.includes("apikey") ||
+    n.includes("auth") ||
+    n.includes("token") ||
+    n.includes("secret") ||
+    n.includes("password") ||
+    n.includes("passwd") ||
+    n.includes("credential") ||
+    n.includes("cookie")
+  );
+}
+
+// Return a copy of `headers` (in the same HeadersInit shape) with every header
+// matching `shouldRemove` dropped. The caller's object is never mutated:
+// a Headers instance is cloned before deleting, arrays/objects are rebuilt.
+function filterHeaders(headers, shouldRemove) {
+  if (!headers) return headers;
+  if (typeof Headers !== "undefined" && headers instanceof Headers) {
+    const copy = new Headers(headers);
+    for (const name of [...copy.keys()]) {
+      if (shouldRemove(name)) copy.delete(name);
+    }
+    return copy;
+  }
+  if (Array.isArray(headers)) {
+    return headers.filter((entry) => entry && !shouldRemove(entry[0]));
+  }
+  const proto = Object.getPrototypeOf(headers);
+  if (proto === Object.prototype || proto === null) {
+    return Object.fromEntries(Object.entries(headers).filter(([name]) => !shouldRemove(name)));
+  }
+  try {
+    const copy = new Headers(headers);
+    for (const name of [...copy.keys()]) {
+      if (shouldRemove(name)) copy.delete(name);
+    }
+    return copy;
+  } catch {
+    return headers;
+  }
+}
+
+function urlOrigin(rawUrl) {
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return null;
+  }
+}
+
+function isCrossOrigin(a, b) {
+  const oa = urlOrigin(a);
+  const ob = urlOrigin(b);
+  return !oa || !ob || oa === "null" || ob === "null" || oa !== ob;
+}
+
 // fetch() with SSRF-safe manual redirect handling: each hop's target is
 // re-validated through assertPublicUrlResolved before being followed, so a
 // validated public URL can't 30x its way to an internal target. Bounded to
 // maxRedirects hops (fetch's own default following behavior has no bound
 // relevant here since we never let it auto-follow).
+//
+// Credential hygiene on redirects (the manual loop must not replay `init`
+// blindly): when a hop changes origin — host, scheme (incl. https->http
+// downgrade) or port — credential headers and URL userinfo are stripped and
+// never restored, even if a later hop returns to the original origin.
+// Fetch-spec redirect semantics are applied: 303 (except HEAD) and 301/302
+// POST become GET with the body and Content-* headers dropped. A body that
+// would be replayed unchanged across origins (307/308) is refused outright,
+// since a body can itself carry a credential (e.g. an OIDC client_secret).
 //
 // trustedOrigins exempts deployment-configured endpoints (which may be internal)
 // from the public-only rule; every other hop — including a redirect out of a
@@ -225,14 +310,35 @@ export async function fetchPublic(url, init = {}, { maxRedirects = 5, trustedOri
   };
   await assertAllowed(url);
   let currentUrl = url;
+  let currentInit = { ...init };
   for (let hop = 0; ; hop++) {
-    const res = await fetch(currentUrl, { ...init, redirect: "manual" });
+    const res = await fetch(currentUrl, { ...currentInit, redirect: "manual" });
     const isRedirect = res.status >= 300 && res.status < 400;
     const location = isRedirect ? res.headers.get("location") : null;
     if (!location) return res;
     if (hop >= maxRedirects) throw new Error("Blocked URL: too many redirects");
-    const nextUrl = new URL(location, currentUrl).toString();
-    await assertAllowed(nextUrl);
-    currentUrl = nextUrl;
+    const next = new URL(location, currentUrl);
+    await assertAllowed(next.toString());
+    const method = String(currentInit.method || "GET").toUpperCase();
+    const becomesGet =
+      res.status === 303 ? method !== "HEAD" : (res.status === 301 || res.status === 302) && method === "POST";
+    if (isCrossOrigin(currentUrl, next.toString())) {
+      next.username = "";
+      next.password = "";
+      currentInit = { ...currentInit, headers: filterHeaders(currentInit.headers, isCredentialHeader) };
+      if (!becomesGet && currentInit.body !== undefined && currentInit.body !== null) {
+        throw new Error("Blocked URL: cross-origin redirect with request body refused");
+      }
+    }
+    if (becomesGet) {
+      currentInit = {
+        ...currentInit,
+        method: "GET",
+        headers: filterHeaders(currentInit.headers, (name) => String(name).toLowerCase().startsWith("content-")),
+      };
+      delete currentInit.body;
+      delete currentInit.duplex;
+    }
+    currentUrl = next.toString();
   }
 }

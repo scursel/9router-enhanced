@@ -13,9 +13,17 @@
 // Sending `{ inputs }` to a fal-ai path fails with 422 "body.prompt: Field
 // required". The legacy shape is kept only for self-hosted endpoints (TGI).
 //
+// Deviation from upstream 3155c4da (deliberate): this adapter never fetches a
+// remote URL. fal replies are decoded locally only when they arrive as data
+// URIs (the `sync_mode` contract); an `https:` image URL is forwarded to the
+// client as `url` instead of being fetched server-side, and a remote source
+// image on the legacy path is rejected rather than fetched. Fetching URLs
+// taken from a response body (or a request body) would turn this adapter into
+// an SSRF oracle against whatever host got reflected into `images[].url`.
+//
 // The legacy `api-inference.huggingface.co` host is gone (DNS ENOTFOUND) and is
 // deliberately not referenced anywhere here.
-import { nowSec, urlToBase64 } from "./_base.js";
+import { nowSec } from "./_base.js";
 import { PROVIDER_MEDIA } from "../../providers/index.js";
 
 const imageConfig = () => PROVIDER_MEDIA["huggingface"]?.imageConfig || {};
@@ -30,8 +38,16 @@ const lookup = (model) => (Object.hasOwn(MODEL_MAP, model) ? MODEL_MAP[model] : 
 const mappingPath = (entry) => (typeof entry === "string" ? entry : entry.path);
 const mappingTask = (entry) => (typeof entry === "string" ? "text-to-image" : entry.task || "text-to-image");
 // fal edit endpoints take the source image either as one `image_url` (FLUX.1 Kontext)
-// or as an `image_urls` array (FLUX.2 edit, Qwen-Image-Edit).
-const mappingImageField = (entry) => (typeof entry === "object" && entry.imageField) || "image_urls";
+// or as an `image_urls` array (FLUX.2 edit, Qwen-Image-Edit). The registry entry may
+// declare `imageField` explicitly (upstream does for Kontext); the flux-kontext path
+// fallback covers registries that have not been updated yet and loses to an explicit
+// value when one is present.
+function mappingImageField(entry) {
+  if (entry && typeof entry === "object" && (entry.imageField === "image_url" || entry.imageField === "image_urls")) {
+    return entry.imageField;
+  }
+  return String(mappingPath(entry) || "").includes("flux-kontext") ? "image_url" : "image_urls";
+}
 const isFalPath = (entry) => String(mappingPath(entry) || "").startsWith("fal-ai/");
 
 // A connection may point at its own endpoint (self-hosted Text Generation
@@ -54,13 +70,20 @@ function sourceRefs(body) {
 }
 
 // The legacy image-to-image payload wants raw base64 — not a data URL, not a URL.
+// Remote URLs are rejected instead of fetched (see the header note): send the
+// image as a data URI or bare base64.
 async function rawBase64(value) {
-  if (/^https?:\/\//i.test(value)) return await urlToBase64(value);
-  const match = /^data:image\/[^;]+;base64,(.+)$/i.exec(value);
+  if (/^https?:\/\//i.test(value)) {
+    throw new Error(
+      "HuggingFace: remote source image URLs are not fetched; send the image as a data URI or base64"
+    );
+  }
+  const match = /^data:[^;,]+;base64,(.+)$/i.exec(value);
   return match ? match[1] : value;
 }
 
 // fal accepts a URL or a data URI; a bare base64 string becomes a data URI.
+// An https ref is forwarded to fal untouched — fetching it here is never needed.
 function falImageRef(value) {
   if (/^https?:\/\//i.test(value) || /^data:/i.test(value)) return value;
   return `data:image/png;base64,${value}`;
@@ -79,12 +102,14 @@ function missingImage(model) {
   );
 }
 
-async function falImageToBase64(image) {
+// Decode a fal image entry locally. Only a data URI can become b64_json without
+// a network fetch; a remote URL is passed through as `url` for the client.
+function falImageToData(image) {
   const url = typeof image === "string" ? image : image?.url;
   if (typeof url !== "string" || !url) return null;
   const match = /^data:[^;]+;base64,(.+)$/i.exec(url);
-  if (match) return match[1];
-  if (/^https?:\/\//i.test(url)) return await urlToBase64(url);
+  if (match) return { b64_json: match[1] };
+  if (/^https?:\/\//i.test(url)) return { url };
   return null;
 }
 
@@ -153,8 +178,8 @@ export default {
       const images = Array.isArray(json.images) ? json.images : json.image ? [json.image] : [];
       const data = [];
       for (const image of images) {
-        const b64 = await falImageToBase64(image);
-        if (b64) data.push({ b64_json: b64 });
+        const entry = falImageToData(image);
+        if (entry) data.push(entry);
       }
       if (data.length === 0) throw new Error("HuggingFace: provider returned no image");
       return { created: nowSec(), data };

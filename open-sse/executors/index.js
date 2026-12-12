@@ -146,3 +146,4 @@ export { default as ZedExecutor } from "./zed.js";
 export { default as WindsurfExecutor } from "./windsurf.js";
 export { DevinCliExecutor } from "./devin-cli.js";
 export { MistralExecutor } from "./mistral.js";
+export { ClaudeExecutor } from "./claude.js";

@@ -8,23 +8,26 @@ import { GITHUB_CONFIG } from "@/shared/constants/config";
 
 export default function DonateModal({ isOpen, onClose }) {
   const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const modalRef = useRef(null);
   useDialogBehavior({ isOpen, onClose, panelRef: modalRef });
+  // Fetching = opened, nothing cached yet, and no failure recorded. Deriving
+  // it avoids a synchronous setState in the effect below (cascading render);
+  // async callbacks still clear `error` once a fetch settles.
+  const loading = isOpen && !data && !error;
 
   useEffect(() => {
     if (!isOpen || data) return;
-    setLoading(true);
-    setError("");
     fetch(GITHUB_CONFIG.donateUrl, { cache: "no-store" })
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })
-      .then((json) => setData(json))
-      .catch((err) => setError(err.message || "Failed to load"))
-      .finally(() => setLoading(false));
+      .then((json) => {
+        setError("");
+        setData(json);
+      })
+      .catch((err) => setError(err.message || "Failed to load"));
   }, [isOpen, data]);
 
   useEffect(() => {

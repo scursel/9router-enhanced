@@ -211,6 +211,7 @@ describe("undici keep-alive dead-socket protection & fresh-socket retry", () => 
     expect(created[1].keepAliveMaxTimeout).toBe(1);
     expect(fetchMock.mock.calls[0][1].dispatcher).toBe(fetchMock.mock.calls[1][1].dispatcher);
     expect(fetchMock.mock.calls[2][1].dispatcher).not.toBe(fetchMock.mock.calls[0][1].dispatcher);
+    vi.doUnmock(ROOT_UNDICI_ID);
   });
 
   it("replays once on a fresh tunnel when a proxied request dies on a stale socket", async () => {
@@ -236,6 +237,7 @@ describe("undici keep-alive dead-socket protection & fresh-socket retry", () => 
     expect(res.status).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1][1].dispatcher).not.toBe(fetchMock.mock.calls[0][1].dispatcher);
+    vi.doUnmock(ROOT_UNDICI_ID);
   });
 
   it("BaseExecutor.execute sets forceFreshSocket=true when retrying after connect timeout or 502", async () => {

@@ -12,7 +12,7 @@ import { createRequestLogger } from "../utils/requestLogger.js";
 import { getModelTargetFormat, getModelSupportedFormats, getModelStrip, getModelUpstreamId, getModelType, PROVIDER_ID_TO_ALIAS } from "../config/providerModels.js";
 import { PROVIDERS } from "../config/providers.js";
 import { createErrorResult, parseUpstreamError, formatProviderError } from "../utils/error.js";
-import { HTTP_STATUS, TOKEN_SAVER_HEADER, STREAM_FIRST_CHUNK_TIMEOUT_MS } from "../config/runtimeConfig.js";
+import { HTTP_STATUS, TOKEN_SAVER_HEADER, STREAM_FIRST_CHUNK_TIMEOUT_MS, stripInternalClientHeaders } from "../config/runtimeConfig.js";
 import { ensureStreamReadiness } from "../utils/streamReadiness.js";
 import { upstreamResponseHeaders } from "../utils/upstreamHeaders.js";
 import { handleBypassRequest } from "../utils/bypassHandler.js";
@@ -26,6 +26,7 @@ import { handleForcedSSEToJson } from "./chatCore/sseToJsonHandler.js";
 import { handleNonStreamingResponse } from "./chatCore/nonStreamingHandler.js";
 import { handleStreamingResponse, buildOnStreamComplete } from "./chatCore/streamingHandler.js";
 import { detectClientTool, isNativePassthrough } from "../utils/clientDetector.js";
+import { shouldRouteResponsesCommentaryToReasoning } from "../translator/concerns/reasoning.js";
 import { dedupeTools } from "../utils/toolDeduper.js";
 import { takeRenamedToolNames } from "../utils/opencodeFingerprint.js";
 import { injectCaveman } from "../rtk/caveman.js";
@@ -212,10 +213,22 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const tokenSaverEnabled = clientRawRequest?.headers?.[TOKEN_SAVER_HEADER]?.toLowerCase() !== "off";
 
   // Cursor's translator rewrites tool_result into user text, so RTK must run on
-  // the source body before translation. Every other pair translates the tool
-  // shapes 1:1 — keep the post-translate pass there so those providers are
-  // untouched (and a retry never re-compresses an already-compressed body).
-  const preTranslateRtk = provider === "cursor"
+  // the source body before translation; ditto the contents[] formats (gemini,
+  // gemini-cli, antigravity), whose translated shape compressMessages cannot
+  // traverse (it handles messages/input/conversationState tool shapes only), so
+  // a post-translate pass there would silently compress nothing. Kiro joins
+  // them for a subtler reason: its canonicalizer (kiroConversation.js) flattens
+  // structured toolResults into plain user text whenever a pair has no matching
+  // tools[] spec (reconcileToolPair drops the call and appends the result as
+  // text), which deletes exactly the nodes compressKiroFormat would compress —
+  // reachable with ordinary clients that send tool_calls without tools specs.
+  // Every other pair translates the tool shapes 1:1 — keep the post-translate
+  // pass there so those providers are untouched (and a retry never
+  // re-compresses an already-compressed body).
+  const PRE_TRANSLATE_RTK_FORMATS = new Set([
+    FORMATS.CURSOR, FORMATS.GEMINI, FORMATS.GEMINI_CLI, FORMATS.ANTIGRAVITY, FORMATS.KIRO,
+  ]);
+  const preTranslateRtk = (provider === "cursor" || PRE_TRANSLATE_RTK_FORMATS.has(targetFormat))
     ? compressMessages(body, tokenSaverEnabled && rtkEnabled)
     : null;
   const preTranslateRtkLine = formatRtkLog(preTranslateRtk);
@@ -283,9 +296,15 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // Skip all translation/normalization — only model and Bearer are swapped
   const clientTool = detectClientTool(clientRawRequest?.headers || {}, body);
   const passthrough = isNativePassthrough(clientTool, provider);
+  const routeResponsesCommentaryToReasoning = shouldRouteResponsesCommentaryToReasoning({
+    sourceFormat,
+    clientTool,
+    headers: clientRawRequest?.headers,
+  });
 
-  // Expose raw client headers to translators/executors for session-id resolution
-  if (credentials) credentials.rawHeaders = clientRawRequest?.headers || {};
+  // Expose raw client headers to translators/executors for session-id resolution,
+  // stripping internal 9Router control headers so they can never leak upstream.
+  if (credentials) credentials.rawHeaders = stripInternalClientHeaders(clientRawRequest?.headers || {});
 
   // Auto-strip media blocks the model can't read (vision/audio/pdf) before translation.
   if (!passthrough) {
@@ -413,6 +432,15 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // RTK: compress tool_result content. Skipped when already done pre-translate.
   const rtkStats = preTranslateRtk || compressMessages(translatedBody, tokenSaverEnabled && rtkEnabled);
+  // Observability parity with the pre-translate pass: emit the same
+  // content-free "[RTK] saved …" summary (counts + filter names only, never
+  // payload text) when compression happened post-translate. Without this the
+  // only trace was the RTK:<hits> counter on the ⚙ line, and stdout-based
+  // consumers (e2e log assertions, operators tailing the server) saw nothing.
+  if (!preTranslateRtk) {
+    const postTranslateRtkLine = formatRtkLog(rtkStats);
+    if (postTranslateRtkLine) console.log(postTranslateRtkLine);
+  }
 
   // Headroom: optional external proxy compression; fail open if proxy is absent.
   const headroomDiagnostics = {};
@@ -745,7 +773,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   if (comboName) {
     attachUsageEventMeta(attemptUsageEventId, { combo: comboName, member: `${provider}/${model}` });
   }
-  const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log, usageEventId: attemptUsageEventId };
+  const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log, usageEventId: attemptUsageEventId, clientTool, routeResponsesCommentaryToReasoning };
   const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });
   const trackDone = () => settlePending();
 

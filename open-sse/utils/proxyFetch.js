@@ -7,6 +7,8 @@ import {
   STALE_SOCKET_ERROR_SUBSTRINGS,
   resolveKeepAliveTimeouts,
   isFreshSocketReplayEnabled,
+  hasInternalClientHeader,
+  stripInternalClientHeaders,
 } from "../config/runtimeConfig.js";
 import { dbg } from "./debugLog.js";
 import { ensureClaudeCliVersion, applyClaudeCliVersion } from "./claudeCliVersion.js";
@@ -550,6 +552,9 @@ export function isCfAccessLoginResponse(res) {
 }
 
 export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
+  if (options?.headers && hasInternalClientHeader(options.headers)) {
+    options = { ...options, headers: stripInternalClientHeaders(options.headers) };
+  }
   // Keep the spoofed Claude Code version current (new models require a minimum CLI version).
   // Refresh in the background: the request uses the version already known, so an
   // unreachable npm registry can never add latency to the chat path.

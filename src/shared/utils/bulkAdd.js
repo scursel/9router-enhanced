@@ -56,6 +56,7 @@ function parseLine(line, opts = {}) {
 
 /**
  * Smallest free "<base> <n>" not present in `used` (lowercased names).
+ * Gap-fill from 1: O(existing) — fine for the tens-to-low-hundreds scale here.
  * @param {string} base
  * @param {Set<string>} used
  * @returns {string}

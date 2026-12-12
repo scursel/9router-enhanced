@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import PropTypes from "prop-types";
 import { Card, Button, Input, Modal, CardSkeleton, Toggle, ConfirmModal } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
@@ -22,6 +22,18 @@ import KeyAccessControls from "./components/KeyAccessControls";
 import KeyLimitFields, { limitFormFromKey, limitFormError, limitPayloadFromForm } from "./components/KeyLimitFields";
 import { KeyLimitBadge, KeyLimitMeter } from "./components/KeyLimitStatus";
 import { API_KEY_NAME_MAX_LENGTH, API_KEY_NOTE_MAX_LENGTH } from "@/shared/constants/apiKeys.js";
+
+// Location-derived values as external stores: hydration-safe (server
+// snapshot first), and no mount-effect setState for values that never
+// change without a reload.
+const emptySubscribe = () => () => {};
+const getIsRemoteHost = () =>
+  typeof window !== "undefined" &&
+  !["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
+const getServerIsRemoteHost = () => false;
+const getBaseUrl = () => (typeof window !== "undefined" ? `${window.location.origin}/v1` : "/v1");
+const getServerBaseUrl = () => "/v1";
+
 export default function APIPageClient({ machineId }) {
   const [keys, setKeys] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -90,11 +102,7 @@ export default function APIPageClient({ machineId }) {
   const [visibleKeys, setVisibleKeys] = useState(new Set());
 
   // Client-side local/remote detection (UI hint only, not a security gate)
-  const [isRemoteHost, setIsRemoteHost] = useState(false);
-  useEffect(() => {
-    if (typeof window !== "undefined")
-      setIsRemoteHost(!["localhost", "127.0.0.1", "::1"].includes(window.location.hostname));
-  }, []);
+  const isRemoteHost = useSyncExternalStore(emptySubscribe, getIsRemoteHost, getServerIsRemoteHost);
 
   const { copied, copy } = useCopyToClipboard();
 
@@ -110,8 +118,11 @@ export default function APIPageClient({ machineId }) {
   }, [tsInstallLog]);
 
   useEffect(() => {
-    fetchData();
-    loadSettings();
+    // Both loaders setState from async continuations; invoke them from
+    // promise callbacks (parallel, same as the direct calls) rather than
+    // synchronously in the effect body.
+    Promise.resolve().then(() => fetchData());
+    Promise.resolve().then(() => loadSettings());
   }, []);
 
   // Status poll: only while degraded (not yet reachable). Stop once healthy to avoid spam.
@@ -763,14 +774,7 @@ export default function APIPageClient({ machineId }) {
     });
   };
 
-  const [baseUrl, setBaseUrl] = useState("/v1");
-
-  // Hydration fix: Only access window on client side
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      setBaseUrl(`${window.location.origin}/v1`);
-    }
-  }, []);
+  const baseUrl = useSyncExternalStore(emptySubscribe, getBaseUrl, getServerBaseUrl);
 
   if (loading) {
     return (
@@ -1204,6 +1208,8 @@ export default function APIPageClient({ machineId }) {
             value={newKeyName}
             onChange={(e) => setNewKeyName(e.target.value)}
             placeholder="Production Key"
+            maxLength={API_KEY_NAME_MAX_LENGTH}
+            required
           />
           <div className="border-t border-black/5 pt-4 dark:border-white/10">
             <KeyLimitFields idPrefix="new-key" value={newKeyLimits} onChange={(v) => { setNewKeyLimits(v); setCreateError(""); }} />

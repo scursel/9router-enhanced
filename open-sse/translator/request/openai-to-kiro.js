@@ -123,7 +123,14 @@ function convertMessages(messages, model) {
               const format = parsed.mimeType.split("/")[1] || parsed.mimeType;
               pendingImages.push({ format, source: { bytes: parsed.base64 } });
             } else if (url.startsWith("http://") || url.startsWith("https://")) {
-              // Kiro only supports base64 — fallback to URL text
+              // Kiro only supports base64. In production chatCore runs
+              // prefetchRemoteImages() first, which inlines remote URLs to
+              // data URIs (those land in the base64 branch above). A live URL
+              // here therefore means prefetch was skipped or failed (SSRF/size/
+              // fetch error) — the only honest fallback is the explicit
+              // "[Image: url]" text marker, which preserves the reference
+              // without pretending an attachment was delivered. This
+              // translator is synchronous and must never fetch remote content.
               textParts.push(`[Image: ${url}]`);
             }
           } else if (c.type === CLAUDE_BLOCK.IMAGE) {
@@ -308,7 +315,16 @@ function convertMessages(messages, model) {
 export function openaiToKiroRequest(model, body, stream, credentials) {
   const messages = body.messages || [];
   const tools = body.tools || [];
-  const maxTokens = 32000;
+  // Respect an explicit client max_tokens (chat `max_tokens` / Responses
+  // `max_output_tokens`); Kiro's inferenceConfig.maxTokens is the same knob.
+  // Only a non-finite / non-positive value falls back to the historical 32000
+  // so a malformed client value never leaks upstream as an invalid limit.
+  // Floor BEFORE validating: a fractional limit in (0, 1) floors to 0, which
+  // is not a usable token limit — treat it as invalid and use the default
+  // instead of emitting maxTokens 0 (or dropping inferenceConfig entirely).
+  const clientMaxTokens = Number(body.max_tokens ?? body.max_output_tokens);
+  const flooredMaxTokens = Number.isFinite(clientMaxTokens) ? Math.floor(clientMaxTokens) : NaN;
+  const maxTokens = flooredMaxTokens >= 1 ? flooredMaxTokens : 32000;
   const temperature = body.temperature;
   const topP = body.top_p;
 

@@ -13,6 +13,7 @@ import {
   coerceResponsesOutput,
 } from "../formats/responsesApi.js";
 import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM } from "../schema/index.js";
+import { pickResponsesReasoning } from "../concerns/thinkingUnified.js";
 
 const MAX_TOOL_NAME_LEN = 128;
 
@@ -87,9 +88,11 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
     const itemType = item.type || (item.role ? RESPONSES_ITEM.MESSAGE : null);
 
     if (itemType === RESPONSES_ITEM.MESSAGE) {
-      // Flush any pending assistant message with tool calls
-      if (currentAssistantMsg) {
+      // Flush any pending assistant message with tool calls (only when it carries real calls)
+      if (currentAssistantMsg && currentAssistantMsg.tool_calls.length > 0) {
         result.messages.push(currentAssistantMsg);
+        currentAssistantMsg = null;
+      } else {
         currentAssistantMsg = null;
       }
       // Flush pending tool results
@@ -100,16 +103,21 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         pendingToolResults = [];
       }
 
-      // Convert content: input_text → text, output_text → text, input_image → image_url
+      // Convert content: input_text → text, output_text → text, input_image → image_url.
+      // A bare file_id is NOT a fetchable URL: it references the Files API and
+      // must never be sent as image_url (invalid upstream). This translator is
+      // synchronous and never fetches remote content, so a file_id-only part
+      // is dropped instead of forwarded as a bogus URL.
       const content = Array.isArray(item.content)
-        ? item.content.map(c => {
-          if (c.type === RESPONSES_ITEM.INPUT_TEXT) return { type: OPENAI_BLOCK.TEXT, text: c.text };
-          if (c.type === RESPONSES_ITEM.OUTPUT_TEXT) return { type: OPENAI_BLOCK.TEXT, text: c.text };
+        ? item.content.flatMap(c => {
+          if (c.type === RESPONSES_ITEM.INPUT_TEXT) return [{ type: OPENAI_BLOCK.TEXT, text: c.text }];
+          if (c.type === RESPONSES_ITEM.OUTPUT_TEXT) return [{ type: OPENAI_BLOCK.TEXT, text: c.text }];
           if (c.type === RESPONSES_ITEM.INPUT_IMAGE) {
-            const url = c.image_url || c.file_id || "";
-            return { type: OPENAI_BLOCK.IMAGE_URL, image_url: { url, detail: c.detail || "auto" } };
+            const url = typeof c.image_url === "string" ? c.image_url : (c.image_url?.url || "");
+            if (!url) return [];
+            return [{ type: OPENAI_BLOCK.IMAGE_URL, image_url: { url, detail: c.detail || "auto" } }];
           }
-          return c;
+          return [c];
         })
         : item.content;
       const msg = { role: item.role, content };
@@ -122,6 +130,12 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
       result.messages.push(msg);
     }
     else if (itemType === RESPONSES_ITEM.FUNCTION_CALL || itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL) {
+      // Skip items with empty/missing name — Codex/OpenAI reject nameless tool calls (#444).
+      // Check BEFORE creating the assistant message: a batch where every name
+      // is empty must leave no trace, otherwise the flush sites below would
+      // emit assistant { tool_calls: [] }, which Chat Completions rejects.
+      // (Never invent a name — no synthetic markers upstream would reject.)
+      if (!item.name || typeof item.name !== "string" || item.name.trim() === "") continue;
       // Start or append to assistant message with tool_calls
       if (!currentAssistantMsg) {
         currentAssistantMsg = {
@@ -131,8 +145,6 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         };
         attachPendingReasoning(currentAssistantMsg);
       }
-      // Skip items with empty/missing name — Codex/OpenAI reject nameless tool calls (#444)
-      if (!item.name || typeof item.name !== "string" || item.name.trim() === "") continue;
       if (itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL) customToolNames.add(item.name);
       const toolInput = itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL
         ? { input: typeof item.input === "string" ? item.input : JSON.stringify(item.input ?? "") }
@@ -147,9 +159,11 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
       });
     }
     else if (itemType === RESPONSES_ITEM.FUNCTION_CALL_OUTPUT || itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL_OUTPUT) {
-      // Flush assistant message first if exists
-      if (currentAssistantMsg) {
+      // Flush assistant message first if exists (only when it carries real calls)
+      if (currentAssistantMsg && currentAssistantMsg.tool_calls.length > 0) {
         result.messages.push(currentAssistantMsg);
+        currentAssistantMsg = null;
+      } else {
         currentAssistantMsg = null;
       }
       // Flush any pending tool results first
@@ -184,7 +198,9 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
   }
 
   // Flush remaining
-  if (currentAssistantMsg) {
+  // Guard: a function_call batch whose names were all skipped (empty) leaves
+  // currentAssistantMsg with tool_calls: [] — never emit that shape upstream.
+  if (currentAssistantMsg && currentAssistantMsg.tool_calls.length > 0) {
     result.messages.push(currentAssistantMsg);
   }
   if (pendingToolResults.length > 0) {
@@ -481,8 +497,21 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials)
     result.max_output_tokens = body.max_tokens;
   }
   if (body.top_p !== undefined) result.top_p = body.top_p;
-  if (body.reasoning !== undefined) result.reasoning = body.reasoning;
-  if (body.reasoning_effort !== undefined) result.reasoning = { effort: body.reasoning_effort, summary: "auto" };
+  if (body.reasoning && typeof body.reasoning === "object" && !Array.isArray(body.reasoning)) {
+    const cleanReasoning = pickResponsesReasoning(body.reasoning);
+    if (cleanReasoning) result.reasoning = cleanReasoning;
+  } else if (body.reasoning !== undefined) {
+    result.reasoning = body.reasoning;
+  }
+  if (body.reasoning_effort !== undefined) {
+    const prev = result.reasoning && typeof result.reasoning === "object" && !Array.isArray(result.reasoning)
+      ? result.reasoning
+      : {};
+    const effortLower = String(body.reasoning_effort).toLowerCase();
+    result.reasoning = effortLower === "none" || effortLower === "off"
+      ? { effort: body.reasoning_effort }
+      : { ...prev, effort: body.reasoning_effort, ...(prev.summary == null || prev.summary === "" ? { summary: "auto" } : {}) };
+  }
   if (body.service_tier !== undefined) result.service_tier = body.service_tier;
   if (body.prompt_cache_key !== undefined) result.prompt_cache_key = body.prompt_cache_key;
 

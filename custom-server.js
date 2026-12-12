@@ -2,7 +2,6 @@ const http = require("http");
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
-const { pathToFileURL } = require("url");
 
 const origCreate = http.createServer.bind(http);
 
@@ -21,24 +20,11 @@ const shutdownCoord = (global.__shutdownCoordinator ??= {
   servers: new Set(),
   inflightWaiters: new Set(),
 });
-let backgroundRefreshStarted = false;
-
-function startBackgroundTokenRefreshFromCustomServer() {
-  if (backgroundRefreshStarted) return;
-  backgroundRefreshStarted = true;
-  // Prefer source path (repo / standalone that still has src). Fail-open if missing
-  // — initializeApp also starts the same scheduler when the Next app boots.
-  const modPath = path.join(__dirname, "src", "sse", "services", "backgroundTokenRefresh.js");
-  import(pathToFileURL(modPath).href)
-    .then((m) => {
-      if (m && typeof m.startBackgroundTokenRefresh === "function") {
-        m.startBackgroundTokenRefresh();
-      }
-    })
-    .catch((e) => {
-      console.warn("Custom server failed to import backgroundTokenRefresh:", e && e.message ? e.message : e);
-    });
-}
+// Proactive OAuth renewal has exactly one owner: the tokenHealth sweep armed
+// by src/instrumentation.js at Next server boot (which also covers a
+// gateway-only process). Do not arm a second sweep here — a raw-source import
+// from this file would be a duplicate module instance, and that source path
+// does not even exist inside the standalone package.
 
 // CORS headers injected on every response — allows browser/Electron clients
 // on any origin (Tailscale, local network, etc.) to call the OpenAI-compatible
@@ -198,9 +184,6 @@ http.createServer = (...args) => {
   if (typeof shutdownCoord.registerServer === "function") {
     shutdownCoord.registerServer(server);
   }
-  server.once("listening", () => {
-    startBackgroundTokenRefreshFromCustomServer();
-  });
   const origEmit = server.emit;
   // JBR 25 sends h2c upgrades that the HTTP/1.1 server would otherwise close.
   server.emit = function (event, ...eventArgs) {

@@ -39,6 +39,7 @@ vi.mock("@/app/api/usage/[connectionId]/route.js", () => ({ refreshAndUpdateCred
 vi.mock("@/sse/utils/logger.js", () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }));
 
 const { releaseRateLimitFromUsage, getProviderCredentials } = await import("@/sse/services/auth.js");
+const { isClaudeUsageAvailable } = await import("@/sse/services/claudeQuotaRecovery.js");
 
 const MIN = 60_000;
 const at = (ms) => new Date(Date.now() + ms).toISOString();
@@ -120,6 +121,12 @@ describe("releaseRateLimitFromUsage", () => {
     expect(await releaseRateLimitFromUsage("acc-1", claudeUsage(100), READ_STARTED)).toBe(true);
     // Fable weekly still exhausted: its lock and the error status stay
     expect(mocks.updateProviderConnection).toHaveBeenCalledWith("acc-1", { "modelLock_claude-sonnet-5-5": null });
+  });
+  it("isClaudeUsageAvailable is fail-closed on non-Claude/missing payloads", () => {
+    expect(isClaudeUsageAvailable(null, "claude-sonnet-5-5")).toBe(false);
+    expect(isClaudeUsageAvailable({ plan: "Other", quotas: {} }, null)).toBe(false);
+    expect(isClaudeUsageAvailable(claudeUsage(0), "claude-sonnet-5-5")).toBe(true);
+    expect(isClaudeUsageAvailable(claudeUsage(100), null)).toBe(false);
   });
 });
 

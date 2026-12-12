@@ -10,6 +10,11 @@
  * forwards the body to fal untouched. The mocked replies below copy what the live
  * router returned on 2026-12-06: `{ inputs }` → 422 "body.prompt: Field required";
  * fal's own JSON → 200 with `{ images: [{ url: "data:image/jpeg;base64,…" }] }`.
+ *
+ * Fork deviation from upstream 3155c4da: an image fal sends as an https URL is
+ * forwarded to the client as `url`, never fetched server-side (see the adapter
+ * header). The upstream "fetches an image fal sent as a URL" case is adapted
+ * accordingly below.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -135,17 +140,17 @@ describe("HuggingFace image generation — end to end", () => {
     expect(payload.data[0].b64_json).toBe(PNG_B64);
   });
 
-  it("fetches an image fal sent as a URL", async () => {
-    global.fetch = vi
-      .fn()
-      .mockResolvedValueOnce(mockFalResponse([{ url: "https://v3.fal.media/files/x.png" }]))
-      .mockResolvedValueOnce(mockBinaryResponse());
+  it("forwards an image fal sent as a URL without fetching it", async () => {
+    global.fetch = vi.fn().mockResolvedValue(mockFalResponse([{ url: "https://v3.fal.media/files/x.png" }]));
 
     const result = await generate({ prompt: "x" }, "black-forest-labs/FLUX.1-schnell");
 
-    expect(global.fetch.mock.calls[1][0]).toBe("https://v3.fal.media/files/x.png");
+    expect(result.success).toBe(true);
+    // Exactly one fetch (the router call): images[].url is never fetched server-side.
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch.mock.calls[0][0]).not.toBe("https://v3.fal.media/files/x.png");
     const payload = await result.response.json();
-    expect(payload.data[0].b64_json).toBe(PNG_B64);
+    expect(payload.data).toEqual([{ url: "https://v3.fal.media/files/x.png" }]);
   });
 
   it("returns every image of a batch", async () => {

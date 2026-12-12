@@ -11,32 +11,39 @@ export default function PricingModal({ isOpen, onClose, onSave }) {
   const panelRef = useRef(null);
   useDialogBehavior({ isOpen, onClose, panelRef });
 
-  useEffect(() => {
-    if (isOpen) {
-      loadPricing();
-    }
-  }, [isOpen]);
+  // Reopening refetches: flag loading during render (React's adjust-state-on-
+  // prop-change pattern) instead of synchronously inside the effect below.
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+  if (prevIsOpen !== isOpen) {
+    setPrevIsOpen(isOpen);
+    if (isOpen) setLoading(true);
+  }
 
-  const loadPricing = async () => {
-    setLoading(true);
-    try {
-      const response = await fetch("/api/pricing");
-      if (response.ok) {
-        const data = await response.json();
-        setPricingData(data);
-      } else {
-        // Fallback to defaults
-        const defaults = getDefaultPricing();
-        setPricingData(defaults);
-      }
-    } catch (error) {
-      console.error("Failed to load pricing:", error);
-      const defaults = getDefaultPricing();
-      setPricingData(defaults);
-    } finally {
-      setLoading(false);
-    }
-  };
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    fetch("/api/pricing")
+      .then(async (response) => {
+        if (cancelled) return;
+        if (response.ok) {
+          setPricingData(await response.json());
+        } else {
+          // Fallback to defaults
+          setPricingData(getDefaultPricing());
+        }
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        console.error("Failed to load pricing:", error);
+        setPricingData(getDefaultPricing());
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   const handlePricingChange = (provider, model, field, value) => {
     const numValue = parseFloat(value);

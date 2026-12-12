@@ -3,7 +3,72 @@ import { HTTP_STATUS } from "../config/runtimeConfig.js";
 import { refreshWithRetry } from "../services/tokenRefresh.js";
 import { getExecutor } from "../executors/index.js";
 import { getImageAdapter } from "./imageProviders/index.js";
-import { urlToBase64 } from "./imageProviders/_base.js";
+import {
+  fetchTrustedImageBase64,
+  getBinaryTrustedOrigins,
+  getUrlOrigin,
+  isTrustedImageOrigin,
+} from "./imageProviders/_base.js";
+
+// Binary output must never fetch an arbitrary URL taken from a provider
+// response: that URL is reflected, untrusted data (a provider — or anything
+// that can shape its reply — could point it at loopback/metadata/internal
+// hosts), so fetching it server-side would turn this handler into an SSRF
+// oracle. Payloads already in hand always work: a bare `b64_json`, or a
+// `url`/`b64_json` that is a base64 data URI (decoded locally, no network).
+// An http(s) `url` may be fetched ONLY through `fetchTrustedImageBase64`
+// (imageProviders/_base.js), which requires an exact trusted-origin match
+// (operator-configured `IMAGE_BINARY_TRUSTED_ORIGINS`, plus — on the
+// adapter path — the origin of the provider endpoint this deployment is
+// already calling), passes IP/DNS verification, follows no redirects, and
+// applies size/timeout/signature limits without forwarding any credential.
+// With no trusted origin configured the previous behaviour is preserved:
+// the usual OpenAI-shaped JSON body with `data[].url`, which the client
+// fetches itself. This mirrors the HuggingFace fal adapter's no-fetch
+// deviation; arbitrary response URLs remain unfetched.
+function binaryImageBase64(first) {
+  const b64 = typeof first?.b64_json === "string" ? first.b64_json.trim() : "";
+  if (b64) {
+    const dataUri = /^data:[^,]*;base64,([\s\S]+)$/i.exec(b64);
+    return dataUri ? dataUri[1] : b64;
+  }
+  const url = typeof first?.url === "string" ? first.url.trim() : "";
+  const dataUri = /^data:[^,]*;base64,([\s\S]+)$/i.exec(url);
+  return dataUri ? dataUri[1] : null;
+}
+
+// Resolve the first result item to binary bytes for `?response_format=binary`:
+// local payload first, then — only for a trusted-origin http(s) URL — the
+// guarded fetch. Returns a binary Response, or null when the caller must
+// fall back to the JSON body (never logs the URL, which may be signed).
+async function toBinaryResponse(first, { body, provider, model, log, trustedOrigins, binaryResponseHeaders }) {
+  let b64 = binaryImageBase64(first);
+  if (!b64 && typeof first?.url === "string" && /^https?:\/\//i.test(first.url.trim())) {
+    b64 = await fetchTrustedImageBase64(first.url.trim(), trustedOrigins);
+  }
+  if (!b64 && first?.url) {
+    const trusted = isTrustedImageOrigin(first.url, trustedOrigins);
+    log?.warn?.(
+      "IMAGE",
+      trusted
+        ? `${provider.toUpperCase()} | ${model} | binary output requested but the trusted image fetch failed; returning JSON`
+        : `${provider.toUpperCase()} | ${model} | binary output requested but provider returned only an image URL; not fetching it, returning JSON`
+    );
+    return null;
+  }
+  if (!b64) return null;
+  const buf = Buffer.from(b64, "base64");
+  const fmt = (body.output_format || "png").toLowerCase();
+  const mime = fmt === "jpeg" || fmt === "jpg" ? "image/jpeg" : fmt === "webp" ? "image/webp" : "image/png";
+  return new Response(buf, {
+    headers: {
+      "Content-Type": mime,
+      "Content-Disposition": `inline; filename="image.${fmt === "jpeg" ? "jpg" : fmt}"`,
+      "Access-Control-Allow-Origin": "*",
+      ...binaryResponseHeaders,
+    },
+  });
+}
 
 function serializeRequestBody(requestBody) {
   if (typeof FormData !== "undefined" && requestBody instanceof FormData) return requestBody;
@@ -62,22 +127,11 @@ export async function handleImageGenerationCore({
       const finalBody = (normalized.created && Array.isArray(normalized.data)) ? normalized : responseBody;
 
       if (binaryOutput) {
-        const first = finalBody.data?.[0];
-        let b64 = first?.b64_json;
-        if (!b64 && first?.url) {
-          try { b64 = await urlToBase64(first.url); } catch {}
-        }
-        if (b64) {
-          const buf = Buffer.from(b64, "base64");
-          const fmt = (body.output_format || "png").toLowerCase();
-          const mime = fmt === "jpeg" || fmt === "jpg" ? "image/jpeg" : fmt === "webp" ? "image/webp" : "image/png";
-          return {
-            success: true,
-            response: new Response(buf, {
-              headers: { "Content-Type": mime, "Content-Disposition": `inline; filename="image.${fmt === "jpeg" ? "jpg" : fmt}"`, "Access-Control-Allow-Origin": "*" },
-            }),
-          };
-        }
+        const binaryResponse = await toBinaryResponse(finalBody.data?.[0], {
+          body, provider, model, log,
+          trustedOrigins: getBinaryTrustedOrigins(),
+        });
+        if (binaryResponse) return { success: true, response: binaryResponse };
       }
 
       return {
@@ -97,11 +151,20 @@ export async function handleImageGenerationCore({
   let url;
   let headers;
   let requestBody;
+  // Trusted origins for a provider-returned image URL: operator-configured
+  // env origins, plus the origin of the provider endpoint this deployment
+  // is calling (registry/config-derived, like search's configuredOrigin).
+  // Empty when neither exists — binary output then keeps the JSON fallback.
+  const binaryTrustedOrigins = getBinaryTrustedOrigins();
 
   try {
     url = adapter.buildUrl(model, credentials, body);
     requestBody = await adapter.buildBody(model, body);
     headers = adapter.buildHeaders(credentials, requestBody, model, body);
+    const endpointOrigin = getUrlOrigin(url);
+    if (endpointOrigin && !binaryTrustedOrigins.includes(endpointOrigin)) {
+      binaryTrustedOrigins.push(endpointOrigin);
+    }
   } catch (error) {
     return createErrorResult(HTTP_STATUS.BAD_REQUEST, error.message || `Invalid ${provider} image request`);
   }
@@ -219,29 +282,16 @@ export async function handleImageGenerationCore({
   // Already in OpenAI shape? skip re-normalize
   const finalBody = (normalized.created && Array.isArray(normalized.data)) ? normalized : parsed;
 
-  // Binary output: decode first b64_json (or fetch url) into raw bytes
+  // Binary output: decode first b64_json / data-URI url (in hand) into raw
+  // bytes; an http(s) url is fetched only from a trusted origin through the
+  // SSRF/size/timeout-guarded helper — see binaryImageBase64/toBinaryResponse.
   if (binaryOutput) {
-    const first = finalBody.data?.[0];
-    let b64 = first?.b64_json;
-    if (!b64 && first?.url) {
-      try { b64 = await urlToBase64(first.url); } catch {}
-    }
-    if (b64) {
-      const buf = Buffer.from(b64, "base64");
-      const fmt = (body.output_format || "png").toLowerCase();
-      const mime = fmt === "jpeg" || fmt === "jpg" ? "image/jpeg" : fmt === "webp" ? "image/webp" : "image/png";
-      return {
-        success: true,
-        response: new Response(buf, {
-          headers: {
-            "Content-Type": mime,
-            "Content-Disposition": `inline; filename="image.${fmt === "jpeg" ? "jpg" : fmt}"`,
-            "Access-Control-Allow-Origin": "*",
-            ...adapter.binaryResponseHeaders?.(finalBody),
-          },
-        }),
-      };
-    }
+    const binaryResponse = await toBinaryResponse(finalBody.data?.[0], {
+      body, provider, model, log,
+      trustedOrigins: binaryTrustedOrigins,
+      binaryResponseHeaders: adapter.binaryResponseHeaders?.(finalBody),
+    });
+    if (binaryResponse) return { success: true, response: binaryResponse };
   }
 
   return {

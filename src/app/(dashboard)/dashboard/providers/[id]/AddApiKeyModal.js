@@ -75,13 +75,26 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
   // taken. existingNames arrives as a new array every render, so depend on a
   // stable key to avoid resetting what the user is typing.
   const existingNamesKey = (existingNames || []).join("\n");
-  useEffect(() => {
-    if (!isOpen) return;
-    const names = existingNamesKey ? existingNamesKey.split("\n") : [];
-    // Reset to the suggested name whenever the dialog opens.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setFormData((prev) => ({ ...prev, name: nextConnectionName(providerName || provider, names) }));
-  }, [isOpen, providerName, provider, existingNamesKey]);
+  // Once the user types a name (or a name is auto-imported), later refreshes of
+  // existingNames must not clobber it with a fresh suggestion. The edited
+  // marker is state (not a ref) so both the suggestion transition below and
+  // the input/auto-import handlers can update it without touching refs
+  // during render or setting state synchronously inside an effect.
+  const [nameEdited, setNameEdited] = useState(false);
+  const [prevNameSuggestionKey, setPrevNameSuggestionKey] = useState(null);
+  const nameSuggestionKey = `${isOpen ? "open" : "closed"}|${providerName || provider || ""}|${nameEdited ? "edited" : "fresh"}|${existingNamesKey}`;
+  if (prevNameSuggestionKey !== nameSuggestionKey) {
+    setPrevNameSuggestionKey(nameSuggestionKey);
+    if (!isOpen) {
+      if (nameEdited) setNameEdited(false);
+    } else if (!nameEdited) {
+      const names = existingNamesKey ? existingNamesKey.split("\n") : [];
+      const suggested = nextConnectionName(providerName || provider, names);
+      if (formData.name !== suggested) {
+        setFormData((prev) => ({ ...prev, name: suggested }));
+      }
+    }
+  }
 
   const handleCommandCodeAutoImport = async () => {
     setCliDetecting(true);
@@ -90,6 +103,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
       const res = await fetch("/api/oauth/commandcode/auto-import");
       const data = await res.json();
       if (data.found && data.apiKey) {
+        if (!formData.name) setNameEdited(true);
         setFormData((prev) => ({
           ...prev,
           name: prev.name || data.userName || data.keyName || "CommandCode CLI",
@@ -332,7 +346,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
         <Input
           label="Name"
           value={formData.name}
-          onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+          onChange={(e) => { setNameEdited(true); setFormData({ ...formData, name: e.target.value }); }}
           placeholder={isOllamaLocal ? "Ollama Local" : "Production Key"}
         />
         {isOllamaLocal && (

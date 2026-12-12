@@ -5,7 +5,7 @@
 // Fix: planBulkAdd gap-fills the smallest free "<base> <n>" against existing
 // names (and earlier entries in the same batch) so a name is never reused.
 import { describe, it, expect } from "vitest";
-import { planBulkAdd } from "../../src/shared/utils/bulkAdd.js";
+import { planBulkAdd, nextConnectionName } from "../../src/shared/utils/bulkAdd.js";
 
 describe("planBulkAdd: auto-named gap-fill (the replace bug)", () => {
   it("uses Key 1..N by paste index when nothing exists", () => {
@@ -109,6 +109,31 @@ describe("planBulkAdd: robustness", () => {
   it("coerces non-array existingNames gracefully", () => {
     const out = planBulkAdd(["sk-a"], null);
     expect(out[0].name).toBe("Key 1");
+  });
+});
+
+describe("nextConnectionName: single-add prefill (upstream ae326ab0)", () => {
+  it("suggests '<provider> 1' when nothing exists", () => {
+    expect(nextConnectionName("OpenAI", [])).toBe("OpenAI 1");
+    expect(nextConnectionName("OpenAI", null)).toBe("OpenAI 1");
+    expect(nextConnectionName("OpenAI", undefined)).toBe("OpenAI 1");
+  });
+
+  it("gap-fills around existing names, case-insensitively", () => {
+    expect(nextConnectionName("OpenAI", ["OpenAI 1", "OpenAI 3"])).toBe("OpenAI 2");
+    expect(nextConnectionName("OpenAI", ["openai 1"])).toBe("OpenAI 2");
+    expect(nextConnectionName("OpenAI", ["OpenAI 1", "OpenAI 2"])).toBe("OpenAI 3");
+  });
+
+  it("falls back to base 'Key' for empty/blank provider names and trims", () => {
+    expect(nextConnectionName("", [])).toBe("Key 1");
+    expect(nextConnectionName("   ", ["Key 1"])).toBe("Key 2");
+    expect(nextConnectionName(null, [])).toBe("Key 1");
+    expect(nextConnectionName("  Anthropic  ", [])).toBe("Anthropic 1");
+  });
+
+  it("ignores non-string existing names", () => {
+    expect(nextConnectionName("OpenAI", [null, 42, {}, "OpenAI 1"])).toBe("OpenAI 2");
   });
 });
 

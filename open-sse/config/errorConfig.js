@@ -110,9 +110,8 @@ export const ERROR_RULES = [
  * model"), so the request-status gate in checkFallbackError must not let the
  * `capacity` rule rotate accounts over a deterministic 400.
  *
- * Known blind spot: a genuine per-minute token throttle phrased only as
- * "maximum tokens per minute" (no "rate limit") matches none of these, so it
- * keeps falling back — the safe direction for an account-level condition.
+ * A genuine per-minute token throttle ("maximum tokens per minute") now
+ * matches the "tokens per minute" backoff rule instead of falling through.
  */
 export const REQUEST_SIZE_PATTERNS = [
   "context length",

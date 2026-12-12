@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo, Fragment } from "react";
+import { useCallback, useMemo, Fragment, useSyncExternalStore } from "react";
 import PropTypes from "prop-types";
 import Card from "@/shared/components/Card";
 import Badge from "@/shared/components/Badge";
@@ -18,8 +18,8 @@ function fmtTime(iso) {
 }
 
 function SortIcon({ field, currentSort, currentOrder }) {
-  if (currentSort !== field) return <span className="ml-0.5 shrink-0 text-[10px] opacity-25">↕</span>;
-  return <span className="ml-0.5 shrink-0 text-[10px]">{currentOrder === "asc" ? "↑" : "↓"}</span>;
+  if (currentSort !== field) return <span aria-hidden="true" className="ml-0.5 shrink-0 text-[10px] opacity-25">↕</span>;
+  return <span aria-hidden="true" className="ml-0.5 shrink-0 text-[10px]">{currentOrder === "asc" ? "↑" : "↓"}</span>;
 }
 
 SortIcon.propTypes = {
@@ -31,6 +31,84 @@ SortIcon.propTypes = {
 const CELL = "px-3 py-2.5";
 const FIXED_COL_WIDTHS = { provider: 12, requests: 9, lastUsed: 10 };
 const VALUE_COL_WIDTH = 10;
+
+// Expanded-group persistence (localStorage) as an external store — the same
+// pattern LanguageSwitcher uses for the saved locale. Reading through
+// useSyncExternalStore avoids the mount-effect setState
+// (react-hooks/set-state-in-effect, cascading render): the server snapshot
+// is the empty set, so SSR and the first client render both show every group
+// collapsed and match exactly, while the client snapshot restores the saved
+// groups without a hydration mismatch. Writes happen in the toggle handler
+// (not a save effect), so mounting never rewrites the saved preference.
+const EMPTY_EXPANDED = new Set();
+const EXPANDED_CHANGE_EVENT = "9router-usage-expanded-change";
+
+// Parsed snapshot cache: useSyncExternalStore requires getSnapshot to return
+// a referentially stable value between calls while storage is unchanged.
+const expandedSnapshotCache = new Map();
+
+function readExpandedSnapshot(storageKey) {
+  let raw = null;
+  try {
+    raw = localStorage.getItem(storageKey);
+  } catch (e) {
+    console.error(`Failed to load ${storageKey}:`, e);
+    // Storage fully blocked (getItem throws SecurityError): keep the
+    // in-memory snapshot so expand/collapse still works for the session.
+    return expandedSnapshotCache.get(storageKey)?.expanded ?? EMPTY_EXPANDED;
+  }
+  const cached = expandedSnapshotCache.get(storageKey);
+  // `observedRaw` is what storage held when the snapshot was produced. It
+  // stays valid even when a write failed (quota/private mode): the in-memory
+  // snapshot is ahead of storage until some other writer changes storage,
+  // at which point neither raw matches and the new value is re-parsed.
+  if (cached && (raw === cached.raw || raw === cached.observedRaw)) return cached.expanded;
+  let expanded = EMPTY_EXPANDED;
+  if (raw) {
+    try {
+      expanded = new Set(JSON.parse(raw));
+    } catch (e) {
+      console.error(`Failed to load ${storageKey}:`, e);
+    }
+  }
+  expandedSnapshotCache.set(storageKey, { raw, observedRaw: raw, expanded });
+  return expanded;
+}
+
+function getServerExpandedSnapshot() {
+  return EMPTY_EXPANDED;
+}
+
+function subscribeExpandedGroups(onStoreChange) {
+  window.addEventListener("storage", onStoreChange);
+  window.addEventListener(EXPANDED_CHANGE_EVENT, onStoreChange);
+  return () => {
+    window.removeEventListener("storage", onStoreChange);
+    window.removeEventListener(EXPANDED_CHANGE_EVENT, onStoreChange);
+  };
+}
+
+function persistExpandedGroups(storageKey, expanded) {
+  const serialized = JSON.stringify([...expanded]);
+  let observedRaw = null;
+  try {
+    observedRaw = localStorage.getItem(storageKey);
+  } catch {
+    observedRaw = expandedSnapshotCache.get(storageKey)?.observedRaw ?? null;
+  }
+  // Cache before touching storage: even if the write throws (quota, private
+  // mode), the external store has already moved on, so the toggle still
+  // applies and the next read returns this snapshot (its observedRaw still
+  // matches storage) instead of re-reading the stale persisted value.
+  expandedSnapshotCache.set(storageKey, { raw: serialized, observedRaw, expanded });
+  try {
+    localStorage.setItem(storageKey, serialized);
+    expandedSnapshotCache.set(storageKey, { raw: serialized, observedRaw: serialized, expanded });
+  } catch (e) {
+    console.error(`Failed to save ${storageKey}:`, e);
+  }
+  window.dispatchEvent(new Event(EXPANDED_CHANGE_EVENT));
+}
 
 /**
  * Render 3 token or cost cells based on viewMode
@@ -112,34 +190,24 @@ export default function UsageTable({
   renderSummaryCells,
   emptyMessage,
 }) {
-  const [expanded, setExpanded] = useState(new Set());
+  const expanded = useSyncExternalStore(
+    subscribeExpandedGroups,
+    () => readExpandedSnapshot(storageKey),
+    getServerExpandedSnapshot
+  );
 
-  // Load expanded state from localStorage
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) setExpanded(new Set(JSON.parse(saved)));
-    } catch (e) {
-      console.error(`Failed to load ${storageKey}:`, e);
-    }
-  }, [storageKey]);
-
-  // Save expanded state to localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify([...expanded]));
-    } catch (e) {
-      console.error(`Failed to save ${storageKey}:`, e);
-    }
-  }, [expanded, storageKey]);
-
-  const toggleGroup = useCallback((groupKey) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      next.has(groupKey) ? next.delete(groupKey) : next.add(groupKey);
-      return next;
-    });
-  }, []);
+  const toggleGroup = useCallback(
+    (groupKey) => {
+      const next = new Set(expanded);
+      if (next.has(groupKey)) {
+        next.delete(groupKey);
+      } else {
+        next.add(groupKey);
+      }
+      persistExpandedGroups(storageKey, next);
+    },
+    [expanded, storageKey]
+  );
 
   const valueColumns = useMemo(() => {
     if (viewMode === "tokens") {
@@ -196,7 +264,7 @@ export default function UsageTable({
                   <button
                     type="button"
                     onClick={() => onToggleSort(tableType, col.field)}
-                    className={`inline-flex w-full items-center gap-1 whitespace-nowrap rounded-md px-1 py-0.5 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06] ${col.align === "right" ? "justify-end" : "justify-start"}`}
+                    className={`inline-flex w-full items-center gap-1 whitespace-nowrap rounded-md px-1 py-0.5 transition-colors hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 dark:hover:bg-white/[0.06] ${col.align === "right" ? "justify-end" : "justify-start"}`}
                   >
                     {col.label}
                     <SortIcon field={col.field} currentSort={sortBy} currentOrder={sortOrder} />
@@ -212,7 +280,7 @@ export default function UsageTable({
                   <button
                     type="button"
                     onClick={() => onToggleSort(tableType, col.field)}
-                    className="inline-flex w-full items-center justify-end gap-1 whitespace-nowrap rounded-md px-1 py-0.5 transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                    className="inline-flex w-full items-center justify-end gap-1 whitespace-nowrap rounded-md px-1 py-0.5 transition-colors hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 dark:hover:bg-white/[0.06]"
                   >
                     {col.label}
                     <SortIcon field={col.field} currentSort={sortBy} currentOrder={sortOrder} />
@@ -231,6 +299,7 @@ export default function UsageTable({
                   aria-expanded={expanded.has(group.groupKey)}
                   onClick={() => toggleGroup(group.groupKey)}
                   onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return;
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
                       toggleGroup(group.groupKey);
@@ -240,13 +309,13 @@ export default function UsageTable({
                   <td className="px-3 py-2.5">
                     <div className="flex items-center gap-2">
                       <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full lg-inset transition-transform ${expanded.has(group.groupKey) ? "rotate-90" : ""}`}>
-                        <span className="material-symbols-outlined text-[15px] leading-none text-text-muted">
+                        <span aria-hidden="true" className="material-symbols-outlined text-[15px] leading-none text-text-muted">
                           chevron_right
                         </span>
                       </span>
                       <span
                         title={group.groupKey}
-                        className={`min-w-0 truncate font-medium transition-colors ${group.summary.pending > 0 ? "text-primary" : ""}`}
+                        className={`min-w-0 whitespace-normal break-all font-medium transition-colors sm:break-normal ${group.summary.pending > 0 ? "text-primary" : ""}`}
                       >
                         {group.groupKey}
                       </span>

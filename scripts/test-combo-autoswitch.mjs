@@ -2,7 +2,13 @@
 // Sends text / image / search requests to a combo and reports which member ran.
 //   node scripts/test-combo-autoswitch.mjs
 const BASE = process.env.BASE_URL || "http://localhost:20127";
-const KEY = process.env.API_KEY || "sk-6581be4f05a82b6b-uxy6jn-c8190ea8";
+// No hardcoded fallback key: a real gateway key was committed here upstream.
+// Set API_KEY to a (throwaway) key of the local instance you point BASE_URL at.
+const KEY = process.env.API_KEY;
+if (!KEY) {
+  console.error("API_KEY environment variable not set. Export a gateway API key for the local instance first.");
+  process.exit(1);
+}
 const COMBO = process.env.COMBO || "haha";
 
 // 16x16 PNG (valid image so vision providers accept it).

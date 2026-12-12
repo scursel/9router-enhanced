@@ -5,13 +5,22 @@
 //   RUN_REAL=1 npx vitest run --config tests/vitest.config.js tests/translator/real/all-formats.real.test.js
 //   RUN_REAL=1 REAL_PROVIDERS=gemini,kiro,codex npx vitest run ... (optional filter)
 //
-// Skips (console.warn + pass) when: no credential/model, auth/quota status (401/402/403/429),
-// or the model rejects a capability (e.g. image on a non-vision model).
+// Skips are reported through the Vitest test context (ctx.skip with a
+// sanitized cause), never as passes: no valid chat model in the local
+// registry, no usable credential, auth/quota status (401/402/403/429),
+// upstream 5xx/406, or a capability rejection (400 matching
+// SKIP_MSG_RE). Assertion failures (empty/invalid SSE) always fail.
 import { describe, it, expect } from "vitest";
 import { getProviderCredentials } from "../../../src/sse/services/auth.js";
 import { checkAndRefreshToken } from "../../../src/sse/services/tokenRefresh.js";
 import { handleChatCore } from "../../../open-sse/handlers/chatCore.js";
 import { getModelsByProviderId } from "../../../open-sse/config/providerModels.js";
+import {
+  catalogSummary,
+  explicitModelFromEnv,
+  pickChatModel,
+  skipWith,
+} from "./realSelection.js";
 
 const RUN_REAL = process.env.RUN_REAL === "1";
 const TIMEOUT_MS = 90000;
@@ -27,15 +36,17 @@ const PNG_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 const PNG_DATA_URI = `data:image/png;base64,${PNG_B64}`;
 
-// Pick first chat LLM, excluding non-chat kinds (embedding/image/tts/stt/...).
-const NON_CHAT_KINDS = new Set(["embedding", "image", "imageToText", "tts", "stt", "video", "music", "webSearch"]);
+// Pick first chat LLM (resolved kind "llm", no non-chat id token).
+// An operator-chosen model via REAL_MODEL_<PROVIDER> or REAL_MODEL is
+// returned verbatim — never swapped for another id. There is no
+// fallback to non-chat kinds: when the local catalog holds no chat
+// model (e.g. openrouter's static list is embedding/tts/image/video/
+// systemone only) this returns null and the caller skips via ctx.skip.
 function firstLlmModel(providerId) {
-  const models = getModelsByProviderId(providerId);
-  const llm = models.find((m) => {
-    const kind = m.kind || m.type || "llm";
-    return kind === "llm" || (!NON_CHAT_KINDS.has(kind) && kind === "llm");
-  }) || models.find((m) => !NON_CHAT_KINDS.has(m.kind || m.type || "llm"));
-  return llm?.id || null;
+  return pickChatModel(getModelsByProviderId(providerId), {
+    providerId,
+    explicitModel: explicitModelFromEnv(process.env, providerId),
+  });
 }
 
 async function drainSSE(response) {
@@ -53,14 +64,21 @@ async function drainSSE(response) {
 
 async function prepare(providerId) {
   const model = firstLlmModel(providerId);
-  if (!model) return null;
+  if (!model) {
+    return { skipReason: `no chat model in local registry (${providerId}: ${catalogSummary(getModelsByProviderId(providerId))})` };
+  }
   const credentials = await getProviderCredentials(providerId, new Set(), model);
-  if (!credentials || credentials.allRateLimited) return null;
+  if (!credentials || credentials.allRateLimited) {
+    return { skipReason: `no usable credential (${providerId})` };
+  }
   const refreshed = await checkAndRefreshToken(providerId, credentials);
   return { model, credentials, refreshed };
 }
 
-// Run one request. Returns { raw } | "skip" | throws (real translate/runtime bug).
+// Run one request. Returns { raw } | { skipReason } | throws (real
+// translate/runtime bug). Skip causes are built from the numeric status
+// and — for capability rejections — the single matched keyword only,
+// never the upstream error body.
 async function runChat(providerId, prep, body, sourceFormatOverride) {
   const result = await handleChatCore({
     body: { ...body, model: `${providerId}/${prep.model}` },
@@ -71,11 +89,14 @@ async function runChat(providerId, prep, body, sourceFormatOverride) {
   });
   if (!result.success) {
     const status = Number(result.status);
-    if (CRED_ISSUE.includes(status)) return "skip";
+    if (CRED_ISSUE.includes(status)) return { skipReason: `credential/quota status ${status} (${providerId})` };
     // Upstream 5xx and 406 are provider-side issues, not translate bugs.
-    if (status >= 500 || status === 406) return "skip";
+    if (status >= 500 || status === 406) return { skipReason: `upstream status ${status} (${providerId})` };
     // Account/plan/capability rejection (e.g. non-vision model + image) is not a translate bug.
-    if (status === 400 && SKIP_MSG_RE.test(String(result.error || ""))) return "skip";
+    if (status === 400) {
+      const hit = String(result.error || "").match(SKIP_MSG_RE)?.[0];
+      if (hit) return { skipReason: `capability rejected (400, "${hit.toLowerCase()}") (${providerId})` };
+    }
     throw new Error(`${providerId} [${result.status}]: ${result.error}`);
   }
   return { raw: await drainSSE(result.response) };
@@ -276,13 +297,13 @@ describe.skipIf(!RUN_REAL)("REAL all-formats matrix", () => {
   for (const providerId of providers) {
     for (const fmt of FORMATS) {
       for (const scn of SCENARIOS) {
-        it.concurrent(`${providerId} | ${fmt} | ${scn}`, async () => {
+        it.concurrent(`${providerId} | ${fmt} | ${scn}`, async (ctx) => {
           const prep = await prepare(providerId);
-          if (!prep) { console.warn(`[skip] ${providerId}: no cred/model`); return expect(true).toBe(true); }
+          if (prep.skipReason) return skipWith(ctx, prep.skipReason);
 
           const body = BUILDERS[fmt][scn]();
           const out = await runChat(providerId, prep, body, fmt);
-          if (out === "skip") { console.warn(`[skip] ${providerId} ${fmt}/${scn}: cred/quota/capability`); return expect(true).toBe(true); }
+          if (out.skipReason) return skipWith(ctx, out.skipReason);
 
           expect(out.raw.length, `${providerId} ${fmt}/${scn}: empty SSE`).toBeGreaterThan(0);
           expect(SSE_MARKER[fmt].test(out.raw), `${providerId} ${fmt}/${scn}: invalid SSE shape`).toBe(true);

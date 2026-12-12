@@ -59,7 +59,7 @@ export async function createApiKey(name, machineId, limits = {}) {
   const apiKey = {
     id: uuidv4(),
     name,
-    note: null,
+    note: limits.note || null,
     key: result.key,
     machineId,
     isActive: true,

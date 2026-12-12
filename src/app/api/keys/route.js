@@ -3,6 +3,7 @@ import { getApiKeys, createApiKey } from "@/lib/localDb";
 import { getApiKeyPeriodUsage } from "@/lib/db/index.js";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
 import { keyLimitStatus, validateKeyLimitInput } from "@/shared/utils/keyLimits.js";
+import { API_KEY_NAME_MAX_LENGTH, API_KEY_NOTE_MAX_LENGTH } from "@/shared/constants/apiKeys.js";
 
 export const dynamic = "force-dynamic";
 
@@ -26,10 +27,29 @@ export async function GET() {
 export async function POST(request) {
   try {
     const body = await request.json();
-    const { name } = body;
+    const { name, note } = body;
 
-    if (!name) {
+    // Same name contract as PUT /api/keys/[id] (trim, required, capped):
+    // a whitespace-only or non-string name must not create a nameless key.
+    if (typeof name !== "string" || !name.trim()) {
       return NextResponse.json({ error: "Name is required" }, { status: 400 });
+    }
+    const trimmedName = name.trim();
+    if (trimmedName.length > API_KEY_NAME_MAX_LENGTH) {
+      return NextResponse.json({ error: `Name must be ${API_KEY_NAME_MAX_LENGTH} characters or fewer` }, { status: 400 });
+    }
+
+    // Optional note at creation, same contract as PUT (empty clears to null).
+    let trimmedNote;
+    if (note !== undefined) {
+      if (note !== null && typeof note !== "string") {
+        return NextResponse.json({ error: "Note must be a string" }, { status: 400 });
+      }
+      trimmedNote = (note || "").trim();
+      if (trimmedNote.length > API_KEY_NOTE_MAX_LENGTH) {
+        return NextResponse.json({ error: `Note must be ${API_KEY_NOTE_MAX_LENGTH} characters or fewer` }, { status: 400 });
+      }
+      trimmedNote = trimmedNote || null;
     }
 
     const limits = validateKeyLimitInput(body);
@@ -37,7 +57,8 @@ export async function POST(request) {
 
     // Always get machineId from server
     const machineId = await getConsistentMachineId();
-    const apiKey = await createApiKey(name, machineId, limits.value);
+    const createLimits = note === undefined ? limits.value : { ...limits.value, note: trimmedNote };
+    const apiKey = await createApiKey(trimmedName, machineId, createLimits);
 
     return NextResponse.json({
       key: apiKey.key,

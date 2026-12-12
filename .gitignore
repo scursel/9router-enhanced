@@ -51,10 +51,13 @@ source/*
 .cursor/*
 docs/*
 !docs/ARCHITECTURE.md
+!docs/CODEX_STT.md
 !docs/COMPARATIVO-DURINDOOR.md
 !docs/PESQUISA-CATALOGOS-PROVEDORES.md
 !docs/MODEL_SYNC_CATALOG.md
 !docs/KNOWN-ISSUES.md
+!docs/images/
+!docs/images/*.png
 test/*
 open-sse/test/*
 RM.vn.md

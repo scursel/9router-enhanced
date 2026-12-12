@@ -18,11 +18,20 @@ const NATIVE_PAIRS = {
  * @param {object} body    - Parsed request body
  */
 export function detectClientTool(headers = {}, body = {}) {
-  const ua = (headers["user-agent"] || "").toLowerCase();
-  const xApp = (headers["x-app"] || "").toLowerCase();
-  const openaiIntent = (headers["openai-intent"] || "").toLowerCase();
-  const initiator = (headers["x-initiator"] || headers["X-Initiator"] || "").toLowerCase();
-  const originator = (headers["originator"] || "").toLowerCase();
+  const headerVal = (name) => {
+    const lower = name.toLowerCase();
+    if (headers && headers[lower] !== undefined) return String(headers[lower] || "");
+    for (const [k, v] of Object.entries(headers || {})) {
+      if (k.toLowerCase() === lower) return String(v || "");
+    }
+    return "";
+  };
+
+  const ua = headerVal("user-agent").toLowerCase();
+  const xApp = headerVal("x-app").toLowerCase();
+  const openaiIntent = headerVal("openai-intent").toLowerCase();
+  const initiator = headerVal("x-initiator").toLowerCase();
+  const originator = headerVal("originator").toLowerCase();
 
   // Antigravity: detected via body field (not header)
   if (body.userAgent === "antigravity") return "antigravity";
@@ -45,6 +54,18 @@ export function detectClientTool(headers = {}, body = {}) {
 
   // DeepSeek TUI
   if (ua.includes("deepseek-tui")) return "deepseek-tui";
+
+  // Hermes Agent (open-source agent with thinking-only completion recovery)
+  const xTitle = headerVal("x-title").toLowerCase();
+  const referer = (headerVal("http-referer") || headerVal("referer")).toLowerCase();
+  if (
+    ua.includes("hermesagent") ||
+    ua.includes("hermes-agent") ||
+    xTitle.includes("hermes agent") ||
+    referer.includes("hermes-agent.nousresearch.com")
+  ) {
+    return "hermes";
+  }
 
   return null;
 }

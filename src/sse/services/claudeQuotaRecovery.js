@@ -7,63 +7,30 @@
  * would keep rejecting requests until the old deadline. Before reporting every
  * account as limited, ask the OAuth usage endpoint whether the window is still
  * exhausted and clear the stale lock when it is not.
+ *
+ * The release is delegated to `releaseRateLimitFromUsage` in
+ * `@/lib/rateLimitRelease.js` — the same helper the dashboard usage read uses.
+ * That keeps one implementation of the capacity rules (per-model Claude
+ * windows, fresh-429 re-read guard) instead of clearing every lock from a
+ * stale snapshot: a probe for one model releases only that model's lock
+ * while another window stays exhausted.
  */
 
-import { getProviderConnections, updateProviderConnection } from "@/lib/localDb";
+import { getProviderConnections } from "@/lib/localDb";
 import { describeEgressError, resolveConnectionProxyPolicy } from "@/lib/network/egressPolicy";
-import { isModelLockActive, buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
+import { isModelLockActive } from "open-sse/services/accountFallback.js";
+import { isClaudeUsageAvailable, releaseRateLimitFromUsage } from "@/lib/rateLimitRelease.js";
 import { getClaudeUsage } from "open-sse/services/usage/claude.js";
 import { refreshAndUpdateCredentials } from "@/app/api/usage/[connectionId]/route.js";
 import * as log from "../utils/logger.js";
+
+export { isClaudeUsageAvailable };
 
 // A genuinely limited account keeps failing requests, so cap the probes at one
 // usage read per connection every 5 min instead of adding one GET per request.
 // Matches the usage cache TTL so a probe never reads fresher data than the UI.
 const PROBE_TTL_MS = 300_000;
 const probeTimes = new Map();
-
-function isWindowExhausted(window) {
-  if (!window || typeof window !== "object") return false;
-  if (typeof window.used === "number") return window.used >= 100;
-  if (typeof window.remainingPercentage === "number") return window.remainingPercentage <= 0;
-  return false;
-}
-
-/**
- * Return true only when a live Claude OAuth usage payload explicitly shows
- * capacity available for the requested model (all applicable windows < 100%).
- * Any error payload or missing quota data returns false so the lock stays.
- * @param {object|null|undefined} usage
- * @param {string|null} model
- * @returns {boolean}
- */
-export function isClaudeUsageAvailable(usage, model = null) {
-  if (usage?.plan !== "Claude Code") return false;
-  const quotas = usage?.quotas;
-  if (!quotas || typeof quotas !== "object") return false;
-
-  const entries = Object.entries(quotas).filter(([, w]) =>
-    w && typeof w === "object" && (typeof w.used === "number" || typeof w.remainingPercentage === "number")
-  );
-  if (entries.length === 0) return false;
-
-  if (isWindowExhausted(quotas["session (5h)"])) return false;
-  if (isWindowExhausted(quotas["weekly (7d)"])) return false;
-
-  const lowerModel = model ? String(model).toLowerCase() : null;
-  for (const [key, window] of entries) {
-    const match = key.match(/^weekly (.+) \(7d\)$/);
-    if (!match) continue;
-    const family = match[1].trim().toLowerCase();
-    // When a model is specified, only block on a matching model-scoped weekly
-    // window; for an account-level lock (model === null), require every window.
-    if (!lowerModel || lowerModel.includes(family)) {
-      if (isWindowExhausted(window)) return false;
-    }
-  }
-
-  return true;
-}
 
 async function probeConnection(conn, model) {
   let connection = conn;
@@ -85,15 +52,12 @@ async function probeConnection(conn, model) {
     }
     if (!connection.accessToken) return false;
 
+    const readStartedAt = Date.now();
     const usage = await getClaudeUsage(connection.accessToken, proxyOptions, { force: true });
+    // Fail closed: only an explicit capacity signal for the requested model
+    // releases anything; error payloads and missing windows keep the lock.
     if (!isClaudeUsageAvailable(usage, model)) return false;
-
-    await updateProviderConnection(connection.id, {
-      testStatus: "active",
-      ...buildClearModelLocksUpdate(connection),
-    });
-    log.info("AUTH", `claude | upstream usage reset detected, cleared locks for ${connection.id?.slice(0, 8)}`);
-    return true;
+    return await releaseRateLimitFromUsage(connection.id, usage, readStartedAt);
   } catch (error) {
     log.debug("AUTH", `claude | usage recovery probe failed: ${describeEgressError(proxyOptions, error)}`);
     return false;

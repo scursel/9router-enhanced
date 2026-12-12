@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { LOCALES } from "@/i18n/config";
+import { LOCALES, DEFAULT_LOCALE } from "@/i18n/config";
 import { getPreferredLocale, savePreferredLocale } from "@/i18n/preference";
 import { reloadTranslations } from "@/i18n/runtime";
 import { useDialogBehavior } from "./Modal";
@@ -49,27 +49,38 @@ const getLocaleInfo = (locale) => {
   return locales[locale] || { name: locale, flag: "🌐" };
 };
 
+// Preferred locale lives in localStorage/cookie (external store). Reading it
+// via useSyncExternalStore avoids a mount effect setState (cascading render)
+// and keeps hydration on the server snapshot until the client store is live.
+const LOCALE_CHANGE_EVENT = "9router-locale-change";
+const subscribeLocale = (onStoreChange) => {
+  window.addEventListener("storage", onStoreChange);
+  window.addEventListener(LOCALE_CHANGE_EVENT, onStoreChange);
+  return () => {
+    window.removeEventListener("storage", onStoreChange);
+    window.removeEventListener(LOCALE_CHANGE_EVENT, onStoreChange);
+  };
+};
+const getLocaleSnapshot = () => getPreferredLocale();
+const getServerLocaleSnapshot = () => DEFAULT_LOCALE;
+
 export default function LanguageSwitcher({ className = "", isOpen: controlledOpen, onClose, hideTrigger = false }) {
-  const [locale, setLocale] = useState("en");
+  const locale = useSyncExternalStore(subscribeLocale, getLocaleSnapshot, getServerLocaleSnapshot);
   const [isPending, setIsPending] = useState(false);
   const [internalOpen, setInternalOpen] = useState(false);
   const modalRef = useRef(null);
 
   const isControlled = typeof controlledOpen === "boolean";
   const isOpen = isControlled ? controlledOpen : internalOpen;
-  const setIsOpen = (value, nextLocale = locale) => {
+  const setIsOpen = useCallback((value, nextLocale = locale) => {
     if (isControlled) {
       if (!value && onClose) onClose(nextLocale);
     } else {
       setInternalOpen(value);
     }
-  };
+  }, [isControlled, onClose, locale]);
 
   useDialogBehavior({ isOpen, onClose: () => setIsOpen(false), panelRef: modalRef });
-
-  useEffect(() => {
-    setLocale(getPreferredLocale());
-  }, []);
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -86,7 +97,7 @@ export default function LanguageSwitcher({ className = "", isOpen: controlledOpe
       document.addEventListener("mousedown", handleClickOutside);
       return () => document.removeEventListener("mousedown", handleClickOutside);
     }
-  }, [isOpen]);
+  }, [isOpen, setIsOpen]);
 
   const handleSetLocale = async (nextLocale) => {
     if (nextLocale === locale || isPending) return;
@@ -97,7 +108,9 @@ export default function LanguageSwitcher({ className = "", isOpen: controlledOpe
 
       // Reload translations without full page reload
       await reloadTranslations();
-      setLocale(nextLocale);
+      // savePreferredLocale already wrote localStorage/cookie; notify the
+      // external-store subscription so `locale` re-reads the snapshot.
+      window.dispatchEvent(new Event(LOCALE_CHANGE_EVENT));
       setIsOpen(false, nextLocale);
     } catch (err) {
       console.error("Failed to set locale:", err);

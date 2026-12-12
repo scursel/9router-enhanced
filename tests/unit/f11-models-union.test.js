@@ -107,7 +107,10 @@ describe("F11: enabledModels union across all active accounts", () => {
     expect(listed.filter((id) => id === "bai/B")).toHaveLength(1);
     // C comes only from account 2 — this is the core of the bug (first-connection-only).
     expect(listed).toContain("bai/C");
-  });
+    // First test in the file pays the cold import/transform of the models
+    // route; under full-suite parallelism (748 files) that alone exceeded
+    // the 5s default and flaked (passes in ~1s isolated).
+  }, 30000);
 
   it("keeps a curated model unavailable on one account but available on another", async () => {
     mocks.getProviderConnections.mockResolvedValue([

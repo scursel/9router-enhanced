@@ -1,8 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-const { getCredentials, proxyFetch } = vi.hoisted(() => ({
+const { getCredentials, proxyFetch, checkRefresh } = vi.hoisted(() => ({
   getCredentials: vi.fn(),
   proxyFetch: vi.fn(),
+  checkRefresh: vi.fn(),
 }));
 
 vi.mock("@/lib/localDb", () => ({ getSettings: async () => ({ requireApiKey: false }) }));
@@ -20,6 +21,13 @@ vi.mock("@/sse/services/model.js", () => ({
 vi.mock("@/sse/services/keyAccess.js", () => ({
   getKeyAccessContext: vi.fn(),
   enforceKeyAccess: vi.fn(),
+}));
+// Fork handler refreshes tokens for every provider and records modality usage;
+// keep both inert here (API-key credential: nothing to refresh).
+vi.mock("@/sse/services/tokenRefresh.js", () => ({ checkAndRefreshToken: checkRefresh }));
+vi.mock("@/sse/utils/mediaUsage.js", () => ({
+  recordModalityUsage: () => {},
+  estimateTextTokens: () => 1,
 }));
 vi.mock("open-sse/utils/proxyFetch.js", async (importOriginal) => ({
   ...await importOriginal(),
@@ -41,6 +49,7 @@ function synthesize(fields = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  checkRefresh.mockImplementation(async (_provider, credentials) => credentials);
   getCredentials.mockResolvedValue({
     apiKey: "xai-test-key",
     connectionId: "connection",

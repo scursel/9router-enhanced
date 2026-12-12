@@ -336,11 +336,29 @@ describe("transport-declared thinkingFormat (Responses endpoints)", () => {
     expect(out.reasoning).toBeUndefined();
   });
 
-  it("opencode-go /responses expresses 'none' by omitting reasoning", () => {
+  it("opencode-go /responses expresses 'none' via reasoning:{effort:'none'}", () => {
     const out = apply("openai-responses", "deepseek-v4.1-flash", responsesBody("none"), "opencode-go");
-    expect(out.reasoning).toBeUndefined();
+    expect(out.reasoning).toEqual({ effort: "none" });
     expect(out.reasoning_effort).toBeUndefined();
     expect(out.thinking).toBeUndefined();
+  });
+
+  it("opencode-go and muse /responses preserve client reasoning.summary ('detailed', 'concise', 'none')", () => {
+    for (const [provider, model] of [
+      ["opencode-go", "deepseek-v4.1-flash"],
+      ["muse", "muse-spark-1.3"],
+    ]) {
+      for (const summary of ["detailed", "concise", "none"]) {
+        const out = apply(
+          "openai-responses",
+          model,
+          { input: [{ role: "user", content: "hi" }], reasoning: { effort: "high", summary } },
+          provider
+        );
+        expect(out.reasoning).toEqual({ effort: "high", summary });
+        expect(out.reasoning_effort).toBeUndefined();
+      }
+    }
   });
 
   it("muse /responses keeps the nested shape now that it is declared on the transport", () => {
@@ -352,5 +370,55 @@ describe("transport-declared thinkingFormat (Responses endpoints)", () => {
   it("a provider without the declaration keeps its existing Responses behaviour (control)", () => {
     const out = apply("openai-responses", "oc/space-bunny-free", chatBody("high"), "oc");
     expect(out.reasoning_effort).toBe("high");
+  });
+
+  it("opencode-go and muse /responses drop OpenRouter reasoning keys while keeping allowlisted fields", () => {
+    for (const [provider, model] of [
+      ["opencode-go", "deepseek-v4.1-flash"],
+      ["muse", "muse-spark-1.3"],
+    ]) {
+      const active = apply(
+        "openai-responses",
+        model,
+        {
+          input: [{ role: "user", content: "hi" }],
+          reasoning: {
+            enabled: true,
+            exclude: true,
+            max_tokens: 2048,
+            effort: "high",
+            summary: "concise",
+            generate_summary: "detailed",
+          },
+        },
+        provider
+      );
+      expect(active.reasoning).toEqual({
+        effort: "high",
+        summary: "concise",
+        generate_summary: "detailed",
+      });
+      expect(active.reasoning).not.toHaveProperty("enabled");
+      expect(active.reasoning).not.toHaveProperty("exclude");
+      expect(active.reasoning).not.toHaveProperty("max_tokens");
+
+      const disabled = apply(
+        "openai-responses",
+        model,
+        {
+          input: [{ role: "user", content: "hi" }],
+          reasoning: {
+            enabled: true,
+            exclude: true,
+            max_tokens: 2048,
+            effort: "none",
+            summary: "concise",
+          },
+        },
+        provider
+      );
+      expect(disabled.reasoning).toEqual({ effort: "none" });
+      expect(disabled.reasoning).not.toHaveProperty("summary");
+    }
   });
 });
