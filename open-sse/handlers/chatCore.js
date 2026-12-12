@@ -213,10 +213,22 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const tokenSaverEnabled = clientRawRequest?.headers?.[TOKEN_SAVER_HEADER]?.toLowerCase() !== "off";
 
   // Cursor's translator rewrites tool_result into user text, so RTK must run on
-  // the source body before translation. Every other pair translates the tool
-  // shapes 1:1 — keep the post-translate pass there so those providers are
-  // untouched (and a retry never re-compresses an already-compressed body).
-  const preTranslateRtk = provider === "cursor"
+  // the source body before translation; ditto the contents[] formats (gemini,
+  // gemini-cli, antigravity), whose translated shape compressMessages cannot
+  // traverse (it handles messages/input/conversationState tool shapes only), so
+  // a post-translate pass there would silently compress nothing. Kiro joins
+  // them for a subtler reason: its canonicalizer (kiroConversation.js) flattens
+  // structured toolResults into plain user text whenever a pair has no matching
+  // tools[] spec (reconcileToolPair drops the call and appends the result as
+  // text), which deletes exactly the nodes compressKiroFormat would compress —
+  // reachable with ordinary clients that send tool_calls without tools specs.
+  // Every other pair translates the tool shapes 1:1 — keep the post-translate
+  // pass there so those providers are untouched (and a retry never
+  // re-compresses an already-compressed body).
+  const PRE_TRANSLATE_RTK_FORMATS = new Set([
+    FORMATS.CURSOR, FORMATS.GEMINI, FORMATS.GEMINI_CLI, FORMATS.ANTIGRAVITY, FORMATS.KIRO,
+  ]);
+  const preTranslateRtk = (provider === "cursor" || PRE_TRANSLATE_RTK_FORMATS.has(targetFormat))
     ? compressMessages(body, tokenSaverEnabled && rtkEnabled)
     : null;
   const preTranslateRtkLine = formatRtkLog(preTranslateRtk);
@@ -420,6 +432,15 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // RTK: compress tool_result content. Skipped when already done pre-translate.
   const rtkStats = preTranslateRtk || compressMessages(translatedBody, tokenSaverEnabled && rtkEnabled);
+  // Observability parity with the pre-translate pass: emit the same
+  // content-free "[RTK] saved …" summary (counts + filter names only, never
+  // payload text) when compression happened post-translate. Without this the
+  // only trace was the RTK:<hits> counter on the ⚙ line, and stdout-based
+  // consumers (e2e log assertions, operators tailing the server) saw nothing.
+  if (!preTranslateRtk) {
+    const postTranslateRtkLine = formatRtkLog(rtkStats);
+    if (postTranslateRtkLine) console.log(postTranslateRtkLine);
+  }
 
   // Headroom: optional external proxy compression; fail open if proxy is absent.
   const headroomDiagnostics = {};
@@ -577,6 +598,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       model,
       body: translatedBody,
       stream,
+      clientRequestedStreaming,
       credentials,
       providerSessionId: sessionSeed,
       clientTool,
@@ -674,6 +696,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
             model,
             body: translatedBody,
             stream,
+            clientRequestedStreaming,
             credentials,
             providerSessionId: sessionSeed,
             clientTool,

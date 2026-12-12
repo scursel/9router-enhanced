@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import PropTypes from "prop-types";
 import { Card, Button, Input, Modal, CardSkeleton, Toggle, ConfirmModal } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
@@ -19,13 +19,35 @@ import StatusAlert from "./components/StatusAlert";
 import Tooltip from "./components/Tooltip";
 import SecurityWarning from "./components/SecurityWarning";
 import KeyAccessControls from "./components/KeyAccessControls";
+import KeyLimitFields, { limitFormFromKey, limitFormError, limitPayloadFromForm } from "./components/KeyLimitFields";
+import { KeyLimitBadge, KeyLimitMeter } from "./components/KeyLimitStatus";
+import { API_KEY_NAME_MAX_LENGTH, API_KEY_NOTE_MAX_LENGTH } from "@/shared/constants/apiKeys.js";
+
+// Location-derived values as external stores: hydration-safe (server
+// snapshot first), and no mount-effect setState for values that never
+// change without a reload.
+const emptySubscribe = () => () => {};
+const getIsRemoteHost = () =>
+  typeof window !== "undefined" &&
+  !["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
+const getServerIsRemoteHost = () => false;
+const getBaseUrl = () => (typeof window !== "undefined" ? `${window.location.origin}/v1` : "/v1");
+const getServerBaseUrl = () => "/v1";
+
 export default function APIPageClient({ machineId }) {
   const [keys, setKeys] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState("");
+  const [newKeyLimits, setNewKeyLimits] = useState(() => limitFormFromKey(null));
+  const [createError, setCreateError] = useState("");
   const [createdKey, setCreatedKey] = useState(null);
   const [confirmState, setConfirmState] = useState(null);
+  const [editKey, setEditKey] = useState(null);
+  const [editName, setEditName] = useState("");
+  const [editNote, setEditNote] = useState("");
+  const [editError, setEditError] = useState("");
+  const [editLimits, setEditLimits] = useState(() => limitFormFromKey(null));
 
   const [requireApiKey, setRequireApiKey] = useState(false);
   const [requireLogin, setRequireLogin] = useState(true);
@@ -80,11 +102,7 @@ export default function APIPageClient({ machineId }) {
   const [visibleKeys, setVisibleKeys] = useState(new Set());
 
   // Client-side local/remote detection (UI hint only, not a security gate)
-  const [isRemoteHost, setIsRemoteHost] = useState(false);
-  useEffect(() => {
-    if (typeof window !== "undefined")
-      setIsRemoteHost(!["localhost", "127.0.0.1", "::1"].includes(window.location.hostname));
-  }, []);
+  const isRemoteHost = useSyncExternalStore(emptySubscribe, getIsRemoteHost, getServerIsRemoteHost);
 
   const { copied, copy } = useCopyToClipboard();
 
@@ -98,29 +116,6 @@ export default function APIPageClient({ machineId }) {
   useEffect(() => {
     if (tsLogRef.current) tsLogRef.current.scrollTop = tsLogRef.current.scrollHeight;
   }, [tsInstallLog]);
-
-  useEffect(() => {
-    fetchData();
-    loadSettings();
-  }, []);
-
-  // Status poll: only while degraded (not yet reachable). Stop once healthy to avoid spam.
-  // Visibility re-check: refresh once when tab becomes visible.
-  useEffect(() => {
-    const anyEnabled = tunnelEnabled || tsEnabled;
-    if (!anyEnabled) return;
-    const tunnelHealthy = !tunnelEnabled || tunnelReachable;
-    const tsHealthy = !tsEnabled || tsReachable;
-    const allHealthy = tunnelHealthy && tsHealthy;
-    const onVisible = () => { if (!document.hidden) syncTunnelStatus(); };
-    document.addEventListener("visibilitychange", onVisible);
-    if (allHealthy) return () => document.removeEventListener("visibilitychange", onVisible);
-    const timer = setInterval(() => { if (!document.hidden) syncTunnelStatus(); }, STATUS_POLL_FAST_MS);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [tunnelEnabled, tsEnabled, tunnelReachable, tsReachable]);
 
   // Browser-side periodic ping: probes tunnel/tailscale URLs directly so UI stays
   // "reachable" even when backend DNS (1.1.1.1) hiccups on *.ts.net or *.trycloudflare.com.
@@ -173,7 +168,7 @@ export default function APIPageClient({ machineId }) {
   }, []);
 
   // Trust user intent (settingsEnabled): UI stays "enabled" while watchdog restarts process
-  const syncTunnelStatus = async () => {
+  const syncTunnelStatus = useCallback(async () => {
     try {
       const statusRes = await fetch("/api/tunnel/status", { cache: "no-store" });
       if (!statusRes.ok) return;
@@ -191,9 +186,9 @@ export default function APIPageClient({ machineId }) {
       setTsEnabled(tsEn);
       updateReachable(null, tsClientReachableRef, tsMissRef, setTsReachable, tsEverReachableRef, setTsEverReachable);
     } catch { /* ignore poll errors */ }
-  };
+  }, [updateReachable]);
 
-  const loadSettings = async () => {
+  const loadSettings = useCallback(async () => {
     setTunnelChecking(true);
     try {
       const [settingsData, statusRes] = await Promise.all([
@@ -226,7 +221,7 @@ export default function APIPageClient({ machineId }) {
     } finally {
       setTunnelChecking(false);
     }
-  };
+  }, [updateReachable]);
 
   const handleTunnelDashboardAccess = async (value) => {
     try {
@@ -246,7 +241,7 @@ export default function APIPageClient({ machineId }) {
     }
   };
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     try {
       const fetchKeys = async () => {
         const res = await fetch("/api/keys");
@@ -273,7 +268,33 @@ export default function APIPageClient({ machineId }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    // Both loaders setState from async continuations; invoke them from
+    // promise callbacks (parallel, same as the direct calls) rather than
+    // synchronously in the effect body.
+    Promise.resolve().then(() => fetchData());
+    Promise.resolve().then(() => loadSettings());
+  }, [fetchData, loadSettings]);
+
+  // Status poll: only while degraded (not yet reachable). Stop once healthy to avoid spam.
+  // Visibility re-check: refresh once when tab becomes visible.
+  useEffect(() => {
+    const anyEnabled = tunnelEnabled || tsEnabled;
+    if (!anyEnabled) return;
+    const tunnelHealthy = !tunnelEnabled || tunnelReachable;
+    const tsHealthy = !tsEnabled || tsReachable;
+    const allHealthy = tunnelHealthy && tsHealthy;
+    const onVisible = () => { if (!document.hidden) syncTunnelStatus(); };
+    document.addEventListener("visibilitychange", onVisible);
+    if (allHealthy) return () => document.removeEventListener("visibilitychange", onVisible);
+    const timer = setInterval(() => { if (!document.hidden) syncTunnelStatus(); }, STATUS_POLL_FAST_MS);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [tunnelEnabled, tsEnabled, tunnelReachable, tsReachable, syncTunnelStatus]);
 
   // u2500u2500u2500 Cloudflare Tunnel handlers
   // Ping tunnel health until reachable. Race multiple URLs (shortlink + direct) — 1 OK is enough.
@@ -615,25 +636,36 @@ export default function APIPageClient({ machineId }) {
     }
   };
 
+  const closeAddModal = () => {
+    setShowAddModal(false);
+    setNewKeyName("");
+    setNewKeyLimits(limitFormFromKey(null));
+    setCreateError("");
+  };
+
   const handleCreateKey = async () => {
     if (!newKeyName.trim()) return;
+    const invalid = limitFormError(newKeyLimits);
+    if (invalid) return setCreateError(invalid);
 
     try {
       const res = await fetch("/api/keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newKeyName }),
+        body: JSON.stringify({ name: newKeyName, ...limitPayloadFromForm(newKeyLimits) }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (res.ok) {
         setCreatedKey(data.key);
         await fetchData();
-        setNewKeyName("");
-        setShowAddModal(false);
+        closeAddModal();
+      } else {
+        setCreateError(data.error || "Failed to create key");
       }
     } catch (error) {
       console.log("Error creating key:", error);
+      setCreateError("Failed to create key");
     }
   };
 
@@ -694,6 +726,40 @@ export default function APIPageClient({ machineId }) {
     }
   };
 
+  const handleEditKey = (key) => {
+    setEditKey(key);
+    setEditName(key.name || "");
+    setEditNote(key.note || "");
+    setEditLimits(limitFormFromKey(key));
+    setEditError("");
+  };
+
+  // Save the key's editable metadata (name + note + usage limit + expiry).
+  const handleSaveKeyEdit = async () => {
+    if (!editKey || !editName.trim()) return;
+    const invalid = limitFormError(editLimits);
+    if (invalid) return setEditError(invalid);
+    try {
+      const res = await fetch(`/api/keys/${editKey.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: editName.trim(), note: editNote.trim(), ...limitPayloadFromForm(editLimits) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.key) {
+        // Refetch so the usage meter reflects the new limit's period.
+        await fetchData();
+        setEditKey(null);
+        setEditError("");
+      } else {
+        setEditError(data.error || "Failed to save key");
+      }
+    } catch (error) {
+      console.log("Error updating key:", error);
+      setEditError("Failed to save key");
+    }
+  };
+
   const maskKey = (fullKey) => {
     if (!fullKey || fullKey.length <= 10) return fullKey || "";
     return fullKey.slice(0, 6) + "•".repeat(fullKey.length - 10) + fullKey.slice(-4);
@@ -708,14 +774,7 @@ export default function APIPageClient({ machineId }) {
     });
   };
 
-  const [baseUrl, setBaseUrl] = useState("/v1");
-
-  // Hydration fix: Only access window on client side
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      setBaseUrl(`${window.location.origin}/v1`);
-    }
-  }, []);
+  const baseUrl = useSyncExternalStore(emptySubscribe, getBaseUrl, getServerBaseUrl);
 
   if (loading) {
     return (
@@ -1025,13 +1084,18 @@ export default function APIPageClient({ machineId }) {
                 className={`group flex items-start justify-between gap-3 py-3 border-b border-black/[0.03] dark:border-white/[0.03] last:border-b-0 ${key.isActive === false ? "opacity-60" : ""}`}
               >
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium break-words">{key.name}</p>
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <p className="text-sm font-medium break-words">{key.name}</p>
+                    <KeyLimitBadge status={key.limitStatus} />
+                  </div>
                   <div className="flex items-center gap-2 mt-1 min-w-0 flex-wrap">
                     <code className="text-xs text-text-muted font-mono break-all min-w-0">
                       {visibleKeys.has(key.id) ? key.key : maskKey(key.key)}
                     </code>
                     <div className="flex items-center gap-1 shrink-0">
                       <button
+                        type="button"
+                        aria-label={visibleKeys.has(key.id) ? "Hide key" : "Show key"}
                         onClick={() => toggleKeyVisibility(key.id)}
                         className="p-1 pointer-coarse:p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
                         title={visibleKeys.has(key.id) ? "Hide key" : "Show key"}
@@ -1041,6 +1105,8 @@ export default function APIPageClient({ machineId }) {
                         </span>
                       </button>
                       <button
+                        type="button"
+                        aria-label="Copy API key"
                         onClick={() => copy(key.key, key.id)}
                         className="p-1 pointer-coarse:p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted hover:text-primary transition-all"
                       >
@@ -1053,6 +1119,10 @@ export default function APIPageClient({ machineId }) {
                   <p className="text-xs text-text-muted mt-1">
                     Created {new Date(key.createdAt).toLocaleDateString()}
                   </p>
+                  {key.note && (
+                    <p className="mt-1.5 truncate text-xs text-text-muted" title={key.note}>{key.note}</p>
+                  )}
+                  <KeyLimitMeter status={key.limitStatus} />
                   {key.isActive === false && (
                     <p className="text-xs text-orange-500 mt-1">Paused</p>
                   )}
@@ -1070,6 +1140,15 @@ export default function APIPageClient({ machineId }) {
                   />
                 </div>
                 <div className="flex items-center gap-2 shrink-0 pt-0.5">
+                  <button
+                    type="button"
+                    aria-label={`Edit API key ${key.name}`}
+                    onClick={() => handleEditKey(key)}
+                    title="Edit key"
+                    className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded text-text-muted opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 transition-all"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">edit</span>
+                  </button>
                   <Toggle
                     size="sm"
                     checked={key.isActive ?? true}
@@ -1106,10 +1185,7 @@ export default function APIPageClient({ machineId }) {
       <Modal
         isOpen={showAddModal}
         title="Create API Key"
-        onClose={() => {
-          setShowAddModal(false);
-          setNewKeyName("");
-        }}
+        onClose={closeAddModal}
       >
         <div className="flex flex-col gap-4">
           <Input
@@ -1117,19 +1193,61 @@ export default function APIPageClient({ machineId }) {
             value={newKeyName}
             onChange={(e) => setNewKeyName(e.target.value)}
             placeholder="Production Key"
+            maxLength={API_KEY_NAME_MAX_LENGTH}
+            required
           />
+          <div className="border-t border-black/5 pt-4 dark:border-white/10">
+            <KeyLimitFields idPrefix="new-key" value={newKeyLimits} onChange={(v) => { setNewKeyLimits(v); setCreateError(""); }} />
+          </div>
+          {createError && <p className="text-xs text-red-500">{createError}</p>}
           <div className="flex gap-2">
             <Button onClick={handleCreateKey} fullWidth disabled={!newKeyName.trim()}>
               Create
             </Button>
-            <Button
-              onClick={() => {
-                setShowAddModal(false);
-                setNewKeyName("");
-              }}
-              variant="ghost"
-              fullWidth
-            >
+            <Button onClick={closeAddModal} variant="ghost" fullWidth>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Edit Key Modal */}
+      <Modal
+        isOpen={!!editKey}
+        title="Edit API Key"
+        onClose={() => setEditKey(null)}
+      >
+        <div className="flex flex-col gap-4">
+          <Input
+            label="Key Name"
+            value={editName}
+            onChange={(e) => setEditName(e.target.value)}
+            placeholder="Production Key"
+            maxLength={API_KEY_NAME_MAX_LENGTH}
+            required
+          />
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="key-note" className="text-sm font-medium text-text-main">Note</label>
+            <textarea
+              id="key-note"
+              rows={3}
+              value={editNote}
+              onChange={(e) => setEditNote(e.target.value)}
+              placeholder="What is this key used for?"
+              maxLength={API_KEY_NOTE_MAX_LENGTH}
+              className="w-full resize-y rounded-[10px] border border-transparent bg-surface-2 px-3.5 py-2.5 text-sm text-text-main placeholder-text-muted/70 transition-all duration-150 ease-out focus:border-brand-500/40 focus:outline-none focus:ring-2 focus:ring-brand-500/30"
+            />
+            <p className="text-xs text-text-muted">{editNote.length}/{API_KEY_NOTE_MAX_LENGTH}</p>
+          </div>
+          <div className="border-t border-black/5 pt-4 dark:border-white/10">
+            <KeyLimitFields idPrefix="edit-key" value={editLimits} onChange={(v) => { setEditLimits(v); setEditError(""); }} />
+          </div>
+          {editError && <p className="text-xs text-red-500">{editError}</p>}
+          <div className="flex gap-2">
+            <Button onClick={handleSaveKeyEdit} fullWidth disabled={!editName.trim()}>
+              Save
+            </Button>
+            <Button onClick={() => setEditKey(null)} variant="ghost" fullWidth>
               Cancel
             </Button>
           </div>

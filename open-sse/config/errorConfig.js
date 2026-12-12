@@ -72,6 +72,19 @@ export const ERROR_RULES = [
   { text: "improperly formed request", cooldownMs: COOLDOWN.long },
   { text: "rate limit",               backoff: true },
   { text: "too many requests",        backoff: true },
+  // Groq reports a per-minute token quota (TPM) as HTTP 413 with its own
+  // `rate_limit_exceeded` code in the body (#5981). Without these rules the 413
+  // fell through to the request-scoped branch: no model lock, no backoff, so the
+  // fallback strategy retried the same groq member first on every new request
+  // for the whole quota window. The provider's own classification is authoritative.
+  { text: "rate_limit_exceeded",      backoff: true },
+  { text: "tokens per minute",        backoff: true },
+  { text: "requests per minute",      backoff: true },
+  // Canonical Gemini/OpenAI quota wording (#5982) — "quota exceeded" never
+  // matches "You exceeded your current quota", so a quota error surfacing
+  // through the all-accounts-locked 503 envelope only got the generic
+  // transient cooldown instead of rate-limit backoff.
+  { text: "exceeded your current quota", backoff: true },
   { text: "quota exceeded",           backoff: true },
   { text: "insufficient credit",      backoff: true },
   { text: "credit balance is too low", backoff: true },
@@ -97,9 +110,8 @@ export const ERROR_RULES = [
  * model"), so the request-status gate in checkFallbackError must not let the
  * `capacity` rule rotate accounts over a deterministic 400.
  *
- * Known blind spot: a genuine per-minute token throttle phrased only as
- * "maximum tokens per minute" (no "rate limit") matches none of these, so it
- * keeps falling back — the safe direction for an account-level condition.
+ * A genuine per-minute token throttle ("maximum tokens per minute") now
+ * matches the "tokens per minute" backoff rule instead of falling through.
  */
 export const REQUEST_SIZE_PATTERNS = [
   "context length",

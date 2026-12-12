@@ -45,9 +45,9 @@ describe("OpenAI → Claude context mapping", () => {
     expect(thinkingBlocks).toHaveLength(0);
   });
 
-  // openai-to-claude.js:298 — tool_choice "none" mapped to {type:"auto"} (loses "do not call" intent)
-  // KNOWN BUG
-  it.fails("tool_choice=none is not turned into auto", () => {
+  // openai-to-claude.js convertOpenAIToolChoice — string "none" maps to
+  // Claude-native {type:"none"} (FIXED: was collapsed to {type:"auto"}).
+  it("tool_choice=none is not turned into auto", () => {
     const out = T({
       messages: [{ role: "user", content: "hi" }],
       tools: [{ type: "function", function: { name: "f", parameters: { type: "object", properties: {} } } }],

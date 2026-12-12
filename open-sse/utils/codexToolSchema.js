@@ -15,11 +15,14 @@
 // account fails identically and the combo pays a full failover before landing
 // somewhere that accepts it (#3922).
 //
+// Codex's validator also rejects `pattern` values using lookahead/lookbehind
+// (#6040) and the `uniqueItems` keyword.
+//
 // Scope guardrail (#3667): this is NOT a global schema sanitizer. Providers
-// that do support `\p{...}` keep the constraint untouched — the strip runs only
-// on the Codex dispatch path, and only on `pattern` strings that actually
-// contain a property escape. Everything else in the schema (including valid
-// patterns) passes through byte-identical.
+// that support these constraints keep them untouched — the strip runs only on
+// the Codex dispatch path, removing only the unsupported constraints above.
+// Everything else in the schema (including valid patterns, `default`/`enum`
+// data, and map keys) passes through unchanged.
 
 // `\p{...}` / `\P{...}` with an odd number of preceding backslashes — an even
 // count means the backslash itself is escaped, so `\\p{Cc}` is a literal "p".
@@ -29,11 +32,30 @@ export function hasUnicodePropertyEscape(pattern) {
   return typeof pattern === "string" && UNICODE_PROPERTY_ESCAPE.test(pattern);
 }
 
+function hasLookaround(pattern) {
+  if (typeof pattern !== "string") return false;
+  let inCharacterClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i];
+    if (char === "\\") {
+      i++;
+    } else if (inCharacterClass) {
+      if (char === "]") inCharacterClass = false;
+    } else if (char === "[") {
+      inCharacterClass = true;
+    } else if (char === "(" && /^\(\?<?[=!]/.test(pattern.slice(i, i + 4))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Copy-on-write walk: returns the original reference when nothing changed, so
 // untouched schemas keep object identity and callers can cheaply detect a no-op.
-// `properties` is special-cased because its keys are arbitrary property *names*
-// (which may themselves be "pattern" or "properties") and must never be read as
-// schema keywords; every other key recurses as an ordinary schema node.
+// `properties`, `$defs`, and `definitions` are schema maps whose keys are
+// arbitrary names (which may themselves be "pattern" or "uniqueItems") and must
+// not be read as schema keywords; `default` and `enum` hold literal data and are
+// preserved verbatim without recursion. Every other key recurses as a schema node.
 function stripNode(node, stats) {
   if (Array.isArray(node)) {
     let changed = false;
@@ -49,21 +71,25 @@ function stripNode(node, stats) {
   let changed = false;
   const next = {};
   for (const [key, value] of Object.entries(node)) {
-    if (key === "pattern" && hasUnicodePropertyEscape(value)) {
+    if ((key === "pattern" && (hasUnicodePropertyEscape(value) || hasLookaround(value))) || key === "uniqueItems") {
       stats.removed++;
       changed = true;
       continue;
     }
-    if (key === "properties" && value && typeof value === "object" && !Array.isArray(value)) {
-      let propsChanged = false;
-      const props = {};
-      for (const [propName, propSchema] of Object.entries(value)) {
-        const cleaned = stripNode(propSchema, stats);
-        if (cleaned !== propSchema) propsChanged = true;
-        props[propName] = cleaned;
+    if ((key === "properties" || key === "$defs" || key === "definitions") && value && typeof value === "object" && !Array.isArray(value)) {
+      let mapChanged = false;
+      const mapped = {};
+      for (const [entryKey, entrySchema] of Object.entries(value)) {
+        const cleaned = stripNode(entrySchema, stats);
+        if (cleaned !== entrySchema) mapChanged = true;
+        mapped[entryKey] = cleaned;
       }
-      if (propsChanged) changed = true;
-      next[key] = propsChanged ? props : value;
+      if (mapChanged) changed = true;
+      next[key] = mapChanged ? mapped : value;
+      continue;
+    }
+    if (key === "default" || key === "enum") {
+      next[key] = value;
       continue;
     }
     const cleaned = stripNode(value, stats);
@@ -73,7 +99,8 @@ function stripNode(node, stats) {
   return changed ? next : node;
 }
 
-// Remove only the `pattern` constraints Codex's validator rejects.
+// Remove the unsupported constraints Codex's validator rejects while preserving
+// schema maps and data.
 // Returns the same reference when the schema is already compatible.
 export function stripCodexUnsupportedPatterns(schema, stats = { removed: 0 }) {
   return stripNode(schema, stats);

@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
     { name: "headroom-ai", version: "0.26.0" },
     { name: "tree-sitter", version: "0.25.0" },
   ]))),
+  realpathSync: vi.fn(() => { throw new Error("ENOENT"); }),
 }));
 
 vi.mock("child_process", () => ({
@@ -14,6 +15,11 @@ vi.mock("child_process", () => ({
   execFile: mocks.execFile,
   execFileSync: mocks.execFileSync,
 }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, realpathSync: mocks.realpathSync };
+});
 
 import { findPython310, getHeadroomStatus, getInstalledHeadroomExtras, isLoopbackHeadroomUrl } from "../../src/lib/headroom/detect.js";
 
@@ -40,12 +46,13 @@ describe("headroom detect", () => {
   it("prefers the interpreter that actually has headroom-ai installed", () => {
     // headroom binary lives in a bin dir; the python next to it has headroom-ai.
     const binPython = "/opt/hr/bin/python3";
+    mocks.realpathSync.mockImplementation(() => { throw new Error("ENOENT"); });
     mocks.execSync.mockImplementation((cmd) => {
       if (String(cmd).includes("where") || String(cmd).includes("which")) return Buffer.from("/opt/hr/bin/headroom\n");
-      if (String(cmd).includes("--version")) return Buffer.from("Python 3.13.0\n");
       throw new Error("unexpected execSync");
     });
     mocks.execFileSync.mockImplementation((py, args) => {
+      if (args.join(" ") === "--version") return Buffer.from("Python 3.13.0\n");
       if (args.join(" ") === "-m pip show headroom-ai") {
         if (py === binPython) return Buffer.from("Name: headroom-ai\nVersion: 0.26.0\n");
         throw new Error(`not installed in ${py}`);
@@ -54,17 +61,48 @@ describe("headroom detect", () => {
     });
 
     expect(findPython310()).toBe(binPython);
+    // --version runs without a shell and is time-bounded (upstream 17427458).
+    expect(mocks.execFileSync).toHaveBeenCalledWith(
+      binPython,
+      ["--version"],
+      expect.objectContaining({ windowsHide: true, timeout: 8000 }),
+    );
+    expect(mocks.execSync).not.toHaveBeenCalledWith(expect.stringContaining("--version"), expect.anything());
+  });
+
+  it("prefers the pipx venv interpreter behind the headroom symlink", () => {
+    // pipx exposes the launcher as a symlink; the python with headroom-ai
+    // lives next to the real executable, not next to the symlink.
+    const venvPython = "/opt/hr/venv/bin/python3";
+    mocks.realpathSync.mockImplementation((p) => {
+      if (p === "/opt/hr/bin/headroom") return "/opt/hr/venv/bin/headroom";
+      throw new Error("ENOENT");
+    });
+    mocks.execSync.mockImplementation((cmd) => {
+      if (String(cmd).includes("where") || String(cmd).includes("which")) return Buffer.from("/opt/hr/bin/headroom\n");
+      throw new Error("unexpected execSync");
+    });
+    mocks.execFileSync.mockImplementation((py, args) => {
+      if (args.join(" ") === "--version") return Buffer.from("Python 3.13.0\n");
+      if (args.join(" ") === "-m pip show headroom-ai") {
+        if (py === venvPython) return Buffer.from("Name: headroom-ai\nVersion: 0.26.0\n");
+        throw new Error(`not installed in ${py}`);
+      }
+      throw new Error(`unexpected execFileSync: ${py} ${args.join(" ")}`);
+    });
+
+    expect(findPython310()).toBe(venvPython);
   });
 
   it("keeps top-level installed flag true when extras are readable", async () => {
     global.fetch = vi.fn(async () => new Response("ok", { status: 200 }));
+    mocks.realpathSync.mockImplementation(() => { throw new Error("ENOENT"); });
     mocks.execSync.mockImplementation((cmd) => {
       if (String(cmd).includes("where") || String(cmd).includes("which")) return Buffer.from("C:/Python/Scripts/headroom.exe\n");
-      if (String(cmd).includes("python3 --version")) return Buffer.from("Python 3.13.0\n");
-      if (String(cmd).includes("python --version")) return Buffer.from("Python 3.13.0\n");
       throw new Error("unexpected execSync");
     });
     mocks.execFileSync.mockImplementation((py, args) => {
+      if (args.join(" ") === "--version") return Buffer.from("Python 3.13.0\n");
       if (py === "python3" && args.join(" ") === "-m pip show headroom-ai") throw new Error("not installed in python3");
       if (py === "python" && args.join(" ") === "-m pip show headroom-ai") return Buffer.from("Name: headroom-ai\nVersion: 0.26.0\n");
       if (py === "python" && args.join(" ").startsWith("-m pip list ")) return Buffer.from(JSON.stringify([

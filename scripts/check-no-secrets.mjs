@@ -205,7 +205,14 @@ function scanDiff(diffArgs, emptyMsg) {
 // ---------- explicit paths mode ----------
 function scanPaths(paths) {
   for (const p of paths) {
-    for (const f of walkFiles(p)) {
+    let files;
+    try {
+      files = walkFiles(p);
+    } catch {
+      console.error(`check-no-secrets: path not found: ${p}`);
+      process.exit(2);
+    }
+    for (const f of files) {
       const rel = path.relative(process.cwd(), f);
       checkFilename(rel);
       let buf;

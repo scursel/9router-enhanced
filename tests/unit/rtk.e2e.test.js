@@ -48,20 +48,35 @@ async function sendChat(body) {
   });
 }
 
-function makeBigDiff(fileCount = 3, linesPerFile = 80) {
+// Payloads use filters that are enabled by design. git-diff and grep are in
+// DISABLED_FILTERS (open-sse/rtk/constants.js — lossy filters that can silently
+// drop diff context / error lines), so a git-diff or grep-shaped tool_result
+// compresses to zero hits and can never emit an [RTK] line. These generators
+// instead produce shapes the enabled `find` and `dedup-log` filters collapse.
+function makeFindListing(fileCount = 200) {
   const out = [];
-  for (let f = 0; f < fileCount; f++) {
-    out.push(`diff --git a/src/file${f}.js b/src/file${f}.js`);
-    out.push(`index abc${f}..def${f} 100644`);
-    out.push(`--- a/src/file${f}.js`);
-    out.push(`+++ b/src/file${f}.js`);
-    out.push(`@@ -1,${linesPerFile} +1,${linesPerFile} @@`);
-    for (let i = 0; i < linesPerFile; i++) {
-      out.push(`-const old${f}_${i} = "removed value ${i} padding padding padding";`);
-      out.push(`+const new${f}_${i} = "added value ${i} padding padding padding padding";`);
-    }
-  }
+  for (let i = 0; i < fileCount; i++) out.push(`src/lib/component${i}.js`);
   return out.join("\n");
+}
+
+function makeDedupLog(lineCount = 200) {
+  const out = [];
+  for (let i = 0; i < lineCount; i++) out.push("2026-01-01 12:00:00 INFO worker heartbeat ok");
+  return out.join("\n");
+}
+
+// Poll the server log (from an offset captured BEFORE the request) until a
+// matching [RTK] line appears or the deadline passes.
+async function waitForRtkLine(offset, { minBytes, filterName, timeoutMs = 5000 }) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const { text } = readLogSince(offset);
+    const matches = [...text.matchAll(/\[RTK\] saved (\d+)B \/ (\d+)B \([\d.]+%\) via \[([\w,-]+)\] hits=(\d+)/g)];
+    const mine = matches.find(m => Number(m[2]) >= minBytes && m[3].includes(filterName));
+    if (mine) return mine;
+    await new Promise(r => setTimeout(r, 200));
+  }
+  return null;
 }
 
 maybe("RTK end-to-end", () => {
@@ -76,61 +91,55 @@ maybe("RTK end-to-end", () => {
     expect(data.rtkEnabled).toBe(true);
   });
 
-  it("compresses git diff tool_result and writes [RTK] savings to log", async () => {
-    const diff = makeBigDiff(2, 60);
-    expect(diff.length).toBeGreaterThan(500);
+  it("compresses find listing tool_result and writes [RTK] savings to log", async () => {
+    const listing = makeFindListing();
+    expect(listing.length).toBeGreaterThan(500);
 
     const offset = logOffset();
     const res = await sendChat({
-      model: "cc/claude-opus-4-7",
+      model: "cc/claude-opus-5-5",
       stream: false,
       max_tokens: 64,
       messages: [
-        { role: "user", content: "run git diff" },
-        { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "Bash", arguments: JSON.stringify({ command: "git diff" }) } }] },
-        { role: "tool", tool_call_id: "call_1", content: diff },
+        { role: "user", content: "run find" },
+        { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "Bash", arguments: JSON.stringify({ command: "find src -name '*.js'" }) } }] },
+        { role: "tool", tool_call_id: "call_1", content: listing },
         { role: "user", content: "summarize in 10 words" }
       ]
     });
     expect([200, 400, 401, 402, 500]).toContain(res.status);
 
     if (!LOG_FILE) return;
-    await new Promise(r => setTimeout(r, 500));
-    const { text } = readLogSince(offset);
-    const matches = [...text.matchAll(/\[RTK\] saved (\d+)B \/ (\d+)B \([\d.]+%\) via \[([\w,-]+)\] hits=(\d+)/g)];
-    // Find the log line that corresponds to OUR request (total ≥ diff.length and contains git-diff)
-    const mine = matches.find(m => Number(m[2]) >= diff.length && m[3].includes("git-diff"));
-    expect(mine, `no matching [RTK] line for our request (diff=${diff.length}B) in ${matches.length} log entries`).toBeTruthy();
+    const mine = await waitForRtkLine(offset, { minBytes: listing.length, filterName: "find" });
+    expect(mine, `no matching [RTK] line for our request (listing=${listing.length}B)`).toBeTruthy();
     expect(Number(mine[1])).toBeGreaterThan(500);
-    expect(mine[3]).toContain("git-diff");
+    expect(mine[3]).toContain("find");
     expect(Number(mine[4])).toBeGreaterThanOrEqual(1);
   });
 
-  it("compresses grep-style tool_result", async () => {
-    const lines = [];
-    for (let i = 1; i <= 30; i++) lines.push(`src/lib/foo.js:${i}:const v${i} = "matching content with enough padding to exceed threshold";`);
-    const grepOut = lines.join("\n");
-    expect(grepOut.length).toBeGreaterThan(500);
+  it("compresses dedup-log tool_result", async () => {
+    const log = makeDedupLog();
+    expect(log.length).toBeGreaterThan(500);
 
     const offset = logOffset();
     const res = await sendChat({
-      model: "cc/claude-opus-4-7",
+      model: "cc/claude-opus-5-5",
       stream: false,
       max_tokens: 32,
       messages: [
-        { role: "user", content: "grep" },
+        { role: "user", content: "tail log" },
         { role: "assistant", content: null, tool_calls: [{ id: "c3", type: "function", function: { name: "Bash", arguments: "{}" } }] },
-        { role: "tool", tool_call_id: "c3", content: grepOut },
+        { role: "tool", tool_call_id: "c3", content: log },
         { role: "user", content: "ok" }
       ]
     });
     expect([200, 400, 401, 402, 500]).toContain(res.status);
 
     if (!LOG_FILE) return;
-    await new Promise(r => setTimeout(r, 500));
-    const { text } = readLogSince(offset);
-    const matches = [...text.matchAll(/\[RTK\] saved (\d+)B \/ (\d+)B \([\d.]+%\) via \[([\w,-]+)\] hits=(\d+)/g)];
-    const mine = matches.find(m => Number(m[2]) >= grepOut.length && m[3].includes("grep"));
-    expect(mine, `no matching [RTK] line for grep payload`).toBeTruthy();
+    const mine = await waitForRtkLine(offset, { minBytes: log.length, filterName: "dedup-log" });
+    expect(mine, `no matching [RTK] line for dedup-log payload`).toBeTruthy();
+    expect(Number(mine[1])).toBeGreaterThan(500);
+    expect(mine[3]).toContain("dedup-log");
+    expect(Number(mine[4])).toBeGreaterThanOrEqual(1);
   });
 });

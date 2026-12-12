@@ -15,7 +15,14 @@ import {
   isConnectionLocalBalanceExhaustedSync,
 } from "@/lib/localBalanceGuard.js";
 import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
+import { recoverClaudeRateLimitLocks } from "./claudeQuotaRecovery.js";
 import * as log from "../utils/logger.js";
+
+// Providers whose usage endpoint can prove an upstream rate limit was reset early.
+const RATE_LIMIT_RECOVERY = {
+  codex: recoverCodexRateLimitLocks,
+  claude: recoverClaudeRateLimitLocks,
+};
 
 // Mutex to prevent race conditions during account selection
 let selectionMutex = Promise.resolve();
@@ -35,17 +42,31 @@ function githubMonthlyResetMs(status, errorText, provider) {
  * @param {string} provider - Provider name
  * @param {Set<string>|string|null} excludeConnectionIds - Connection ID(s) to exclude (for retry with next account)
  * @param {string|null} model - Model name for per-model rate limit filtering
+ * @param {object} options - Optional connection selection constraints
+ * @param {string} [options.authType] - Require connections of the given authentication type
  */
 export async function getProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
   const credentials = await selectProviderCredentials(provider, excludeConnectionIds, model, options);
   const providerId = resolveProviderId(provider);
-  if (!credentials?.allRateLimited || providerId !== "codex") return credentials;
+  const recoverRateLimitLocks = RATE_LIMIT_RECOVERY[providerId];
+  if (!recoverRateLimitLocks) return credentials;
 
-  // A Codex usage limit can be reset outside 9router (for example a reset
-  // credit consumed in the Codex app). The model lock only stores the old
-  // resets_at, so ask the live usage endpoint before reporting the account as
-  // still limited, then select again with the recovered connections.
-  if (!await recoverCodexRateLimitLocks(providerId, model)) return credentials;
+  // A Codex or Claude usage limit can be reset outside 9router (for example a
+  // reset credit/grant consumed in the vendor app). The model lock only stores
+  // the old reset deadline, so ask the live usage endpoint whether it still holds.
+  // While another account serves the request, probe the locked ones in the
+  // background (throttled per connection) so a reset is picked up without delay.
+  if (!credentials?.allRateLimited) {
+    Promise.resolve(recoverRateLimitLocks(providerId, model)).catch(() => {});
+    return credentials;
+  }
+
+  // Fork policy: a local-balance block is not a usage-reset lock — clearing a
+  // 429 lock cannot lift it, so don't spend a usage probe (or the wait) on it.
+  if (credentials.budgetExhausted) return credentials;
+
+  // Every account is locked: wait for the probe, then select again.
+  if (!await recoverRateLimitLocks(providerId, model)) return credentials;
   return selectProviderCredentials(provider, excludeConnectionIds, model, options);
 }
 
@@ -56,6 +77,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
     : (excludeConnectionIds ? new Set([excludeConnectionIds]) : new Set());
   const preferredConnectionId = options?.preferredConnectionId || null;
   const requestedModel = options?.requestedModel || model;
+  const requiredAuthType = options?.authType;
   const providerIdPre = resolveProviderId(provider);
   const { liveRate: localBalanceLiveRate } = FREE_PROVIDERS[providerIdPre]?.noAuth
     ? { liveRate: null }
@@ -100,7 +122,10 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       };
     }
 
-    const connections = await getProviderConnections({ provider: providerId, isActive: true });
+    const activeConnections = await getProviderConnections({ provider: providerId, isActive: true });
+    const connections = requiredAuthType
+      ? activeConnections.filter((connection) => connection.authType === requiredAuthType)
+      : activeConnections;
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
     if (connections.length === 0) {
@@ -376,8 +401,11 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
       waitMs = githubResetAtMs - now;
     } else if (resetsAtMs && resetsAtMs > now) {
       // The upstream stated the exact reset; the ladder restarts after it too.
+      // Same unclamped providers as the decision pass above (antigravity and
+      // claude provide exact window resets) — the persisted lock is computed
+      // here, so this list must not drift from the first pass.
       level = 0;
-      waitMs = providerId === "antigravity"
+      waitMs = providerId === "antigravity" || providerId === "claude"
         ? resetsAtMs - now
         : Math.min(resetsAtMs - now, MAX_RATE_LIMIT_COOLDOWN_MS);
     } else {
@@ -485,6 +513,14 @@ export async function clearAccountError(connectionId, currentConnection, model =
 
 /**
  * Extract API key from request headers
+ *
+ * Reads the same places, in the same order, as the edge guard
+ * (src/dashboardGuard.js) and the per-key gate (extractClientApiKey):
+ * Bearer, x-api-key, x-goog-api-key, ?key=. Handlers use this both for the
+ * requireApiKey check and to attribute usage to the presenting key; reading
+ * only the first two would make a key sent as x-goog-api-key/?key= invisible
+ * here — its usage would be recorded with apiKey=null and never count toward
+ * its per-key limit, while the gate (which reads broadly) still enforces it.
  */
 export function extractApiKey(request) {
   // Check Authorization header first
@@ -499,7 +535,17 @@ export function extractApiKey(request) {
     return xApiKey;
   }
 
-  return null;
+  // Gemini-style header, then ?key= (same fallback chain as the edge guard)
+  const googApiKey = request.headers.get("x-goog-api-key");
+  if (googApiKey) {
+    return googApiKey;
+  }
+
+  try {
+    return new URL(request.url).searchParams.get("key") || null;
+  } catch {
+    return null;
+  }
 }
 
 /**

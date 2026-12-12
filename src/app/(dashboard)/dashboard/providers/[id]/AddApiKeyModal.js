@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Button, Badge, Input, Modal, Select } from "@/shared/components";
 import { AI_PROVIDERS } from "@/shared/constants/providers";
-import { planBulkAdd } from "@/shared/utils/bulkAdd";
+import { nextConnectionName, planBulkAdd } from "@/shared/utils/bulkAdd";
 import AzureDeploymentPoolFields from "@/shared/components/AzureDeploymentPoolFields";
 import { parseAzureDeploymentNames } from "open-sse/providers/azureDeployment.js";
 
@@ -71,6 +71,23 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
   const [cliDetecting, setCliDetecting] = useState(false);
   const [cliDetectError, setCliDetectError] = useState(null);
 
+  // Prefill the connection name as "<provider> <n>" using the indexes already
+  // taken. existingNames arrives as a new array every render, so depend on a
+  // stable key to avoid resetting what the user is typing.
+  const existingNamesKey = (existingNames || []).join("\n");
+  // Once the user types a name (or a name is auto-imported), later refreshes of
+  // existingNames must not clobber it with a fresh suggestion.
+  const nameEditedRef = useRef(false);
+  useEffect(() => {
+    if (!isOpen) {
+      nameEditedRef.current = false;
+      return;
+    }
+    if (nameEditedRef.current) return;
+    const names = existingNamesKey ? existingNamesKey.split("\n") : [];
+    setFormData((prev) => ({ ...prev, name: nextConnectionName(providerName || provider, names) }));
+  }, [isOpen, providerName, provider, existingNamesKey]);
+
   const handleCommandCodeAutoImport = async () => {
     setCliDetecting(true);
     setCliDetectError(null);
@@ -78,6 +95,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
       const res = await fetch("/api/oauth/commandcode/auto-import");
       const data = await res.json();
       if (data.found && data.apiKey) {
+        if (!formData.name) nameEditedRef.current = true;
         setFormData((prev) => ({
           ...prev,
           name: prev.name || data.userName || data.keyName || "CommandCode CLI",
@@ -320,7 +338,7 @@ export default function AddApiKeyModal({ isOpen, provider, providerName, isCompa
         <Input
           label="Name"
           value={formData.name}
-          onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+          onChange={(e) => { nameEditedRef.current = true; setFormData({ ...formData, name: e.target.value }); }}
           placeholder={isOllamaLocal ? "Ollama Local" : "Production Key"}
         />
         {isOllamaLocal && (

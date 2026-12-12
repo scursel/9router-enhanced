@@ -219,6 +219,8 @@ function importLegacyMain(adapter, data, opts = {}) {
   }, (p) => ({ id: p.id ?? null }), { lenient });
 
   importWithAssertion(adapter, "apiKeys", data.apiKeys || [], (k) => {
+    // Access + note/limit/expiry are dropped by this legacy-format import
+    // (older db.json shape); importDb() preserves them for real backups.
     adapter.run(
       `INSERT OR REPLACE INTO apiKeys(id, key, name, machineId, isActive, createdAt) VALUES(?, ?, ?, ?, ?, ?)`,
       [k.id, k.key, k.name || null, k.machineId || null, k.isActive === false ? 0 : 1, k.createdAt || new Date().toISOString()]

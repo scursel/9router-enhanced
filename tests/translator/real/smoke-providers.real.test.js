@@ -12,6 +12,11 @@ import { getProviderCredentials } from "../../../src/sse/services/auth.js";
 import { checkAndRefreshToken } from "../../../src/sse/services/tokenRefresh.js";
 import { handleChatCore } from "../../../open-sse/handlers/chatCore.js";
 import { getModelsByProviderId } from "../../../open-sse/config/providerModels.js";
+import {
+  explicitModelFromEnv,
+  pickChatModel,
+  skipWith,
+} from "./realSelection.js";
 
 const RUN_REAL = process.env.RUN_REAL === "1";
 const MAX_TOKENS = 32;
@@ -20,11 +25,17 @@ const TIMEOUT_MS = 90000;
 const PROVIDER_FILTER = (process.env.REAL_PROVIDERS || "")
   .split(",").map((s) => s.trim()).filter(Boolean);
 
-// Pick the first plain llm model for a provider (skip image/tts/embedding/etc).
+// Pick the first chat model for a provider (resolved kind "llm", no
+// non-chat id token). An operator-chosen model via REAL_MODEL_<PROVIDER>
+// or REAL_MODEL is returned verbatim — never swapped for another id.
+// Returns null when the local catalog holds no valid chat model;
+// callers report that through skipWith, never a false pass.
 function firstLlmModel(providerId) {
-  const models = getModelsByProviderId(providerId);
-  const llm = models.find((m) => (m.type || "llm") === "llm");
-  return llm?.id || null;
+  const explicit = explicitModelFromEnv(process.env, providerId);
+  return pickChatModel(getModelsByProviderId(providerId), {
+    providerId,
+    explicitModel: explicit,
+  });
 }
 
 // Drain the full Web Response SSE body into raw text.
@@ -57,14 +68,13 @@ describe.skipIf(!RUN_REAL).concurrent("REAL provider smoke", () => {
   for (const providerId of (RUN_REAL ? targetProviders() : [])) {
     it.concurrent(
       `${providerId}: responds to a short prompt`,
-      async () => {
+      async (ctx) => {
         const model = firstLlmModel(providerId);
-        if (!model) return expect(true).toBe(true); // no llm model → skip silently
+        if (!model) return skipWith(ctx, `no chat model in local registry (${providerId})`);
 
         const credentials = await getProviderCredentials(providerId, new Set(), model);
         if (!credentials || credentials.allRateLimited) {
-          console.warn(`[skip] ${providerId}: no usable credential`);
-          return expect(true).toBe(true);
+          return skipWith(ctx, `no usable credential (${providerId})`);
         }
 
         const refreshed = await checkAndRefreshToken(providerId, credentials);
@@ -84,8 +94,7 @@ describe.skipIf(!RUN_REAL).concurrent("REAL provider smoke", () => {
           // Account/quota/auth problems are credential issues, not translation bugs → skip.
           const credIssue = [401, 402, 403, 429].includes(Number(result.status));
           if (credIssue) {
-            console.warn(`[skip] ${providerId}: ${result.status} (credential/quota)`);
-            return expect(true).toBe(true);
+            return skipWith(ctx, `credential/quota status ${result.status} (${providerId})`);
           }
           throw new Error(`${providerId} failed: ${result.status} ${result.error}`);
         }

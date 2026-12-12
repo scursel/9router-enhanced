@@ -4,30 +4,35 @@ import { useEffect, useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
 import { GITHUB_CONFIG } from "@/shared/constants/config";
+import { useDialogBehavior } from "./Modal";
 
 export default function ChangelogModal({ isOpen, onClose }) {
   const [html, setHtml] = useState("");
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const modalRef = useRef(null);
+  useDialogBehavior({ isOpen, onClose, panelRef: modalRef });
+  // Fetching = opened, nothing cached yet, and no failure recorded. Deriving
+  // it avoids a synchronous setState in the effect below (cascading render);
+  // async callbacks still clear `error` once a fetch settles.
+  const loading = isOpen && !html && !error;
 
   useEffect(() => {
     if (!isOpen || html) return;
-    setLoading(true);
-    setError("");
     Promise.all([
       fetch(GITHUB_CONFIG.changelogUrl).then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.text();
       }),
       import("marked"),
+      import("dompurify"),
     ])
-      .then(([md, { marked }]) => {
+      .then(([md, { marked }, { default: DOMPurify }]) => {
         marked.setOptions({ gfm: true, breaks: true });
-        setHtml(marked.parse(md));
+        // Remote markdown becomes HTML in the authenticated dashboard — sanitize before inject.
+        setError("");
+        setHtml(DOMPurify.sanitize(marked.parse(md)));
       })
-      .catch((err) => setError(err.message || "Failed to load"))
-      .finally(() => setLoading(false));
+      .catch((err) => setError(err.message || "Failed to load"));
   }, [isOpen, html]);
 
   useEffect(() => {
@@ -55,6 +60,10 @@ export default function ChangelogModal({ isOpen, onClose }) {
       {/* Modal content */}
       <div
         ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Change Log"
+        tabIndex={-1}
         className="relative w-full bg-surface border border-black/10 dark:border-white/10 rounded-xl shadow-2xl animate-in fade-in zoom-in-95 duration-200 max-w-3xl flex flex-col max-h-[85vh]"
       >
         {/* Header */}

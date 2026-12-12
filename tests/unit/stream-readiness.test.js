@@ -2,7 +2,7 @@
 // once it has produced real output. Until then a 200 can still turn out to be
 // empty, an error, or silence — and while nothing was forwarded the combo /
 // account loop can still fall back to another target.
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { ensureStreamReadiness } from "../../open-sse/utils/streamReadiness.js";
 
 const enc = new TextEncoder();
@@ -136,6 +136,58 @@ describe("ensureStreamReadiness — rejects streams that never produce output", 
     expect(r.reason).toBe("timeout");
     expect(r.status).toBe(504);
     expect(Date.now() - t0).toBeLessThan(1000);
+  });
+
+  it("cancels the upstream reader when the readiness budget expires", async () => {
+    const cancel = vi.fn();
+    let sent = false;
+    const body = new ReadableStream({
+      pull(ctrl) {
+        if (!sent) { sent = true; ctrl.enqueue(enc.encode(openaiChunk({ role: "assistant" }))); }
+        // hang: never enqueue again, never close
+      },
+      cancel,
+    });
+    const res = new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    const r = await ensureStreamReadiness(res, { timeoutMs: 100 });
+    expect(r.ok).toBe(false);
+    expect(r.reason).toBe("timeout");
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalled());
+  });
+
+  it("propagates cancellation of the rebuilt response to the upstream reader", async () => {
+    const cancel = vi.fn();
+    const frames = [openaiChunk({ content: "hi" })];
+    let i = 0;
+    const body = new ReadableStream({
+      pull(ctrl) {
+        if (i < frames.length) ctrl.enqueue(enc.encode(frames[i++]));
+        // hang after the output chunk so the gate accepts but the stream stays open
+      },
+      cancel,
+    });
+    const res = new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    const r = await ensureStreamReadiness(res, { timeoutMs: 1000 });
+    expect(r.ok).toBe(true);
+    const reader = r.response.body.getReader();
+    await reader.cancel("client gone");
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalled());
+  });
+
+  it("accepts output whose UTF-8 sequence is split across network chunks", async () => {
+    const frame = enc.encode(openaiChunk({ content: "héllo🌟" }));
+    const mid = frame.indexOf(0xf0); // lead byte of the 4-byte emoji sequence
+    const body = new ReadableStream({
+      start(ctrl) {
+        ctrl.enqueue(frame.slice(0, mid + 2));
+        ctrl.enqueue(frame.slice(mid + 2));
+        ctrl.close();
+      },
+    });
+    const res = new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    const r = await ensureStreamReadiness(res, { timeoutMs: 1000 });
+    expect(r.ok).toBe(true);
+    expect(await r.response.text()).toBe(new TextDecoder().decode(frame));
   });
 
   it("a null / zero timeout disables the gate", async () => {

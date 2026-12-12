@@ -212,6 +212,17 @@ function convertClaudeMessage(msg, opts = {}, droppedTypes = null) {
                 url: encodeDataUri(block.source.media_type, block.source.data)
               }
             });
+          } else if (block.source?.type === "url"
+            && typeof block.source.url === "string"
+            && /^https?:\/\//.test(block.source.url)) {
+            // Claude URL images ride the OpenAI image_url part verbatim:
+            // OpenAI accepts a remote http(s) URL there, and the openai→claude
+            // leg maps it back to a Claude url-source image (round-trip safe).
+            // No fetch: the bytes stay upstream, never downloaded here.
+            parts.push({
+              type: OPENAI_BLOCK.IMAGE_URL,
+              image_url: { url: block.source.url }
+            });
           }
           break;
 

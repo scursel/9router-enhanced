@@ -4,25 +4,30 @@ import { useEffect, useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import PropTypes from "prop-types";
 import { GITHUB_CONFIG } from "@/shared/constants/config";
+import { useDialogBehavior } from "./Modal";
 
 export default function DonateModal({ isOpen, onClose }) {
   const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const modalRef = useRef(null);
+  useDialogBehavior({ isOpen, onClose, panelRef: modalRef });
+  // Fetching = opened, nothing cached yet, and no failure recorded. Deriving
+  // it avoids a synchronous setState in the effect below (cascading render);
+  // async callbacks still clear `error` once a fetch settles.
+  const loading = isOpen && !data && !error;
 
   useEffect(() => {
     if (!isOpen || data) return;
-    setLoading(true);
-    setError("");
     fetch(GITHUB_CONFIG.donateUrl, { cache: "no-store" })
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })
-      .then((json) => setData(json))
-      .catch((err) => setError(err.message || "Failed to load"))
-      .finally(() => setLoading(false));
+      .then((json) => {
+        setError("");
+        setData(json);
+      })
+      .catch((err) => setError(err.message || "Failed to load"));
   }, [isOpen, data]);
 
   useEffect(() => {
@@ -42,6 +47,10 @@ export default function DonateModal({ isOpen, onClose }) {
       <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" onClick={onClose} />
       <div
         ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Support 9Router"
+        tabIndex={-1}
         className="relative w-full bg-surface border border-black/10 dark:border-white/10 rounded-xl shadow-2xl animate-in fade-in zoom-in-95 duration-200 max-w-3xl flex flex-col max-h-[85vh]"
       >
         <div className="flex items-center justify-between p-3 border-b border-black/5 dark:border-white/5">

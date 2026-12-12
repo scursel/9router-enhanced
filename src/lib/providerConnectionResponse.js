@@ -18,6 +18,9 @@ export const SECRET_PROVIDER_SPECIFIC_KEYS = new Set([
   "mimoPassToken",
   "opendesignControlKey",
   "sessionToken",
+  // DPoP private key bound to a Google AI plan refresh token (upstream 17427458);
+  // never a client-displayed field.
+  "dpopJwk",
   "alibabaConsoleCookie",
   "qwenCloudCookie",
   "alibabaConsoleSecToken",

@@ -8,16 +8,37 @@ const R2O = (body) => translateRequest(FORMATS.OPENAI_RESPONSES, FORMATS.OPENAI,
 const O2R = (body) => translateRequest(FORMATS.OPENAI, FORMATS.OPENAI_RESPONSES, "m", body, true, null, null);
 
 describe("Codex CLI Responses → OpenAI", () => {
-  // openai-responses.js:103 — function_call with empty name skipped, can leave tool_calls: []
-  // KNOWN BUG: empty tool_calls array is rejected by OpenAI/Codex
-  it.fails("assistant has no empty tool_calls array when all names are empty", () => {
+  // FIXED (openai-responses.js) — function_call with empty name used to create
+  // an assistant skeleton with tool_calls: [], which Chat Completions rejects;
+  // the batch is now left with no trace (no synthetic names are invented).
+  it("assistant has no empty tool_calls array when all names are empty", () => {
     const out = R2O({
       input: [
         { type: "function_call", call_id: "c1", name: "", arguments: "{}" },
       ],
     });
+    // No call survives → no assistant turn at all (inventing a name/placeholder
+    // would only be rejected upstream); and no emitted message may carry an
+    // empty tool_calls array, which Chat Completions rejects outright.
     const asst = out.messages.find((m) => m.role === "assistant" && m.tool_calls);
-    expect(asst?.tool_calls?.length ?? 0, "empty tool_calls[] produced").toBeGreaterThan(0);
+    expect(asst, "phantom assistant turn for a dropped call").toBeUndefined();
+    for (const m of out.messages) {
+      if (Array.isArray(m.tool_calls)) expect(m.tool_calls.length, "empty tool_calls[] produced").toBeGreaterThan(0);
+    }
+  });
+
+  it("mixed batch keeps only the named function_call", () => {
+    const out = R2O({
+      input: [
+        { type: "function_call", call_id: "c1", name: "", arguments: "{}" },
+        { type: "function_call", call_id: "c2", name: "f", arguments: "{}" },
+        { type: "function_call_output", call_id: "c2", output: "ok" },
+      ],
+    });
+    const asst = out.messages.find((m) => m.role === "assistant" && m.tool_calls);
+    expect(asst?.tool_calls?.length, "named call must survive the batch").toBe(1);
+    expect(asst.tool_calls[0].function.name).toBe("f");
+    expect(asst.tool_calls[0].id).toBe("c2");
   });
 
   it("function_call arguments end up as a string", () => {
@@ -28,9 +49,11 @@ describe("Codex CLI Responses → OpenAI", () => {
     expect(typeof asst.tool_calls[0].function.arguments).toBe("string");
   });
 
-  // openai-responses.js:75-77 — input_image uses file_id as raw url
-  // KNOWN BUG
-  it.fails("input_image with file_id is not used as a raw url", () => {
+  // FIXED (openai-responses.js) — input_image used to forward bare file_id
+  // as a raw image_url; a Files-API id is not a fetchable URL and the sync
+  // translator must not invent remote fetches, so file_id-only parts are
+  // dropped (image_url string/objects still pass through untouched).
+  it("input_image with file_id is not used as a raw url", () => {
     const out = R2O({
       input: [{ type: "message", role: "user", content: [
         { type: "input_image", file_id: "file-abc" },
@@ -40,6 +63,10 @@ describe("Codex CLI Responses → OpenAI", () => {
     const img = Array.isArray(userMsg?.content) ? userMsg.content.find((c) => c.type === "image_url") : null;
     // A bare file_id is not a valid image URL
     expect(img?.image_url?.url === "file-abc").toBe(false);
+    // file_id-only parts carry no transmittable bytes: the user turn must not
+    // forward them as an image_url at all (the entry is inlined/dropped, never
+    // re-emitted with the opaque files id).
+    expect(JSON.stringify(out.messages)).not.toContain("file-abc");
   });
 });
 

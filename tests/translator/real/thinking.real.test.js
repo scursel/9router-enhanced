@@ -12,6 +12,11 @@ import { checkAndRefreshToken } from "../../../src/sse/services/tokenRefresh.js"
 import { handleChatCore } from "../../../open-sse/handlers/chatCore.js";
 import { getModelsByProviderId } from "../../../open-sse/config/providerModels.js";
 import { getCapabilitiesForModel } from "../../../open-sse/providers/capabilities.js";
+import {
+  explicitModelFromEnv,
+  pickChatModel,
+  skipWith,
+} from "./realSelection.js";
 
 const RUN_REAL = process.env.RUN_REAL === "1";
 const MAX_TOKENS = 512;
@@ -20,15 +25,19 @@ const EFFORT = process.env.THINK_EFFORT || "high";
 const PROVIDER_FILTER = (process.env.REAL_PROVIDERS || "")
   .split(",").map((s) => s.trim()).filter(Boolean);
 
-// First plain llm model that the capability registry marks as reasoning-capable.
+// First chat model that the capability registry marks as reasoning-capable.
+// An operator-chosen model via REAL_MODEL_<PROVIDER> or REAL_MODEL is
+// returned verbatim — never swapped — so a reasoning_effort probe always
+// runs against the id the operator selected. Otherwise: resolved kind
+// "llm", no non-chat id token, reasoning capability. Returns null when no
+// entry qualifies; callers report that through skipWith, never a false pass.
 function firstReasoningModel(providerId) {
-  const models = getModelsByProviderId(providerId);
-  for (const m of models) {
-    if ((m.type || "llm") !== "llm") continue;
-    if (/embedding|image|tts|whisper|rerank|vision-model/i.test(m.id)) continue;
-    if (getCapabilitiesForModel(providerId, m.id).reasoning) return m.id;
-  }
-  return null;
+  return pickChatModel(getModelsByProviderId(providerId), {
+    providerId,
+    explicitModel: explicitModelFromEnv(process.env, providerId),
+    reasoning: true,
+    isReasoningCapable: (id) => getCapabilitiesForModel(providerId, id).reasoning,
+  });
 }
 
 async function drainSSE(response) {
@@ -52,17 +61,15 @@ describe.skipIf(!RUN_REAL).concurrent("REAL thinking normalization", () => {
   for (const providerId of (RUN_REAL ? targetProviders() : [])) {
     it.concurrent(
       `${providerId}: accepts reasoning_effort=${EFFORT} and reasons`,
-      async () => {
+      async (ctx) => {
         const model = firstReasoningModel(providerId);
         if (!model) {
-          console.warn(`[skip] ${providerId}: no reasoning-capable model`);
-          return expect(true).toBe(true);
+          return skipWith(ctx, `no reasoning-capable chat model in local registry (${providerId})`);
         }
 
         const credentials = await getProviderCredentials(providerId, new Set(), model);
         if (!credentials || credentials.allRateLimited) {
-          console.warn(`[skip] ${providerId}: no usable credential`);
-          return expect(true).toBe(true);
+          return skipWith(ctx, `no usable credential (${providerId})`);
         }
 
         const refreshed = await checkAndRefreshToken(providerId, credentials);
@@ -83,8 +90,7 @@ describe.skipIf(!RUN_REAL).concurrent("REAL thinking normalization", () => {
           // 400 = our thinking payload was rejected → real bug. Other codes = credential/quota.
           const credIssue = [401, 402, 403, 429].includes(Number(result.status));
           if (credIssue) {
-            console.warn(`[skip] ${providerId}: ${result.status} (credential/quota)`);
-            return expect(true).toBe(true);
+            return skipWith(ctx, `credential/quota status ${result.status} (${providerId}/${model})`);
           }
           console.error(`[REJECT] ${providerId}/${model} ${result.status}:`, JSON.stringify(result.error)?.slice(0, 600));
           throw new Error(`${providerId}/${model} thinking REJECTED: ${result.status}`);

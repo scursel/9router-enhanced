@@ -154,8 +154,10 @@ import p156 from "./opendesign-go.js";
 import p157 from "./deeprelay.js";
 import p158 from "./qwencloud.js";
 // Fork-only providers start after upstream's last slot (p158 = upstream qwencloud).
+// google-ai-plan: official v0.6.1 OAuth provider (New in upstream 17427458). Slot p161.
 import p159 from "./orcarouter.js";
 import p160 from "./mistral-vibe.js";
+import p161 from "./google-ai-plan.js";
 
 export default [
   p0,
@@ -311,4 +313,5 @@ export default [
   p158,
   p159,
   p160,
+  p161,
 ];

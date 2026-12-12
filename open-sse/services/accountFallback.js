@@ -114,7 +114,11 @@ export function checkFallbackError(status, errorText, backoffLevel = 0, provider
   const code = Number.isFinite(Number(status)) ? Number(status) : null;
   if (code !== null && AUTH_ERROR_STATUSES.has(code)) {
     const authRule = ERROR_RULES.find((rule) => rule.status === code);
-    return { shouldFallback: true, cooldownMs: authRule.cooldownMs };
+    // Guarda P2 (auditoria cb9ba3b): ERROR_TYPES pode ganhar um novo status
+    // authentication_error antes de existir a linha correspondente em
+    // ERROR_RULES. Degradar para o cooldown histórico de auth
+    // (COOLDOWN.long = 120s) em vez de lançar TypeError.
+    return { shouldFallback: true, cooldownMs: authRule?.cooldownMs ?? 120000 };
   }
 
   // A literal 404 keeps its historical answer (fallback + per-model 2-minute

@@ -1,6 +1,8 @@
 services:
   9router:
-    image: decolua/9router:latest
+    # Defaults to the official image; fork users can point NINEROUTER_IMAGE at
+    # their own GHCR build (ghcr.io/<owner>/9router-enhanced) without editing.
+    image: ${NINEROUTER_IMAGE:-decolua/9router:latest}
     container_name: 9router
     restart: always
     ports:

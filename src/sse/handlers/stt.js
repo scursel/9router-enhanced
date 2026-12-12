@@ -96,11 +96,14 @@ export async function handleStt(request) {
 
   // Credentialed — fallback loop
   const excludeConnectionIds = new Set();
+  const isXai = provider === "xai";
   let lastError = null;
   let lastStatus = null;
 
   while (true) {
-    let credentials = await getProviderCredentials(provider, excludeConnectionIds, model);
+    let credentials = isXai
+      ? await getProviderCredentials(provider, excludeConnectionIds, model, { authType: "apikey" })
+      : await getProviderCredentials(provider, excludeConnectionIds, model);
 
     if (!credentials || credentials.allRateLimited) {
       if (credentials?.allRateLimited) {
@@ -134,6 +137,7 @@ export async function handleStt(request) {
         ? await resolveConnectionProxyConfig(refreshedCredentials._connection?.providerSpecificData || refreshedCredentials.providerSpecificData)
         : undefined;
       const args = { provider, model, formData, credentials: refreshedCredentials, sttConfig: AI_PROVIDERS[provider]?.sttConfig, transport: modelTransport, signal, proxyOptions };
+      if (isXai) args.proxyOptions = await resolveConnectionProxyConfig(credentials._connection?.providerSpecificData || credentials.providerSpecificData);
       result = await handleSttCore(args);
       if (isCodex && result.status === 401 && refreshedCredentials.refreshToken && !signal?.aborted) {
         const previous = refreshedCredentials.accessToken;
@@ -159,6 +163,9 @@ export async function handleStt(request) {
 
     if (signal?.aborted) return errorResponse(504, "Transcription cancelled");
     // Bad audio / unsupported parameters are client errors, not broken accounts.
+    if (isXai && [400, 413, 415, 422, 504].includes(result.status)) {
+      return result.response || errorResponse(result.status, result.error);
+    }
     if (provider === "codex" && [400, 413, 504].includes(result.status)) {
       return result.response || errorResponse(result.status, result.error);
     }

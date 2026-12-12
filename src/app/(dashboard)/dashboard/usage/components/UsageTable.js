@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo, Fragment } from "react";
+import { useCallback, useMemo, Fragment, useSyncExternalStore } from "react";
 import PropTypes from "prop-types";
 import Card from "@/shared/components/Card";
 import Badge from "@/shared/components/Badge";
@@ -18,8 +18,8 @@ function fmtTime(iso) {
 }
 
 function SortIcon({ field, currentSort, currentOrder }) {
-  if (currentSort !== field) return <span className="ml-1 opacity-20">↕</span>;
-  return <span className="ml-1">{currentOrder === "asc" ? "↑" : "↓"}</span>;
+  if (currentSort !== field) return <span aria-hidden="true" className="ml-0.5 shrink-0 text-[10px] opacity-25">↕</span>;
+  return <span aria-hidden="true" className="ml-0.5 shrink-0 text-[10px]">{currentOrder === "asc" ? "↑" : "↓"}</span>;
 }
 
 SortIcon.propTypes = {
@@ -28,6 +28,88 @@ SortIcon.propTypes = {
   currentOrder: PropTypes.string.isRequired,
 };
 
+const CELL = "px-3 py-2.5";
+const FIXED_COL_WIDTHS = { provider: 12, requests: 9, lastUsed: 10 };
+const VALUE_COL_WIDTH = 10;
+
+// Expanded-group persistence (localStorage) as an external store — the same
+// pattern LanguageSwitcher uses for the saved locale. Reading through
+// useSyncExternalStore avoids the mount-effect setState
+// (react-hooks/set-state-in-effect, cascading render): the server snapshot
+// is the empty set, so SSR and the first client render both show every group
+// collapsed and match exactly, while the client snapshot restores the saved
+// groups without a hydration mismatch. Writes happen in the toggle handler
+// (not a save effect), so mounting never rewrites the saved preference.
+const EMPTY_EXPANDED = new Set();
+const EXPANDED_CHANGE_EVENT = "9router-usage-expanded-change";
+
+// Parsed snapshot cache: useSyncExternalStore requires getSnapshot to return
+// a referentially stable value between calls while storage is unchanged.
+const expandedSnapshotCache = new Map();
+
+function readExpandedSnapshot(storageKey) {
+  let raw = null;
+  try {
+    raw = localStorage.getItem(storageKey);
+  } catch (e) {
+    console.error(`Failed to load ${storageKey}:`, e);
+    // Storage fully blocked (getItem throws SecurityError): keep the
+    // in-memory snapshot so expand/collapse still works for the session.
+    return expandedSnapshotCache.get(storageKey)?.expanded ?? EMPTY_EXPANDED;
+  }
+  const cached = expandedSnapshotCache.get(storageKey);
+  // `observedRaw` is what storage held when the snapshot was produced. It
+  // stays valid even when a write failed (quota/private mode): the in-memory
+  // snapshot is ahead of storage until some other writer changes storage,
+  // at which point neither raw matches and the new value is re-parsed.
+  if (cached && (raw === cached.raw || raw === cached.observedRaw)) return cached.expanded;
+  let expanded = EMPTY_EXPANDED;
+  if (raw) {
+    try {
+      expanded = new Set(JSON.parse(raw));
+    } catch (e) {
+      console.error(`Failed to load ${storageKey}:`, e);
+    }
+  }
+  expandedSnapshotCache.set(storageKey, { raw, observedRaw: raw, expanded });
+  return expanded;
+}
+
+function getServerExpandedSnapshot() {
+  return EMPTY_EXPANDED;
+}
+
+function subscribeExpandedGroups(onStoreChange) {
+  window.addEventListener("storage", onStoreChange);
+  window.addEventListener(EXPANDED_CHANGE_EVENT, onStoreChange);
+  return () => {
+    window.removeEventListener("storage", onStoreChange);
+    window.removeEventListener(EXPANDED_CHANGE_EVENT, onStoreChange);
+  };
+}
+
+function persistExpandedGroups(storageKey, expanded) {
+  const serialized = JSON.stringify([...expanded]);
+  let observedRaw = null;
+  try {
+    observedRaw = localStorage.getItem(storageKey);
+  } catch {
+    observedRaw = expandedSnapshotCache.get(storageKey)?.observedRaw ?? null;
+  }
+  // Cache before touching storage: even if the write throws (quota, private
+  // mode), the external store has already moved on, so the toggle still
+  // applies and the next read returns this snapshot (its observedRaw still
+  // matches storage) instead of re-reading the stale persisted value.
+  expandedSnapshotCache.set(storageKey, { raw: serialized, observedRaw, expanded });
+  try {
+    localStorage.setItem(storageKey, serialized);
+    expandedSnapshotCache.set(storageKey, { raw: serialized, observedRaw: serialized, expanded });
+  } catch (e) {
+    console.error(`Failed to save ${storageKey}:`, e);
+  }
+  window.dispatchEvent(new Event(EXPANDED_CHANGE_EVENT));
+}
+
 /**
  * Render 3 token or cost cells based on viewMode
  */
@@ -35,16 +117,16 @@ function ValueCells({ item, viewMode, isSummary = false }) {
   if (viewMode === "tokens") {
     return (
       <>
-        <td className="px-3 py-3 sm:px-6 text-right text-text-muted">
+        <td className={`${CELL} text-right text-text-muted`}>
           {isSummary && item.promptTokens === undefined ? "—" : fmt(item.promptTokens)}
         </td>
-        <td className="px-3 py-3 sm:px-6 text-right text-text-muted">
+        <td className={`${CELL} text-right text-text-muted`}>
           {item.cachedTokens ? fmt(item.cachedTokens) : "—"}
         </td>
-        <td className="px-3 py-3 sm:px-6 text-right text-text-muted">
+        <td className={`${CELL} text-right text-text-muted`}>
           {isSummary && item.completionTokens === undefined ? "—" : fmt(item.completionTokens)}
         </td>
-        <td className="px-3 py-3 sm:px-6 text-right font-medium">
+        <td className={`${CELL} text-right font-semibold`}>
           {fmt(item.totalTokens)}
         </td>
       </>
@@ -52,17 +134,19 @@ function ValueCells({ item, viewMode, isSummary = false }) {
   }
   return (
     <>
-      <td className="px-3 py-3 sm:px-6 text-right text-text-muted">
+      <td className={`${CELL} text-right text-text-muted`}>
         {isSummary && item.inputCost === undefined ? "—" : fmtCost(item.inputCost)}
       </td>
-      <td className="px-3 py-3 sm:px-6 text-right text-text-muted">
+      <td className={`${CELL} text-right text-text-muted`}>
         {item.cachedCost ? fmtCost(item.cachedCost) : "—"}
       </td>
-      <td className="px-3 py-3 sm:px-6 text-right text-text-muted">
+      <td className={`${CELL} text-right text-text-muted`}>
         {isSummary && item.outputCost === undefined ? "—" : fmtCost(item.outputCost)}
       </td>
-      <td className="px-3 py-3 sm:px-6 text-right font-medium text-warning">
-        {fmtCost(item.totalCost || item.cost)}
+      <td className={`${CELL} text-right`}>
+        <span className="inline-flex items-center rounded-full border border-primary/15 bg-primary/10 px-2.5 py-0.5 text-[13px] font-semibold text-primary">
+          {fmtCost(item.totalCost || item.cost)}
+        </span>
       </td>
     </>
   );
@@ -106,100 +190,133 @@ export default function UsageTable({
   renderSummaryCells,
   emptyMessage,
 }) {
-  const [expanded, setExpanded] = useState(new Set());
+  const expanded = useSyncExternalStore(
+    subscribeExpandedGroups,
+    () => readExpandedSnapshot(storageKey),
+    getServerExpandedSnapshot
+  );
 
-  // Load expanded state from localStorage
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) setExpanded(new Set(JSON.parse(saved)));
-    } catch (e) {
-      console.error(`Failed to load ${storageKey}:`, e);
-    }
-  }, [storageKey]);
-
-  // Save expanded state to localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify([...expanded]));
-    } catch (e) {
-      console.error(`Failed to save ${storageKey}:`, e);
-    }
-  }, [expanded, storageKey]);
-
-  const toggleGroup = useCallback((groupKey) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      next.has(groupKey) ? next.delete(groupKey) : next.add(groupKey);
-      return next;
-    });
-  }, []);
+  const toggleGroup = useCallback(
+    (groupKey) => {
+      const next = new Set(expanded);
+      if (next.has(groupKey)) {
+        next.delete(groupKey);
+      } else {
+        next.add(groupKey);
+      }
+      persistExpandedGroups(storageKey, next);
+    },
+    [expanded, storageKey]
+  );
 
   const valueColumns = useMemo(() => {
     if (viewMode === "tokens") {
       return [
-        { field: "promptTokens", label: "Input Tokens" },
+        { field: "promptTokens", label: "Input" },
         { field: "cachedTokens", label: "Cached" },
-        { field: "completionTokens", label: "Output Tokens" },
-        { field: "totalTokens", label: "Total Tokens" },
+        { field: "completionTokens", label: "Output" },
+        { field: "totalTokens", label: "Total" },
       ];
     }
     return [
-      { field: "promptTokens", label: "Input Cost" },
-      { field: "cachedCost", label: "Cached Cost" },
-      { field: "completionTokens", label: "Output Cost" },
-      { field: "cost", label: "Total Cost" },
+      { field: "promptTokens", label: "Input" },
+      { field: "cachedCost", label: "Cached" },
+      { field: "completionTokens", label: "Output" },
+      { field: "cost", label: "Total" },
     ];
   }, [viewMode]);
 
   const totalColSpan = columns.length + valueColumns.length;
 
+  // Percentage widths keep the table inside its frame at any viewport width.
+  const colWidths = useMemo(() => {
+    const fixedTotal = columns.reduce((sum, col) => sum + (FIXED_COL_WIDTHS[col.field] ?? 0), 0);
+    const flexible = columns.filter((col) => FIXED_COL_WIDTHS[col.field] === undefined);
+    const share = flexible.length ? (100 - fixedTotal - VALUE_COL_WIDTH * valueColumns.length) / flexible.length : 0;
+    return [
+      ...columns.map((col) => FIXED_COL_WIDTHS[col.field] ?? share),
+      ...valueColumns.map(() => VALUE_COL_WIDTH),
+    ];
+  }, [columns, valueColumns]);
+
   return (
     <Card className="overflow-hidden">
-      <div className="p-4 border-b border-border bg-bg-subtle/50">
-        <h3 className="font-semibold">{title}</h3>
-      </div>
+      {title ? (
+        <div className="border-b border-border-subtle bg-surface-2/30 px-4 py-3">
+          <h3 className="font-semibold">{title}</h3>
+        </div>
+      ) : null}
       <div className="overflow-x-auto">
-        <table className="w-full text-sm text-left">
-          <thead className="bg-bg-subtle/30 text-text-muted uppercase text-xs">
+        <table className="w-full table-fixed text-left text-sm tabular-nums [&_td]:truncate [&_th]:overflow-hidden">
+          <colgroup>
+            {colWidths.map((width, index) => (
+              <col key={index} style={{ width: `${width}%` }} />
+            ))}
+          </colgroup>
+          <thead className="bg-surface-2/30 text-[11px] uppercase tracking-wide text-text-muted">
             <tr>
               {columns.map((col) => (
                 <th
                   key={col.field}
-                  className={`px-3 py-3 sm:px-6 cursor-pointer hover:bg-bg-subtle/50 ${col.align === "right" ? "text-right" : ""}`}
-                  onClick={() => onToggleSort(tableType, col.field)}
+                  aria-sort={sortBy === col.field ? (sortOrder === "asc" ? "ascending" : "descending") : "none"}
+                  className={`whitespace-nowrap border-b border-border-subtle px-3 py-2 font-medium ${col.align === "right" ? "text-right" : ""}`}
                 >
-                  {col.label}{" "}
-                  <SortIcon field={col.field} currentSort={sortBy} currentOrder={sortOrder} />
+                  <button
+                    type="button"
+                    onClick={() => onToggleSort(tableType, col.field)}
+                    className={`inline-flex w-full items-center gap-1 whitespace-nowrap rounded-md px-1 py-0.5 transition-colors hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 dark:hover:bg-white/[0.06] ${col.align === "right" ? "justify-end" : "justify-start"}`}
+                  >
+                    {col.label}
+                    <SortIcon field={col.field} currentSort={sortBy} currentOrder={sortOrder} />
+                  </button>
                 </th>
               ))}
               {valueColumns.map((col) => (
                 <th
                   key={col.field}
-                  className="px-3 py-3 sm:px-6 text-right cursor-pointer hover:bg-bg-subtle/50"
-                  onClick={() => onToggleSort(tableType, col.field)}
+                  aria-sort={sortBy === col.field ? (sortOrder === "asc" ? "ascending" : "descending") : "none"}
+                  className="whitespace-nowrap border-b border-border-subtle px-3 py-2 text-right font-medium"
                 >
-                  {col.label}{" "}
-                  <SortIcon field={col.field} currentSort={sortBy} currentOrder={sortOrder} />
+                  <button
+                    type="button"
+                    onClick={() => onToggleSort(tableType, col.field)}
+                    className="inline-flex w-full items-center justify-end gap-1 whitespace-nowrap rounded-md px-1 py-0.5 transition-colors hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 dark:hover:bg-white/[0.06]"
+                  >
+                    {col.label}
+                    <SortIcon field={col.field} currentSort={sortBy} currentOrder={sortOrder} />
+                  </button>
                 </th>
               ))}
             </tr>
           </thead>
-          <tbody className="divide-y divide-border">
+          <tbody className="divide-y divide-border-subtle">
             {groupedData.map((group) => (
               <Fragment key={group.groupKey}>
                 {/* Group summary row */}
                 <tr
-                  className="group-summary cursor-pointer hover:bg-bg-subtle/50 transition-colors"
+                  className="group-summary cursor-pointer transition-colors hover:bg-white/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 dark:hover:bg-white/[0.04]"
+                  tabIndex={0}
+                  aria-expanded={expanded.has(group.groupKey)}
                   onClick={() => toggleGroup(group.groupKey)}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return;
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      toggleGroup(group.groupKey);
+                    }
+                  }}
                 >
-                  {/* Phones: a narrow first column so the next columns show and the table reads as scrollable */}
-                  <td className="min-w-[9rem] max-w-[11rem] px-3 py-3 sm:max-w-none sm:px-6">
+                  <td className="px-3 py-2.5">
                     <div className="flex items-center gap-2">
-                      <span className={`material-symbols-outlined text-[18px] text-text-muted transition-transform ${expanded.has(group.groupKey) ? "rotate-90" : ""}`}>
-                        chevron_right
+                      <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-surface-2 transition-transform ${expanded.has(group.groupKey) ? "rotate-90" : ""}`}>
+                        <span aria-hidden="true" className="material-symbols-outlined text-[15px] leading-none text-text-muted">
+                          chevron_right
+                        </span>
                       </span>
-                      <span className={`min-w-0 break-all font-medium transition-colors sm:break-normal ${group.summary.pending > 0 ? "text-primary" : ""}`}>
+                      <span
+                        title={group.groupKey}
+                        className={`min-w-0 whitespace-normal break-all font-medium transition-colors sm:break-normal ${group.summary.pending > 0 ? "text-primary" : ""}`}
+                      >
                         {group.groupKey}
                       </span>
                     </div>
@@ -211,7 +328,7 @@ export default function UsageTable({
                 {expanded.has(group.groupKey) && group.items.map((item) => (
                   <tr
                     key={`detail-${item.key}`}
-                    className="group-detail hover:bg-bg-subtle/20 transition-colors"
+                    className="group-detail transition-colors hover:bg-white/25 dark:hover:bg-white/[0.03] [&>td:first-child]:pl-11"
                   >
                     {renderDetailCells(item)}
                     <ValueCells item={item} viewMode={viewMode} />
@@ -221,7 +338,7 @@ export default function UsageTable({
             ))}
             {groupedData.length === 0 && (
               <tr>
-                <td colSpan={totalColSpan} className="px-6 py-8 text-center text-text-muted">
+                <td colSpan={totalColSpan} className="px-3 py-8 text-center text-text-muted">
                   {emptyMessage}
                 </td>
               </tr>

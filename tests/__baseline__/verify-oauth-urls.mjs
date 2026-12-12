@@ -22,6 +22,7 @@ const resolved = {
     "grok-cli": PROVIDERS["grok-cli"]?.tokenUrl,
     cline: PROVIDERS.cline?.tokenUrl,
     kimi: PROVIDERS.kimi?.tokenUrl,
+    "google-ai-plan": PROVIDERS["google-ai-plan"]?.tokenUrl,
     "minimax-code": PROVIDERS["minimax-code"]?.tokenUrl,
     "minimax-code-global": PROVIDERS["minimax-code-global"]?.tokenUrl,
   },
@@ -40,6 +41,7 @@ const resolved = {
     codex: PROVIDERS.codex?.clientId,
     iflow: PROVIDERS.iflow?.clientId,
     kimi: PROVIDERS.kimi?.clientId,
+    "google-ai-plan": PROVIDERS["google-ai-plan"]?.clientId,
     "grok-cli": PROVIDERS["grok-cli"]?.clientId,
   },
 };

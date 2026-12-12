@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { Card, Button, Badge, Modal, Input, ModelSelectModal } from "@/shared/components";
+import { maskApiKey } from "@/shared/utils/maskApiKey";
 import Image from "next/image";
 
 export default function AntigravityToolCard({
@@ -27,50 +28,30 @@ export default function AntigravityToolCard({
   const [currentEditingAlias, setCurrentEditingAlias] = useState(null);
   const [modelAliases, setModelAliases] = useState({});
 
-  useEffect(() => {
+  // Adjust state when props change during render (React's recommended
+  // pattern) instead of synchronously in effects. The null sentinel makes
+  // the first render with keys behave like the old mount effect did.
+  const [prevApiKeys, setPrevApiKeys] = useState(null);
+  if (apiKeys !== prevApiKeys) {
+    setPrevApiKeys(apiKeys);
     if (apiKeys?.length > 0 && !selectedApiKey) {
       setSelectedApiKey(apiKeys[0].key);
     }
-  }, [apiKeys, selectedApiKey]);
+  }
 
-  useEffect(() => {
+  const [prevInitialStatus, setPrevInitialStatus] = useState(initialStatus);
+  if (prevInitialStatus !== initialStatus) {
+    setPrevInitialStatus(initialStatus);
     if (initialStatus) setStatus(initialStatus);
-  }, [initialStatus]);
+  }
 
+  // Latest status for the expand effect without refetching on every change.
+  const statusRef = useRef(status);
   useEffect(() => {
-    if (!isExpanded) return;
-    if (!status) fetchStatus();
-    loadSavedMappings();
-    fetchModelAliases();
-  }, [isExpanded]);
+    statusRef.current = status;
+  }, [status]);
 
-  const loadSavedMappings = async () => {
-    try {
-      const res = await fetch("/api/cli-tools/antigravity-mitm/alias?tool=antigravity");
-      if (res.ok) {
-        const data = await res.json();
-        const aliases = data.aliases || {};
-
-        if (Object.keys(aliases).length > 0) {
-          setModelMappings(aliases);
-        }
-      }
-    } catch (error) {
-      console.log("Error loading saved mappings:", error);
-    }
-  };
-
-  const fetchModelAliases = async () => {
-    try {
-      const res = await fetch("/api/models/alias");
-      const data = await res.json();
-      if (res.ok) setModelAliases(data.aliases || {});
-    } catch (error) {
-      console.log("Error fetching model aliases:", error);
-    }
-  };
-
-  const fetchStatus = async () => {
+  const fetchStatus = useCallback(async () => {
     try {
       const res = await fetch("/api/cli-tools/antigravity-mitm");
       if (res.ok) {
@@ -81,7 +62,28 @@ export default function AntigravityToolCard({
       console.log("Error fetching status:", error);
       setStatus({ running: false });
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!isExpanded) return;
+    if (!statusRef.current) fetchStatus();
+    fetch("/api/cli-tools/antigravity-mitm/alias?tool=antigravity")
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = await res.json();
+        const aliases = data.aliases || {};
+        if (Object.keys(aliases).length > 0) {
+          setModelMappings(aliases);
+        }
+      })
+      .catch((error) => console.log("Error loading saved mappings:", error));
+    fetch("/api/models/alias")
+      .then(async (res) => {
+        const data = await res.json();
+        if (res.ok) setModelAliases(data.aliases || {});
+      })
+      .catch((error) => console.log("Error fetching model aliases:", error));
+  }, [isExpanded, fetchStatus]);
 
   // MITM elevation is decided by the server OS, not by this browser's OS.
   const serverIsWindows = status?.isWin === true;
@@ -329,7 +331,7 @@ export default function AntigravityToolCard({
                     onChange={(e) => setSelectedApiKey(e.target.value)}
                     className="w-full min-w-0 px-2 py-2 bg-surface rounded text-xs border border-border focus:outline-none focus:ring-1 focus:ring-primary/50 sm:py-1.5"
                   >
-                    {apiKeys.map((key) => <option key={key.id} value={key.key}>{key.key}</option>)}
+                    {apiKeys.map((key) => <option key={key.id} value={key.key}>{key.name ? `${key.name} · ${maskApiKey(key.key)}` : maskApiKey(key.key)}</option>)}
                   </select>
                 ) : (
                   <span className="min-w-0 rounded bg-surface/40 px-2 py-2 text-xs text-text-muted sm:py-1.5">

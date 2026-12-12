@@ -159,6 +159,13 @@ export function parseArgs(argv, env = process.env) {
     } else if (arg.startsWith("--")) throw new Error(`unknown option ${arg}`);
     else opts.host = arg;
   }
+  // The port is interpolated into a script executed by bash on the remote
+  // host; anything non-numeric would corrupt (or inject into) that script.
+  const portNum = Number(opts.port);
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    throw new Error(`invalid port "${opts.port}" (expected an integer between 1 and 65535)`);
+  }
+  opts.port = String(portNum);
   return opts;
 }
 

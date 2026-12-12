@@ -149,8 +149,13 @@ describe("openaiToClaudeRequest", () => {
 
     it("maps string tool_choice values", () => {
       expect(choiceOf("auto")).toEqual({ type: "auto" });
-      expect(choiceOf("none")).toEqual({ type: "auto" });
+      // "none" preserves the prohibition: collapsing it to "auto" would let
+      // the model call tools the client explicitly forbade (see
+      // bugs-toClaude-context.test.js and convertOpenAIToolChoice).
+      expect(choiceOf("none")).toEqual({ type: "none" });
       expect(choiceOf("required")).toEqual({ type: "any" });
+      // Unknown strings fall back to auto — never pass an invalid type through.
+      expect(choiceOf("bogus-string")).toEqual({ type: "auto" });
     });
 
     it("passes through Claude-native tool_choice objects unchanged", () => {

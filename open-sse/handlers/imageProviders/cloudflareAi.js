@@ -43,8 +43,19 @@ async function resolveImageInput(value) {
   const trimmed = value.trim();
   if (!trimmed) return null;
   if (/^https?:\/\//i.test(trimmed)) {
+    // Client-supplied remote image: fetched through the SSRF-hardened
+    // `urlToBase64` in `_base.js` (shared guard: literal/DNS IP checks,
+    // per-hop redirect re-validation, no credentials, timeout + size cap,
+    // image-signature check). A blocked/oversized/non-image target throws
+    // here and surfaces as a 400 from the core's buildBody handling.
     const b64 = await urlToBase64(trimmed);
     return { bytes: base64ToBytes(b64), b64 };
+  }
+  // Any other scheme (file:, ftp:, ...) is neither a data URI nor raw
+  // base64 (whose alphabet has no colon) — refuse it instead of silently
+  // decoding it as payload bytes.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^data:/i.test(trimmed)) {
+    throw new Error("Unsupported image URL scheme; use http(s), a data URI, or base64");
   }
   const match = /^data:image\/[^;]+;base64,(.+)$/i.exec(trimmed);
   const b64 = match ? match[1] : trimmed;

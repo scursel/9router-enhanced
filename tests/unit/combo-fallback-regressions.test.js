@@ -116,3 +116,26 @@ describe("per-account concurrency gate is opt-in", () => {
     expect(resolveAccountSemaphoreMaxConcurrency({ providerSpecificData: { maxConcurrency: 2 } })).toBe(2);
   });
 });
+
+describe("P2 guard — new authentication_error statuses degrade instead of throwing", () => {
+  // Audit cb9ba3b: checkFallbackError resolves the auth cooldown via
+  // ERROR_RULES.find(status) without optional chaining. Verified today that
+  // only 401 is an authentication_error with a rule; a future auth status
+  // without a rule must degrade to the historic auth cooldown (120s), never
+  // a TypeError ("fix aplicado em open-sse/services/accountFallback.js").
+  it("falls back with a positive cooldown for a 401 without a matching ERROR_RULES entry", async () => {
+    const { checkFallbackError: realCheck } = await import("../../open-sse/services/accountFallback.js");
+    const { ERROR_RULES } = await import("../../open-sse/config/errorConfig.js");
+    const removed = [];
+    for (let i = ERROR_RULES.length - 1; i >= 0; i--) {
+      if (ERROR_RULES[i].status === 401) removed.unshift(...ERROR_RULES.splice(i, 1));
+    }
+    try {
+      const result = realCheck(401, "Invalid API key provided", 0);
+      expect(result.shouldFallback).toBe(true);
+      expect(result.cooldownMs).toBe(120000);
+    } finally {
+      ERROR_RULES.push(...removed);
+    }
+  });
+});

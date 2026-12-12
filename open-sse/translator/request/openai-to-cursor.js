@@ -112,6 +112,22 @@ function convertMessages(messages) {
             }
             continue;
           }
+          // image_url parts are intentionally NOT carried over: neither
+          // Cursor wire can transmit a user-turn visual attachment today.
+          // AgentService (agent.v1) UserMessageAction.user_message is
+          // text-only (executors/cursor.js textFromContent/buildAgentRunFrame
+          // read only text), and the legacy ChatService
+          // ConversationMessage encodes content as a single string field
+          // (cursorProtobuf.js encodeMessage MSG_CONTENT). The only image
+          // items in the Cursor protobuf are MCP tool-result contents
+          // (encodeMcpImageItem, MCC_IMAGE) for tool results flowing back
+          // from the server — not user attachments. Stashing bytes on a
+          // `messages[].images` field would only simulate support that no
+          // executor reads: it is silently dropped on the wire either way,
+          // so do not emit it (and never fetch remote content here — this
+          // translator is synchronous). If a future protobuf image field
+          // lands in the executor, add the structured carry-over then,
+          // together with its encoder.
           if (block.type === CLAUDE_BLOCK.TOOL_RESULT) {
             const toolCallId = block.tool_use_id || "";
             const toolMeta =
@@ -175,10 +191,21 @@ export function openaiToCursorRequest(model, body, stream, credentials) {
   // Strip fields irrelevant to Cursor (OpenAI/Anthropic-specific)
   const { user, metadata, tool_choice, stream_options, system, ...rest } = body;
 
+  // Respect an explicit client max_tokens / max_output_tokens instead of
+  // silently overriding it with the historical floor. Floor BEFORE validating:
+  // a fractional limit in (0, 1) floors to 0, which is not a usable token
+  // limit — treat it as invalid and keep the floor rather than emitting 0
+  // (Cursor would choke on a zero/undefined limit). "Valid" means >= 1 after
+  // flooring; anything else keeps DEFAULT_MIN_TOKENS.
+  const clientMaxTokens = Number(rest.max_tokens ?? rest.max_output_tokens);
+  const flooredMaxTokens = Number.isFinite(clientMaxTokens) ? Math.floor(clientMaxTokens) : NaN;
+  const maxTokens = flooredMaxTokens >= 1 ? flooredMaxTokens : DEFAULT_MIN_TOKENS;
+  delete rest.max_output_tokens;
+
   return {
     ...rest,
     messages,
-    max_tokens: DEFAULT_MIN_TOKENS
+    max_tokens: maxTokens
   };
 }
 

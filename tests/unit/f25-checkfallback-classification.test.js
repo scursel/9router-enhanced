@@ -97,6 +97,25 @@ vi.mock("@/sse/utils/logger.js", () => ({ debug: vi.fn(), info: vi.fn(), warn: v
 vi.mock("../../src/sse/services/codexQuotaRecovery.js", () => ({
   recoverCodexRateLimitLocks: vi.fn(async () => false),
 }));
+// Same isolation gap as rate-limit-policy-lock-site: auth.js statically
+// imports these too, and leaving them real drags the usage route ->
+// open-sse/index.js graph into the first in-test dynamic import below,
+// timing that test out at 5s. markAccountUnavailable never calls them.
+vi.mock("../../src/sse/services/claudeQuotaRecovery.js", () => ({
+  recoverClaudeRateLimitLocks: vi.fn(async () => false),
+}));
+vi.mock("../../src/sse/services/antigravityQuota.js", () => ({
+  getAntigravityQuotaCache: () => new Map(),
+  getAntigravityModelQuota: () => null,
+}));
+vi.mock("@/lib/localBalanceGuard.js", () => ({
+  preloadLocalBalanceGuard: vi.fn(async () => ({ liveRate: null })),
+  isConnectionLocalBalanceExhaustedSync: vi.fn(() => ({ exhausted: false })),
+}));
+
+// Top-level (module evaluation, not inside a test) so auth.js's module graph
+// is not charged to the first integration test's timeout.
+const { markAccountUnavailable } = await import("../../src/sse/services/auth.js");
 
 describe("markAccountUnavailable call-site — a 400 must not lock any combo account (RH2)", () => {
   const ACCOUNTS = [
@@ -123,7 +142,6 @@ describe("markAccountUnavailable call-site — a 400 must not lock any combo acc
   // markAccountUnavailable(...).shouldFallback is true; otherwise it returns the
   // original upstream error response to the client.
   async function simulateChatAccountLoop(status, errorText, provider, model) {
-    const { markAccountUnavailable } = await import("../../src/sse/services/auth.js");
     let tried = 0;
     let propagated = null;
     for (const acc of ACCOUNTS) {

@@ -1,39 +1,49 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { getDefaultPricing, formatCost } from "open-sse/providers/pricing.js";
+import { useDialogBehavior } from "./Modal";
 
 export default function PricingModal({ isOpen, onClose, onSave }) {
   const [pricingData, setPricingData] = useState({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const panelRef = useRef(null);
+  useDialogBehavior({ isOpen, onClose, panelRef });
+
+  // Reopening refetches: flag loading during render (React's adjust-state-on-
+  // prop-change pattern) instead of synchronously inside the effect below.
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+  if (prevIsOpen !== isOpen) {
+    setPrevIsOpen(isOpen);
+    if (isOpen) setLoading(true);
+  }
 
   useEffect(() => {
-    if (isOpen) {
-      loadPricing();
-    }
+    if (!isOpen) return;
+    let cancelled = false;
+    fetch("/api/pricing")
+      .then(async (response) => {
+        if (cancelled) return;
+        if (response.ok) {
+          setPricingData(await response.json());
+        } else {
+          // Fallback to defaults
+          setPricingData(getDefaultPricing());
+        }
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        console.error("Failed to load pricing:", error);
+        setPricingData(getDefaultPricing());
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen]);
-
-  const loadPricing = async () => {
-    setLoading(true);
-    try {
-      const response = await fetch("/api/pricing");
-      if (response.ok) {
-        const data = await response.json();
-        setPricingData(data);
-      } else {
-        // Fallback to defaults
-        const defaults = getDefaultPricing();
-        setPricingData(defaults);
-      }
-    } catch (error) {
-      console.error("Failed to load pricing:", error);
-      const defaults = getDefaultPricing();
-      setPricingData(defaults);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handlePricingChange = (provider, model, field, value) => {
     const numValue = parseFloat(value);
@@ -95,7 +105,14 @@ export default function PricingModal({ isOpen, onClose, onSave }) {
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-      <div className="bg-bg-base border border-border rounded-lg shadow-xl max-w-6xl w-full max-h-[90vh] overflow-hidden flex flex-col">
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Pricing Configuration"
+        tabIndex={-1}
+        className="bg-bg-base border border-border rounded-lg shadow-xl max-w-6xl w-full max-h-[90vh] overflow-hidden flex flex-col"
+      >
         {/* Header */}
         <div className="p-4 border-b border-border flex items-center justify-between">
           <h2 className="text-xl font-semibold">Pricing Configuration</h2>

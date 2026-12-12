@@ -7,12 +7,22 @@ import { unavailableResponse } from "../../open-sse/utils/error.js";
 let tempDir;
 const originalDataDir = process.env.DATA_DIR;
 
+// usageRepo schedules a 150ms stats-emit timer that dereferences
+// global._statsEmitTimers when it fires. Deleting that global while a timer
+// is pending turns the callback into an unhandled TypeError in the NEXT
+// test/worker tick (seen in full-suite runs), so clear pending timers
+// before dropping the global in both setup and teardown.
+function clearStatsEmitTimers() {
+  for (const t of Object.values(global._statsEmitTimers ?? {})) clearTimeout(t);
+}
+
 beforeEach(() => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-lb-guard-"));
   process.env.DATA_DIR = tempDir;
   delete global._dbAdapter;
   delete global._pendingUsagePersists;
   delete global._recentRing;
+  clearStatsEmitTimers();
   delete global._statsEmitTimers;
   delete globalThis.__9rLocalBalanceGuard;
   delete globalThis.__9rFxUsdBrlCache;
@@ -23,6 +33,8 @@ afterEach(() => {
   try {
     global._dbAdapter?.instance?.close?.();
   } catch {}
+  clearStatsEmitTimers();
+  delete global._statsEmitTimers;
   delete global._dbAdapter;
   delete globalThis.__9rLocalBalanceGuard;
   delete globalThis.__9rFxUsdBrlCache;
@@ -135,7 +147,10 @@ describe("Local balance guard, FX cache & exhaustion contract", () => {
 
     const third = await getProviderCredentials("gemini", null, "gemini-2.5-pro");
     expect(third.connectionId).toBe(conn1.id);
-  });
+    // DB-heavy (4 module imports + seeded adapter + PUT route): under
+    // full-suite parallelism this exceeded the 5s default and flaked
+    // (passes in ~2s isolated). Assertions unchanged.
+  }, 30000);
 
   it("returns 402 without retry-after on single-model chat & embeddings when all accounts are exhausted, and falls back in combos (A3)", async () => {
     const { createProviderConnection } = await import("@/lib/db/repos/connectionsRepo.js");

@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { Card, Button, Badge, Input } from "@/shared/components";
+import { maskApiKey } from "@/shared/utils/maskApiKey";
 
 const DEFAULT_MITM_ROUTER_BASE = "http://localhost:20128";
 
@@ -201,7 +202,7 @@ export default function MitmServerCard({ apiKeys, cloudEnabled, onStatusChange }
                 {apiKeys?.length > 0 && (
                   <datalist id="mitm-api-keys">
                     {apiKeys.map((key) => (
-                      <option key={key.id} value={key.key}>{key.name || key.key}</option>
+                      <option key={key.id} value={key.key}>{key.name || maskApiKey(key.key)}</option>
                     ))}
                   </datalist>
                 )}
