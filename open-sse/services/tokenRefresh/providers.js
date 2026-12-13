@@ -938,6 +938,28 @@ function chatgptEarliestRefreshMs(value) {
   return 0;
 }
 
+// Request-time proxy fields resolved by auth.js must not be persisted back
+// onto the connection by a token refresh (the Cursor executor avoids the
+// same write-back): a stale pooled URL would be reused by the legacy
+// fallback in resolveConnectionProxyConfig after the pool changes.
+const CHATGPT_REQUEST_TIME_PROXY_KEYS = [
+  "connectionProxyEnabled",
+  "connectionProxyUrl",
+  "connectionNoProxy",
+  "connectionProxyPoolId",
+  "vercelRelayUrl",
+  "strictProxy",
+  "proxyIntended",
+  "unresolvedRequiredProxy",
+  "proxySource",
+];
+
+function withoutRequestTimeProxyKeys(providerSpecificData) {
+  const persisted = { ...(providerSpecificData || {}) };
+  for (const key of CHATGPT_REQUEST_TIME_PROXY_KEYS) delete persisted[key];
+  return persisted;
+}
+
 export async function refreshChatgptToken(credentials, log) {
   const clientId = credentials?.providerSpecificData?.clientId;
   if (typeof clientId !== "string" || !clientId.startsWith("oaiapp_") || !credentials?.refreshToken) {
@@ -953,7 +975,7 @@ export async function refreshChatgptToken(credentials, log) {
         accessToken: credentials.accessToken,
         refreshToken: credentials.refreshToken,
         expiresAt: credentials.expiresAt,
-        providerSpecificData: credentials.providerSpecificData,
+        providerSpecificData: withoutRequestTimeProxyKeys(credentials.providerSpecificData),
       };
     }
     return { error: "temporary_refresh_error", code: "refresh_not_ready", status: 503 };
@@ -989,7 +1011,7 @@ export async function refreshChatgptToken(credentials, log) {
       expiresAt: new Date(Date.now() + tokens.expires_in * 1000).toISOString(),
       ...(tokens.id_token ? { idToken: tokens.id_token } : {}),
       providerSpecificData: {
-        ...credentials.providerSpecificData,
+        ...withoutRequestTimeProxyKeys(credentials.providerSpecificData),
         earliestRefreshAt: tokens.earliest_refresh_at ?? null,
         ...(tokens.scope !== undefined
           ? { scopes: String(tokens.scope).split(/\s+/).filter(Boolean) }

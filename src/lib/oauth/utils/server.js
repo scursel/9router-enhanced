@@ -1244,14 +1244,21 @@ export function startChatGptProxy() {
       const errorParam = url.searchParams.get("error");
       const session = state ? chatgptPendingExchanges.get(state) : null;
 
-      // Keep the issued registration even if this exchange fails.
-      if (clientId) rememberChatGptClientId(clientId);
-
       if (!session) {
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
         res.end(renderCodexResultPage(false, "This sign-in expired or was not started here. Start again."));
         return;
       }
+      // Anti-CSRF: genuine redirects are top-level navigations and carry no Origin.
+      if (!isLoopbackOrigin(req.headers.origin)) {
+        res.writeHead(403, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(false, "Cross-origin callback rejected"));
+        return;
+      }
+
+      // Keep the issued registration even if this exchange fails — but only
+      // for a callback that passed the session and Origin checks above.
+      if (clientId) rememberChatGptClientId(clientId);
 
       let keepListening = false;
       try {

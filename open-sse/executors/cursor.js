@@ -1600,15 +1600,38 @@ export class CursorExecutor extends BaseExecutor {
 
   async refreshCredentials(credentials, log) {
     const psd = credentials?.providerSpecificData || {};
+    const connectionProxyUrl = typeof psd.connectionProxyUrl === "string"
+      ? psd.connectionProxyUrl.trim()
+      : psd.connectionProxyUrl || "";
+    const vercelRelayUrl = typeof psd.vercelRelayUrl === "string"
+      ? psd.vercelRelayUrl.trim()
+      : psd.vercelRelayUrl || "";
+    const strictProxy = psd.strictProxy === true;
+    const unresolvedRequiredProxy = psd.unresolvedRequiredProxy === true || psd.proxySource === "error";
+    const proxyIntended = psd.proxyIntended === true;
+    // Fail closed: under strict proxy (or an unresolved required proxy) with
+    // nothing resolved, never fall back to a direct fetch to the token
+    // endpoint — that would leak the host IP strict mode exists to hide.
+    if ((strictProxy || unresolvedRequiredProxy || proxyIntended) && !connectionProxyUrl && !vercelRelayUrl) {
+      log?.warn?.("CURSOR", "session refresh refused: strict proxy required but none resolved");
+      return null;
+    }
+    const hasProxyIntent = !!connectionProxyUrl || !!vercelRelayUrl || strictProxy || unresolvedRequiredProxy || proxyIntended;
+    const proxyOptions = hasProxyIntent ? {
+      connectionProxyEnabled: psd.connectionProxyEnabled !== false,
+      connectionProxyUrl: connectionProxyUrl || "",
+      connectionNoProxy: psd.connectionNoProxy,
+      strictProxy,
+      proxyPoolId: psd.connectionProxyPoolId ?? psd.proxyPoolId ?? null,
+      vercelRelayUrl: vercelRelayUrl || "",
+      ...(proxyIntended ? { proxyIntended: true } : {}),
+      ...(psd.unresolvedRequiredProxy === true ? { unresolvedRequiredProxy: true } : {}),
+      ...(psd.proxySource ? { proxySource: psd.proxySource } : {}),
+    } : null;
     const refreshed = await refreshCursorSession({
       refreshToken: credentials?.refreshToken,
       dpopJwk: psd.dpopJwk,
-      proxyOptions: psd.connectionProxyUrl ? {
-        connectionProxyEnabled: psd.connectionProxyEnabled !== false,
-        connectionProxyUrl: psd.connectionProxyUrl,
-        connectionNoProxy: psd.connectionNoProxy,
-        strictProxy: psd.strictProxy === true,
-      } : null,
+      proxyOptions,
     });
     if (!refreshed?.accessToken) {
       if (refreshed?.error) log?.warn?.("CURSOR", `session refresh failed: ${refreshed.error}`);

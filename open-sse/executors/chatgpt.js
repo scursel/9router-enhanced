@@ -83,6 +83,15 @@ export class ChatGptExecutor extends BaseExecutor {
     return refreshProviderCredentials("chatgpt", credentials, log);
   }
 
+  // Without the plan scope, execute() answers 403 locally; a token refresh
+  // cannot grant that scope, so skip chatCore's 401/403 refresh ladder
+  // (up to 3 attempts rotating the refresh token) and fail over at once.
+  // The 403 itself is unchanged.
+  canRefreshCredentials(credentials) {
+    return !!credentials?.refreshToken
+      && hasChatGptPlanScope(credentials?.providerSpecificData?.scopes);
+  }
+
   async execute(input) {
     const scopeOk = hasChatGptPlanScope(input.credentials?.providerSpecificData?.scopes);
     if (!scopeOk) {

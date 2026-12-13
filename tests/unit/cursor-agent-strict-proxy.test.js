@@ -148,6 +148,35 @@ describe("Cursor AgentService strict-proxy policy guard", () => {
     expect(connect).not.toHaveBeenCalled();
   });
 
+  // M1: refreshCredentials must fail closed under an unresolved strict
+  // proxy instead of falling back to a direct fetch to the token endpoint
+  // (which would leak the host IP).
+  it.each([
+    ["strict proxy with empty connectionProxyUrl", { strictProxy: true, connectionProxyUrl: "" }],
+    ["strict proxy with a pool id but no resolved url", { strictProxy: true, connectionProxyUrl: "", connectionProxyPoolId: "pool-1" }],
+    ["strict proxy without any proxy url field", { strictProxy: true }],
+    ["unresolvedRequiredProxy", { unresolvedRequiredProxy: true, connectionProxyUrl: "" }],
+    ["proxySource error", { proxySource: "error", connectionProxyUrl: "" }],
+  ])("refreshCredentials fails closed (%s): returns null and makes no network call", async (_label, proxyPsd) => {
+    const { generateDpopKey } = await import("../../open-sse/utils/dpop.js");
+    const fetchMock = vi.fn(async () => { throw new Error("network must not be called"); });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const executor = new CursorExecutor();
+      const result = await executor.refreshCredentials({
+        refreshToken: "session_rt_refresh",
+        providerSpecificData: {
+          dpopJwk: await generateDpopKey(),
+          ...proxyPsd,
+        },
+      }, { warn: vi.fn() });
+      expect(result).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("execute() routes the failure through its connection_error envelope", async () => {
     const executor = new CursorExecutor();
     stubSession(executor);
