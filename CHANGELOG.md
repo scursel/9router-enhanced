@@ -1,3 +1,30 @@
+# v0.6.2-enhanced.1 (2026-12-13 — upstream v0.6.2 sync)
+
+- **Sincronização upstream `v0.6.2`**: incorporada a release oficial completa (`467e8ed7`, tag `v0.6.2`): provedor ChatGPT (`cgt`/`siwc`) com Responses API, Codex `gpt-6.3-astra`/`[1m]` e CLI `0.177.1`, Cursor AgentService via proxy HTTP/TLS com import de sessão IDE e refresh DPoP, Grok no Cursor, quota do Google AI Plan no Usage, sign-in device do OpenDesign Go com Control Key no card de cota, `MiniMax-M3.1-Flash` (CN), failover Codex pré-commit de até 4 min, onboarding Antigravity sem projeto Cloud Code, chaves Moonshot/Kimi pela plataforma, budget de thinking do Kiro para chamadores OpenAI e preservação UTF-8 multipart no Ollama.
+- **Fixes semânticos do merge**: `OAuthModal` passa a usar `POST` em `chatgpt/start-proxy`/`stop-proxy` (compatível com a rota endurecida que retorna `405` em `GET`); flush do `TextDecoder` no `ollamaTransform` do fork + `await` no teste UTF-8; correção do bug upstream `nowMs = Date.now` → `Date.now()` em `cursorSession.js` (evita `NaN` em `iat`/`expiresIn`) com teste sem `nowMs`; `proxyIntended` do Cursor alinhado ao `proxyFetch` (falha fechada em pool strict não resolvido); baselines de providers/aliases com `chatgpt`; capabilities `gpt-6.3-astra` (`272000`/`[1m]`) e `chatgpt` no dispatch de usage.
+- **Preservação das melhorias do fork**: mantidos scripts `precli:pack`/`cutover:verify`/`deploy:remote`, `dompurify` direto e overrides de segurança, `prepublishOnly`, `localBalance`/FX, `orcarouter`/`mistral-vibe` (renumerados `p162`/`p163` após `p161` oficial = `chatgpt`), guardas SSRF/egress, fase `commentary` opt-in, F26/RH3 e todo o histórico enhanced abaixo. O provedor removido pelo oficial antes da `v0.6.2` não foi ressuscitado.
+
+# v0.6.2 (2026-12-13)
+
+## Features
+- **Cursor**: route AgentService streams through the configured HTTP proxy, support IDE session import on macOS and refresh eligible sessions automatically. Add Grok 4.7, 4.6, 4.5, 4 and 3, plus Grok Composer 2.5 and 2.
+- **Codex**: add GPT 6.3 Astra (`gpt-6.3-astra`) and its extended-context variant (`gpt-6.3-astra[1m]`), and update the Codex client version to 0.177.1 for model access.
+- **ChatGPT**: add a preview provider (`cgt`) for ChatGPT plans, separate from Codex and ChatGPT Web, with browser sign-in and one automatic retry if authorization fails with `invalid_grant`.
+- **Google AI Plan**: show the shared monthly allowance in Usage, including remaining quota and reset times for supported models.
+- **OpenDesign Go**: add device-code sign-in alongside API keys and let users enter a Control Key and Workspace ID directly on the quota card.
+- **MiniMax (China)**: add `MiniMax-M3.1-Flash`.
+
+## Fixes
+- **Codex**: keep queued requests eligible for failover for up to four minutes so an overload after a long wait no longer produces an empty HTTP 200 response.
+- **Pricing**: add rates for GPT 6.3 Astra and correct zero-cost estimates for GPT 6.2 Astra and Sol, including the pricing tier above 272K input tokens.
+- **Google AI Plan**: handle sign-in callbacks on the server, avoid repeated consent prompts and show authorization errors instead of a success page. An unsupported per-user quota check no longer marks a valid connection as failed.
+- **Antigravity**: request a Cloud Code project when an account has none and use the returned project ID to avoid first-use 403 errors.
+- **Kimi**: validate and route Moonshot Platform API keys through `api.moonshot.ai` instead of the Kimi Code endpoint, which rejected them with 401.
+- **Kiro**: translate OpenAI reasoning effort into a thinking budget for Claude models while preserving explicit Kiro settings and native GPT reasoning options.
+- **Ollama**: preserve accented text, CJK characters and emoji when a UTF-8 character spans two streaming chunks.
+- **Cursor**: report AgentService authentication errors instead of returning an empty reply.
+- **Dashboard**: remove the empty column from CLI tool cards, align sidebar spacing, simplify the total cost display and hide pagination on single-page quota lists.
+
 # v0.6.1-enhanced.3 (2026-12-12)
 
 - **Acúmulo desde a `.1`, integrado na `.2`**: correções e endurecimento no gateway (tradução/streaming entre formatos, raciocínio/thinking, failover de combos e liberação de locks de uso), em chaves de API e respostas de conexão, nas guardas de egress/SSRF e em mídia/busca (imagens, TTS/STT), além de ajustes no dashboard, em scripts de deploy/segredo e nos workflows de CI.

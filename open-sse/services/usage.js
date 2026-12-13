@@ -31,6 +31,7 @@ import { resolveQoderCredentials } from "./qoderModels.js";
 import { getGlmUsage } from "./usage/glm.js";
 import { getCommandCodeUsage } from "./usage/commandcode.js";
 import { getSyntheticUsage } from "./usage/synthetic.js";
+import { getGoogleAiPlanUsage } from "./usage/google-ai-plan.js";
 import { getDeepRelayUsage } from "./usage/deeprelay.js";
 import { getOpenDesignUsage } from "./usage/opendesign.js";
 import { getMistralUsage } from "./usage/mistral.js";
@@ -92,6 +93,7 @@ async function getXiaomiMimoCombinedUsage(c) {
 const USAGE_HANDLERS = {
   github: (c) => getGitHubUsage(c.accessToken, c.providerSpecificData, c.proxyOptions),
   "gemini-cli": (c) => getGeminiUsage(c.accessToken, c.providerDataWithProjectId, c.proxyOptions),
+  "google-ai-plan": (c) => getGoogleAiPlanUsage(c.accessToken, c.proxyOptions),
   antigravity: (c) => getAntigravityUsage(c.accessToken, c.providerSpecificData, c.proxyOptions),
   claude: (c) => getClaudeUsage(c.accessToken, c.proxyOptions, { force: c.force }),
   codex: (c) => getCodexUsage(c.accessToken, c.proxyOptions),
@@ -134,6 +136,10 @@ const USAGE_HANDLERS = {
   clinepass: (c) => getClinepassUsage(c.accessToken, c.apiKey, c.proxyOptions),
   "mistral-vibe": (c) => getMistralUsage(c.apiKey, c.proxyOptions, true),
   mistral: (c) => getMistralUsage(c.apiKey || c.accessToken, c.proxyOptions),
+  // These upstreams publish no quota endpoint for third-party clients.
+  chatgpt: () => ({
+    message: "OpenAI exposes no quota API for Sign in with ChatGPT. Check plan usage at https://chatgpt.com/settings/usage.",
+  }),
 };
 
 // Qoder intl/CN share one usage path: PATs must be exchanged to a job token

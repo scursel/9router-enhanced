@@ -36,8 +36,8 @@ describe("Codex -900k context variants", () => {
   });
 
   it("keeps the base id as the default Codex model", () => {
-    // Upstream lists its newest flagship first (gpt-6.2-sol since v0.5.123);
+    // Upstream lists its newest flagship first (gpt-6.3-astra since v0.6.2);
     // the invariant this test guards is that no opt-in -900k id leads the list.
-    expect(getProviderModels("cx")[0].id).toBe("gpt-6.2-sol");
+    expect(getProviderModels("cx")[0].id).toBe("gpt-6.3-astra");
   });
 });

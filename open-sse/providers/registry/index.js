@@ -155,9 +155,10 @@ import p157 from "./deeprelay.js";
 import p158 from "./qwencloud.js";
 import p159 from "./desearch.js";
 import p160 from "./google-ai-plan.js";
-// Fork-only providers start after upstream's last slot (p160 = upstream google-ai-plan).
-import p161 from "./orcarouter.js";
-import p162 from "./mistral-vibe.js";
+import p161 from "./chatgpt.js";
+// Fork-only providers start after upstream's last slot (p161 = upstream chatgpt).
+import p162 from "./orcarouter.js";
+import p163 from "./mistral-vibe.js";
 export default [
   p0,
   p1,
@@ -314,4 +315,5 @@ export default [
   p160,
   p161,
   p162,
+  p163,
 ];

@@ -17,11 +17,11 @@ vi.mock("../../open-sse/services/minimaxCodeUsage.js", () => mcode);
 
 const load = () => import("../../open-sse/services/usage.js");
 const SUPPORTED = [
-  "github", "gemini-cli", "antigravity", "claude", "codex", "kiro",
+  "github", "gemini-cli", "google-ai-plan", "antigravity", "claude", "codex", "kiro",
   "qoder", "qoder-cn", "iflow", "ollama", "glm", "glm-cn",
   "minimax", "minimax-cn", "minimax-code", "minimax-code-global", "vercel-ai-gateway", "grok-cli", "kimi",
   "deepseek", "opencode-go", "zed", "commandcode", "synthetic", "deeprelay", "opendesign-go", "mistral",
-  "alitp-intl", "qwencloud",
+  "alitp-intl", "qwencloud", "chatgpt",
 ];
 
 // The first case imports the usage-provider graph, which exceeds the 5s default under

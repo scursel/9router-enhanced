@@ -13,7 +13,7 @@ afterEach(() => vi.restoreAllMocks());
 describe("Codex GPT-6 Sol/Luna transport", () => {
   // gpt-6-luna is pinned at the fork-verified 1.05M context window
   // (tests/unit/capabilities.test.js), so it stays out of this 272k it.each.
-  it.each(["gpt-6.1-sol", "gpt-6-sol"])("lists %s with Codex capabilities", (model) => {
+  it.each(["gpt-6.3-astra", "gpt-6.1-sol", "gpt-6-sol"])("lists %s with Codex capabilities", (model) => {
     const entry = getModelsByProviderId("codex").find((item) => item.id === model);
     expect(entry?.responsesLite).toBe(true);
     expect(entry?.thinkingLevels).toEqual(["low", "medium", "high", "xhigh", "max"]);
@@ -27,6 +27,13 @@ describe("Codex GPT-6 Sol/Luna transport", () => {
     });
     expect(getThinkingLevels("codex", model)).toEqual(["low", "medium", "high", "xhigh", "max"]);
     expect(getThinkingLevels("codex", `${model}(high)`)).toEqual(entry.thinkingLevels);
+  });
+
+  it("gives gpt-6.3-astra[1m] the extended Codex window, not the *gpt-6* fallback", () => {
+    expect(getCapabilitiesForModel("codex", "gpt-6.3-astra[1m]")).toMatchObject({
+      contextWindow: 872000,
+      maxOutput: 128000,
+    });
   });
 
   it("lists gpt-6.1-terra as a Lite model with its 500k Codex window", () => {
@@ -226,8 +233,8 @@ describe("Codex GPT-6 Sol/Luna transport", () => {
     const body = JSON.parse(options.body);
     expect(url).toBe("https://chatgpt.com/backend-api/codex/responses");
     expect(options.headers["x-openai-internal-codex-responses-lite"]).toBe("true");
-    expect(options.headers.version).toBe("0.167.1");
-    expect(options.headers["User-Agent"]).toBe("codex_cli_rs/0.167.1");
+    expect(options.headers.version).toBe("0.177.1");
+    expect(options.headers["User-Agent"]).toBe("codex_cli_rs/0.177.1");
     expect(body.model).toBe("gpt-6-luna");
     expect(body.instructions).toBe("");
     expect(body.input[0].type).toBe("additional_tools");

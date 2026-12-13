@@ -388,6 +388,9 @@ export const PROVIDER_CAPABILITIES = {
     // Without its own entry gpt-6.1-sol fell through to *gpt-6* (1.05M), overstating
     // the Codex window like any unlisted sibling would.
     "gpt-6.1-sol":               { vision: true, reasoning: true, search: true, thinkingFormat: "openai", contextWindow: 272000, maxOutput: 128000 },
+    // v0.6.2: same 272k Codex floor as gpt-6-astra/gpt-6.1-sol; without its own
+    // entry it fell through to *gpt-6* (1.05M) while its [1m] variant is extended.
+    "gpt-6.3-astra":             { vision: true, reasoning: true, search: true, thinkingFormat: "openai", contextWindow: 272000, maxOutput: 128000 },
     // Fork (2819e3ea): gpt-6-luna keeps the verified 1.05M window; upstream lists 272k.
     "gpt-6-luna":                { vision: true, reasoning: true, search: true, thinkingFormat: "openai", contextWindow: 1050000, maxOutput: 128000 },
     // gpt-daybreak/reserve are live Codex models (#4202) with no published
@@ -397,6 +400,7 @@ export const PROVIDER_CAPABILITIES = {
     // codex-rs/models-manager/models.json: gpt-6.1-terra has context_window 500000 on Codex
     // (the API model is 1.05M; Codex caps the default window like its siblings).
     "gpt-6.1-terra":             { vision: true, reasoning: true, search: true, thinkingFormat: "openai", contextWindow: 500000, maxOutput: 128000 },
+    "gpt-6.3-astra[1m]":         CODEX_EXTENDED_CAPS,
     "gpt-6.1-sol[1m]":           CODEX_EXTENDED_CAPS,
     "gpt-6.1-terra[1m]":         CODEX_EXTENDED_CAPS,
     "gpt-6-astra[1m]":           CODEX_EXTENDED_CAPS,

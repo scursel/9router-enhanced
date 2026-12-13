@@ -183,6 +183,8 @@ function buildOllamaStreamTransform(model) {
       for (const raw of lines) consumePayload(payloadFromLine(raw), controller);
     },
     flush(controller) {
+      // Drain any partial multi-byte UTF-8 bytes held by the decoder.
+      buffer += decoder.decode();
       // A final line without trailing newline must not be dropped.
       const tail = buffer;
       buffer = "";

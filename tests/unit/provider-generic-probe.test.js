@@ -194,6 +194,26 @@ describe("generic provider probe fallback", () => {
     it("returns no probes for a provider the registry does not know", () => {
       expect(buildGenericProbes(connectionFor("totally-unknown-provider"))).toEqual([]);
     });
+
+    // ChatGPT (SIWC) has no hand-written test case: the generic chain probes
+    // the Responses endpoint from the registry transport. A 400 there (the
+    // minimal chat-shaped body is not a Responses body) still proves the
+    // token authenticated — only 401/403 reject the credential — so no
+    // chatgpt-specific case is needed to avoid a false negative.
+    it("probes chatgpt through its registry Responses transport", () => {
+      const probes = buildGenericProbes(connectionFor("chatgpt", {
+        authType: "oauth",
+        apiKey: "",
+        accessToken: "oauth-token",
+      }));
+
+      expect(probes.map((probe) => probe.name)).toEqual(["transport.baseUrl"]);
+      expect(probes[0].url).toBe("https://api.openai.com/v1/responses");
+      expect(probes[0].method).toBe("POST");
+      expect(probes[0].acceptedStatuses(400)).toBe(true);
+      expect(probes[0].acceptedStatuses(401)).toBe(false);
+      expect(probes[0].acceptedStatuses(403)).toBe(false);
+    });
   });
 
   describe("testSingleConnection", () => {
@@ -387,6 +407,26 @@ describe("generic provider probe fallback", () => {
       expect(result.valid).toBe(true);
       expect(result.refreshed).toBe(false);
       expect(global.fetch).toHaveBeenCalledWith("https://api.x.ai/v1/models", expect.anything());
+    });
+
+    it("accepts a 400 from the chatgpt Responses probe as auth proof, rejects 401", async () => {
+      const chatgptConn = {
+        id: "chatgpt-conn",
+        provider: "chatgpt",
+        authType: "oauth",
+        accessToken: "oauth-token",
+        providerSpecificData: {},
+      };
+      mocks.getProviderConnectionById.mockResolvedValue(chatgptConn);
+
+      global.fetch = vi.fn().mockResolvedValue(jsonRes({ error: { message: "missing input" } }, 400));
+      const okRes = await testSingleConnection("chatgpt-conn");
+      expect(okRes.valid).toBe(true);
+
+      global.fetch = vi.fn().mockResolvedValue(jsonRes({ error: { message: "invalid token" } }, 401));
+      const badRes = await testSingleConnection("chatgpt-conn");
+      expect(badRes.valid).toBe(false);
+      expect(badRes.error).toMatch(/invalid token/i);
     });
 
     it("still refuses to test an OAuth connection with no access token", async () => {
