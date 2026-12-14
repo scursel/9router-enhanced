@@ -148,7 +148,7 @@ function raceClientAbort(promise, signal) {
   });
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, onStreamError, onStreamComplete: onStreamCompleteCb, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, usageEventId, comboName, clientSignal = null, skipUpstreamRetry = false, streamReadinessTimeoutMs = STREAM_FIRST_CHUNK_TIMEOUT_MS }) {
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, onStreamError, onStreamComplete: onStreamCompleteCb, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, usageEventId, comboName, comboMember = null, comboAdapter = null, comboRequestId = null, clientSignal = null, skipUpstreamRetry = false, streamReadinessTimeoutMs = STREAM_FIRST_CHUNK_TIMEOUT_MS }) {
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
   // Stable per-session color so all lines of one CLI conversation share a tag
@@ -771,7 +771,15 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // AND the resolved member, and the three writers below receive just the id.
   // Attaching here keeps their signatures untouched. No-op for non-combo calls.
   if (comboName) {
-    attachUsageEventMeta(attemptUsageEventId, { combo: comboName, member: `${provider}/${model}` });
+    // Member identity: the CONFIGURED combo member string threaded in by
+    // chat.js (comboMember) — the same string failure lines store — falling
+    // back to the resolved `${provider}/${model}` for callers that know only
+    // the resolved route (media cores, direct calls). `adapter`/`requestId`
+    // ride along only when this attempt carries them.
+    const successMeta = { combo: comboName, member: comboMember || `${provider}/${model}` };
+    if (comboAdapter) successMeta.adapter = comboAdapter;
+    if (comboRequestId) successMeta.requestId = comboRequestId;
+    attachUsageEventMeta(attemptUsageEventId, successMeta);
   }
   const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log, usageEventId: attemptUsageEventId, clientTool, routeResponsesCommentaryToReasoning };
   const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });

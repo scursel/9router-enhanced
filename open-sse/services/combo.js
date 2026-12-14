@@ -64,7 +64,7 @@ function discardBody(response) {
 function recordAttemptFailure(attemptUsage, status, error) {
   try {
     if (!attemptUsage?.comboName || !attemptUsage.reachedUpstream) return;
-    const { comboName, member, attempt, connectionId, apiKey, endpoint } = attemptUsage;
+    const { comboName, member, attempt, connectionId, apiKey, endpoint, adapter, requestId } = attemptUsage;
     const { provider, model } = parseModel(member);
     saveComboAttemptFailure({
       comboName,
@@ -77,6 +77,8 @@ function recordAttemptFailure(attemptUsage, status, error) {
       connectionId,
       apiKey,
       endpoint,
+      adapter: adapter || undefined,
+      requestId: requestId || undefined,
     });
   } catch (err) {
     // Never break the chain for a log line — but leave one warn (message only, no stack).
@@ -595,6 +597,9 @@ export async function handleComboChat({
       attemptUsage.attempt = i + 1;
       attemptUsage.reachedUpstream = false;
       attemptUsage.connectionId = undefined;
+      // Capacity-adapter label for THIS attempt (caller maps its added models
+      // to the capability that pulled them in); null for configured members.
+      attemptUsage.adapter = attemptUsage.adapterByModel?.[modelStr] ?? null;
       attemptUsage.hasNextMember = i < rotatedModels.length - 1 || !!attemptUsage.parentHasNextMember;
     }
     log.info("COMBO", `Trying model ${i + 1}/${rotatedModels.length}: ${modelStr}`);

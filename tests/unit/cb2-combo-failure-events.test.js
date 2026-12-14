@@ -77,14 +77,21 @@ function comboAttempt({ dispatch = true, connectionId = "conn-1", apiKey = "clie
 }
 
 /** What chatCore's writers do for a member that produced tokens. */
-async function writeWinner(modelStr, tokens, { comboName } = {}) {
+async function writeWinner(modelStr, tokens, { comboName, member, adapter, requestId } = {}) {
   const { randomUUID } = await import("node:crypto");
   const usageEventId = randomUUID();
   const slash = modelStr.indexOf("/");
   const provider = modelStr.slice(0, slash);
   const model = modelStr.slice(slash + 1);
   // chatCore registers the combo identity on the event id it is about to write.
-  requestDetail.attachUsageEventMeta(usageEventId, { combo: comboName, member: modelStr });
+  // `member` is the CONFIGURED string chat.js threaded in (Item 1); adapter and
+  // requestId ride along when the winning attempt carries them (Items 2+3).
+  requestDetail.attachUsageEventMeta(usageEventId, {
+    combo: comboName,
+    member: member || modelStr,
+    ...(adapter ? { adapter } : {}),
+    ...(requestId ? { requestId } : {}),
+  });
   requestDetail.saveUsageStats({
     provider, model, tokens, usageEventId,
     connectionId: "conn-1", apiKey: "client-key", endpoint: "/v1/chat/completions",
@@ -371,5 +378,46 @@ describe("CB2 combo attempt failure events", () => {
     const all = await db.getUsageHistory({ includeFailures: true });
     expect(all.length, "happy path costs exactly the row it always cost").toBe(1);
     expect(String(all[0].status || "ok")).not.toMatch(/^error/i);
+  });
+
+  it("failure + success lines carry adapter and the shared requestId; success member is the configured string", async () => {
+    const { handleComboChat } = await import("open-sse/services/combo.js");
+    const { attemptUsage, handleSingleModel } = comboAttempt();
+    // What chat.js now stamps on the scratch: one requestId per client
+    // request, plus the capability per adapter-added model.
+    attemptUsage.requestId = "req-fixed-1";
+    attemptUsage.adapterByModel = { "grok/grok-3": "vision" };
+
+    const response = await handleComboChat({
+      body: { messages: [{ role: "user", content: "hi" }] },
+      models: ["grok/grok-3", "glm/glm-4"],
+      comboName: "code-stack",
+      comboStrategy: "fallback",
+      attemptUsage,
+      log,
+      handleSingleModel: handleSingleModel(async (_body, modelStr) => {
+        if (modelStr === "grok/grok-3") return upstreamError(429, "rate limited by grok");
+        // Simulate chatCore's winner meta with the threaded configured member.
+        await writeWinner(modelStr, { prompt_tokens: 11, completion_tokens: 5 }, {
+          comboName: "code-stack",
+          member: attemptUsage.member,
+          requestId: attemptUsage.requestId,
+        });
+        return upstreamOk({ choices: [{ message: { content: "ok" } }] });
+      }),
+    });
+    await settleWrites();
+    expect(response.status).toBe(200);
+
+    const all = await db.getUsageHistory({ includeFailures: true });
+    const failure = all.find((r) => r.model === "grok-3");
+    expect(failure.meta.adapter).toBe("vision");
+    expect(failure.meta.requestId).toBe("req-fixed-1");
+    expect(failure.meta.member).toBe("grok/grok-3");
+
+    const winner = all.find((r) => r.model === "glm-4");
+    expect(winner.meta.requestId).toBe("req-fixed-1");
+    expect(winner.meta.member).toBe("glm/glm-4");
+    expect(winner.meta.adapter).toBeUndefined();
   });
 });

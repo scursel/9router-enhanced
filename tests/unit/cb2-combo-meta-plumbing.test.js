@@ -102,6 +102,11 @@ const COMBOS = {
   [COMBO]: ["grok/grok-3", "glm/glm-4"],
   "outer-combo": ["inner-combo", "glm/glm-4"],
   "inner-combo": ["grok/grok-3"],
+  // Neither member supports vision, so a vision request prepends the
+  // capacity-adapter pool model (no-vision members verified against the
+  // real capability registry: openai/gpt-3.5-turbo, glm/glm-4).
+  "vision-stack": ["openai/gpt-3.5-turbo", "glm/glm-4"],
+  "fusion-stack": ["inner-combo"],
 };
 
 const chatRequest = (model) => new Request("http://localhost/v1/chat/completions", {
@@ -155,11 +160,18 @@ describe("combo identity reaches chatCore (winner-line attribution)", () => {
     const calls = mocks.handleChatCore.mock.calls.map((c) => c[0]);
     expect(calls.map((c) => c.modelInfo.provider), "both members were dispatched").toEqual(["grok", "glm"]);
     expect(calls.every((c) => c.comboName === COMBO)).toBe(true);
+    // Item 1: success lines must carry the CONFIGURED member string (the same
+    // identity failure lines use), threaded next to comboName.
+    expect(calls.map((c) => c.comboMember)).toEqual(["grok/grok-3", "glm/glm-4"]);
+    expect(calls.every((c) => !c.comboAdapter), "no adapter flag on configured members").toBe(true);
+    // Item 3: one requestId per client request, shared across its attempts.
+    expect(calls[0].comboRequestId, "requestId minted for this client request").toBeTruthy();
+    expect(calls[1].comboRequestId).toBe(calls[0].comboRequestId);
 
     const payloads = mocks.saveRequestUsage.mock.calls.map((c) => c[0]);
     expect(payloads.length, "the failed member wrote its own line").toBe(1);
     expect(payloads[0].status).toBe("error:503");
-    expect(payloads[0].meta).toEqual({ combo: COMBO, member: "grok/grok-3", attempt: 1, endpoint: "/v1/chat/completions" });
+    expect(payloads[0].meta).toEqual({ combo: COMBO, member: "grok/grok-3", attempt: 1, endpoint: "/v1/chat/completions", requestId: calls[0].comboRequestId });
     expect(payloads[0].connectionId, "the account that actually got the call").toBe("conn-grok");
     expect(payloads[0].apiKey).toBe("client-key");
     expect(payloads[0].provider).toBe("grok");
@@ -296,5 +308,102 @@ describe("combo identity reaches chatCore (winner-line attribution)", () => {
     expect(payloads.map((p) => p.connectionId)).toEqual(["conn-grok-b", "conn-glm-b"]);
     expect(payloads.map((p) => p.status)).toEqual(["error:503", "error:503"]);
     expect(res.status).toBe(503);
+  });
+
+  it("requestId is distinct across client requests (one per request, not per member)", async () => {
+    mocks.handleChatCore.mockImplementation(async ({ modelInfo }) => (
+      modelInfo.provider === "grok" ? failCore(503, "upstream 503") : { success: true, response: jsonOk() }
+    ));
+
+    await handleChat(chatRequest(COMBO));
+    const first = mocks.handleChatCore.mock.calls.map((c) => c[0].comboRequestId);
+    mocks.handleChatCore.mockClear();
+    await handleChat(chatRequest(COMBO));
+    const second = mocks.handleChatCore.mock.calls.map((c) => c[0].comboRequestId);
+
+    expect(first[0]).toBeTruthy();
+    expect(first[1]).toBe(first[0]);
+    expect(second[0]).toBeTruthy();
+    expect(second[0]).not.toBe(first[0]);
+  });
+
+  it("a NESTED combo inherits the parent requestId (same client request, inner + outer attempts)", async () => {
+    mocks.handleChatCore.mockImplementation(async ({ modelInfo }) => (
+      modelInfo.provider === "grok" ? failCore(503, "upstream 503") : { success: true, response: jsonOk() }
+    ));
+
+    const res = await handleChat(chatRequest("outer-combo"));
+    expect(res.status).toBe(200);
+
+    const calls = mocks.handleChatCore.mock.calls.map((c) => c[0]);
+    expect(calls.map((c) => `${c.modelInfo.provider}/${c.modelInfo.model}`)).toEqual(["grok/grok-3", "glm/glm-4"]);
+    expect(calls[0].comboName).toBe("inner-combo");
+    expect(calls[1].comboName).toBe("outer-combo");
+    expect(calls[0].comboRequestId, "inner attempt carries a requestId").toBeTruthy();
+    expect(calls[1].comboRequestId).toBe(calls[0].comboRequestId);
+    expect(calls.map((c) => c.comboMember)).toEqual(["grok/grok-3", "glm/glm-4"]);
+
+    const payloads = mocks.saveRequestUsage.mock.calls.map((c) => c[0]);
+    expect(payloads.length).toBe(1);
+    expect(payloads[0].meta.combo).toBe("inner-combo");
+    expect(payloads[0].meta.requestId).toBe(calls[0].comboRequestId);
+  });
+
+  it("a nested combo reached without a parent requestId (fusion panel) still stamps a requestId", async () => {
+    // fusionMemberHandler hands handleSingleModelChat a bare { comboPath } —
+    // no parent attemptUsage, hence no parent requestId. The nested branch
+    // must mint one instead of writing rows that count as legacy forever.
+    mocks.getSettings.mockResolvedValue({
+      requireApiKey: false,
+      comboStrategies: { "fusion-stack": { fallbackStrategy: "fusion" } },
+    });
+    mocks.handleChatCore.mockResolvedValue({ success: true, response: jsonOk() });
+
+    const res = await handleChat(chatRequest("fusion-stack"));
+    expect(res.status).toBe(200);
+
+    const calls = mocks.handleChatCore.mock.calls.map((c) => c[0]);
+    expect(calls.length, "the inner member was dispatched").toBeGreaterThan(0);
+    expect(calls[0].comboName).toBe("inner-combo");
+    expect(calls[0].comboRequestId, "minted at the nested branch when no parent id exists").toBeTruthy();
+    expect(calls[0].comboMember).toBe("grok/grok-3");
+  });
+
+  it("capacity-adapter members dispatched inside a combo carry comboAdapter + adapter meta on failure lines", async () => {
+    mocks.getSettings.mockResolvedValue({
+      requireApiKey: false,
+      capacityAdapter: { vision: { enabled: true, models: ["oc/mimo-v2.6-flash-free"] } },
+    });
+    mocks.handleChatCore.mockImplementation(async ({ modelInfo }) => (
+      modelInfo.provider === "glm" ? { success: true, response: jsonOk() } : failCore(503, "upstream 503")
+    ));
+
+    const res = await handleChat(new Request("http://localhost/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "vision-stack",
+        messages: [{ role: "user", content: [{ type: "text", text: "look" }, { type: "image_url", image_url: { url: "https://x/y.png" } }] }],
+      }),
+    }));
+    expect(res.status).toBe(200);
+
+    const calls = mocks.handleChatCore.mock.calls.map((c) => c[0]);
+    const adapterCall = calls.find((c) => c.comboMember === "oc/mimo-v2.6-flash-free");
+    expect(adapterCall, "the adapter model was dispatched as a combo member").toBeTruthy();
+    expect(adapterCall.comboAdapter).toBe("vision");
+    expect(adapterCall.comboName).toBe("vision-stack");
+    const winnerCall = calls.find((c) => c.comboMember === "glm/glm-4");
+    expect(winnerCall.comboAdapter ?? null).toBe(null);
+
+    const payloads = mocks.saveRequestUsage.mock.calls.map((c) => c[0]);
+    const adapterFailure = payloads.find((p) => p.meta.member === "oc/mimo-v2.6-flash-free");
+    expect(adapterFailure, "adapter failure wrote its line").toBeTruthy();
+    expect(adapterFailure.meta.adapter).toBe("vision");
+    expect(adapterFailure.meta.requestId).toBe(adapterCall.comboRequestId);
+    // Configured members' failure lines carry NO adapter flag.
+    const configuredFailure = payloads.find((p) => p.meta.member === "openai/gpt-3.5-turbo");
+    expect(configuredFailure.meta.adapter).toBeUndefined();
+    expect(configuredFailure.meta.requestId).toBe(adapterCall.comboRequestId);
   });
 });

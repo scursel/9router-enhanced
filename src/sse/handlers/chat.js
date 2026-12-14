@@ -1,4 +1,5 @@
 import "open-sse/index.js";
+import { randomUUID } from "node:crypto";
 
 import {
   getProviderCredentials,
@@ -20,7 +21,7 @@ import { classifyClaudeError } from "open-sse/utils/claudeCloaking.js";
 import { upstreamResponseHeaders } from "open-sse/utils/upstreamHeaders.js";
 import { handleComboChat, handleFusionChat, detectRequiredCapabilities, resolveMemberDispatchOptions } from "open-sse/services/combo.js";
 import { createSoftErrorContinuePolicy } from "open-sse/services/softErrorGuard.js";
-import { augmentModelsWithCapacityAdapter, withCapacityAdapterStripping, getActiveAdapterStrategy } from "open-sse/services/capacityAdapter.js";
+import { augmentModelsWithCapacityAdapter, withCapacityAdapterStripping, getActiveAdapterStrategy, getCapacityAdapterConfig } from "open-sse/services/capacityAdapter.js";
 import { handleBypassRequest } from "open-sse/utils/bypassHandler.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import { detectFormatByEndpoint } from "open-sse/translator/formats.js";
@@ -71,6 +72,31 @@ const softErrorContinue = createSoftErrorContinuePolicy({ log });
 function resolveCapacityWaitMs() {
   const raw = Number(process.env.ACCOUNT_CAPACITY_WAIT_MS);
   return Number.isFinite(raw) && raw > 0 ? raw : CAPACITY_WAIT_DEFAULT_MS;
+}
+
+/**
+ * Map each capacity-adapter-added model to the capability whose pool pulled
+ * it in, so combo usage lines can be labelled `adapter: "<capability>"`
+ * instead of masquerading as configured members. First required capability
+ * whose enabled pool lists the model wins; an untraced model falls back to
+ * the first required capability, or null when there is none (augment only
+ * ever adds pool models, so the fallback is defensive, never expected).
+ */
+function adapterCapabilityByModel(adapterAdded, requiredCapabilities, settings) {
+  const byModel = {};
+  if (!Array.isArray(adapterAdded) || adapterAdded.length === 0) return byModel;
+  for (const cap of requiredCapabilities || []) {
+    const { enabled, models } = getCapacityAdapterConfig(cap, settings);
+    if (!enabled) continue;
+    for (const m of adapterAdded) {
+      if (!(m in byModel) && models.includes(m)) byModel[m] = cap;
+    }
+  }
+  const fallback = [...(requiredCapabilities || [])][0] ?? null;
+  for (const m of adapterAdded) {
+    if (!(m in byModel)) byModel[m] = fallback;
+  }
+  return byModel;
 }
 
 /**
@@ -191,6 +217,12 @@ export async function handleChat(request, clientRawRequest = null) {
       // Chain of combo names already expanded in this request (see the cyclic
       // guard in handleSingleModelChat).
       comboPath: [modelStr],
+      // One id per CLIENT request (nested combos inherit it): every attempt
+      // line of this request carries it as meta.requestId, so the aggregate
+      // can count answered requests, not just attempts.
+      requestId: randomUUID(),
+      // Capacity-adapter label per added model (see adapterCapabilityByModel).
+      adapterByModel: adapterCapabilityByModel(adapterAdded, requiredCapabilities, settings),
       apiKey: usageApiKey || undefined,
       endpoint: clientRawRequest?.endpoint || undefined,
     };
@@ -295,6 +327,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const comboPath = attemptUsage?.comboPath || [];
     // Read before the block below shadows `attemptUsage` with the nested combo's own.
     const parentHasNextMember = !!attemptUsage?.hasNextMember;
+    const parentRequestId = attemptUsage?.requestId || null;
     if (comboModels?.length && comboPath.includes(modelStr)) {
       log.warn("CHAT", `Cyclic combo reference ignored: "${modelStr}" already expanded in this request`, { comboPath });
     } else if (comboModels?.length) {
@@ -334,6 +367,13 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         // A nested combo's last member is not the end of the line when the
         // outer combo still has members after this one: keep failing fast.
         parentHasNextMember,
+        // Same client request as the outer combo: inherit its requestId so
+        // inner + outer attempt lines count as ONE answered request. When
+        // there is no parent id (fusion panel/judge call, or any caller
+        // without one), mint one here — rows stamped with none would count
+        // as legacy attempts forever.
+        requestId: parentRequestId || randomUUID(),
+        adapterByModel: adapterCapabilityByModel(adapterAdded, requiredCapabilities, chatSettings),
         apiKey: apiKey || undefined,
         endpoint: clientRawRequest?.endpoint || undefined,
       };
@@ -604,7 +644,14 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         // client disconnects before the first byte (see chatCore).
         clientSignal: request?.signal || null,
         // D13/CB2: combo identity for the winning member's usage row.
+        // comboMember is the CONFIGURED member string the combo loop stamped
+        // on the scratch — the same identity failure lines store — so a win
+        // and its failures land on ONE member row. comboAdapter/comboRequestId
+        // label adapter attempts and tie every attempt to its client request.
         comboName: attemptUsage?.comboName || null,
+        comboMember: attemptUsage?.member || null,
+        comboAdapter: attemptUsage?.adapter || null,
+        comboRequestId: attemptUsage?.requestId || null,
         // Fast failover while a next combo member is waiting: no same-upstream
         // retries, short budget for the stream's first output.
         ...resolveMemberDispatchOptions(attemptUsage),

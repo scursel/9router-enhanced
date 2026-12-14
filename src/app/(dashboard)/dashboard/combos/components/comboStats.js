@@ -41,10 +41,23 @@ export function formatPct(rate) {
   return `${Math.round(rate * 1000) / 10}%`;
 }
 
-/** The compact chip text for one combo: its server-side successRate, or "—". */
+/**
+ * The headline rate for a combo entry: the REQUEST-level rate when the
+ * window carries requestIds (a request answered by ANY member is a success,
+ * however many members failed before it), else the attempt-level rate.
+ * Returns null when neither exists — never a fabricated 0%/100%.
+ */
+export function headlineRate(entry) {
+  if (!entry) return null;
+  if (Number.isFinite(entry.requestSuccessRate)) return { rate: entry.requestSuccessRate, source: "requests" };
+  if (Number.isFinite(entry.successRate)) return { rate: entry.successRate, source: "attempts" };
+  return null;
+}
+
+/** The compact chip text for one combo: its headline rate, or "—". */
 export function chipLabel(entry) {
-  if (!entry) return "—";
-  return formatPct(entry.successRate);
+  const headline = headlineRate(entry);
+  return headline ? formatPct(headline.rate) : "—";
 }
 
 /**
@@ -105,10 +118,18 @@ export function pickComboEntry(payload, comboName) {
  * unknown rate (attempts 0) sorts to the bottom, never impersonating a
  * failure. Stable tie-break on member name keeps renders deterministic.
  */
-export function sortMembersByFailure(members) {
+export function sortMembersByFailure(members, configuredModels = null) {
   const arr = Array.isArray(members) ? members.slice() : [];
   const rateOf = (m) => (Number.isFinite(m?.failureRate) ? m.failureRate : -1);
+  // Group rank: configured members first, then other (historical) rows —
+  // "problematic first" applies WITHIN a group. (Capacity-adapter attempts
+  // no longer reach this list at all; the aggregate reports them apart.)
+  const matchesConfigured = (m) => Array.isArray(configuredModels)
+    && configuredModels.some((id) => m?.member === id || `${m?.provider}/${m?.model}` === id);
+  const groupOf = (m) => (Array.isArray(configuredModels) && !matchesConfigured(m) ? 1 : 0);
   return arr.sort((a, b) => {
+    const g = groupOf(a) - groupOf(b);
+    if (g !== 0) return g;
     const d = rateOf(b) - rateOf(a);
     if (Math.abs(d) > 1e-9) return d;
     return String(a?.member ?? "").localeCompare(String(b?.member ?? ""));
@@ -222,15 +243,18 @@ export function memberRowView(member, now = Date.now()) {
 }
 
 /**
- * combo name → server successRate, for the Usage-by-Combo "Success %" column.
- * Reads the SAME endpoint; the value is whatever the aggregate computed (null
- * included), never a client-side re-derivation from tokens/requests.
+ * combo name → server headline rate, for the Usage-by-Combo "Success %"
+ * column. Reads the SAME endpoint; prefers the request-level rate when the
+ * window carries requestIds (same headline the combo chip shows), else the
+ * attempt rate. Never a client-side re-derivation from tokens/requests.
  */
 export function buildComboSuccessMap(payload) {
   const map = {};
   if (payload && Array.isArray(payload.combos)) {
     for (const c of payload.combos) {
-      if (c && typeof c.combo === "string") map[c.combo] = c.successRate ?? null;
+      if (c && typeof c.combo === "string") {
+        map[c.combo] = Number.isFinite(c.requestSuccessRate) ? c.requestSuccessRate : (c.successRate ?? null);
+      }
     }
   }
   return map;

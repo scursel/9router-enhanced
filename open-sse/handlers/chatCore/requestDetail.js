@@ -177,7 +177,7 @@ function consumeUsageEventMeta(usageEventId) {
  * Fail-open like every other usage writer: a throw here must not change the
  * response the client sees nor stop the combo from falling through.
  */
-export function saveComboAttemptFailure({ comboName, member, provider, model, attempt, status, error, connectionId, apiKey, endpoint } = {}) {
+export function saveComboAttemptFailure({ comboName, member, provider, model, attempt, status, error, connectionId, apiKey, endpoint, adapter, requestId } = {}) {
   try {
     if (!comboName || !member) return;
     saveUsageStats({
@@ -191,7 +191,14 @@ export function saveComboAttemptFailure({ comboName, member, provider, model, at
       silent: true,
       allowZeroUsage: true,
       statusOverride: failureStatusOf(status, error),
-      metaExtra: { combo: comboName, member, attempt, endpoint: endpoint || null },
+      // `adapter` (capacity-adapter capability, e.g. "vision") and `requestId`
+      // (one per client request) are only stamped when the caller knows them,
+      // so pre-threading callers keep the historical meta shape.
+      metaExtra: {
+        combo: comboName, member, attempt, endpoint: endpoint || null,
+        ...(adapter ? { adapter } : {}),
+        ...(requestId ? { requestId } : {}),
+      },
     });
   } catch (err) {
     // Reporting gap, never a client-visible error — but leave one warn (message only, no stack).

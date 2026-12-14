@@ -20,6 +20,7 @@ import { describeProviderError } from "@/shared/utils/errorReason";
 import {
   chipLabel,
   chipTone,
+  headlineRate,
   coverageBadgeLabel,
   sortMembersByFailure,
   memberRowView,
@@ -45,8 +46,13 @@ function errorDisplayText(rawMember, viewErrorText) {
 export default function ComboStatsBadge({ expanded, onExpand, configuredModels, entry = null, coverage = null, range = "24h", error = false, pending = false }) {
   const panelId = useId();
 
-  const partial = coverageBadgeLabel({ coverage }) === "partial";
-  const tone = chipTone(entry ? entry.successRate : null);
+  const headline = headlineRate(entry);
+  const tone = chipTone(headline ? headline.rate : null);
+  // Legacy mix: the window holds rows written before requestIds existed, so
+  // the request rate covers tracked requests only — the same partial honesty
+  // as the pre-attribution coverage flag, with its own tooltip below.
+  const legacyMix = Boolean(entry && entry.legacyAttempts > 0 && entry.requests > 0);
+  const partial = coverageBadgeLabel({ coverage }) === "partial" || legacyMix;
   const rateLabel = chipLabel(entry);
   // "—" alone reads as a bug: say why there is no number. A failed poll is a
   // quiet state (no toast) because this refreshes in the background.
@@ -63,7 +69,7 @@ export default function ComboStatsBadge({ expanded, onExpand, configuredModels, 
     }
   }
   if (partial) chipTitle += ` · ${translate("partial")}`;
-  const rawMembers = sortMembersByFailure(entry ? entry.members : []);
+  const rawMembers = sortMembersByFailure(entry ? entry.members : [], configuredModels);
   const matches = (row, id) => row.member === id || `${row.provider}/${row.model}` === id;
   const unreported = configuredModels.filter(id => !rawMembers.some(row => matches(row, id)));
   const members = rawMembers.map((m) => {
@@ -101,7 +107,7 @@ export default function ComboStatsBadge({ expanded, onExpand, configuredModels, 
           className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${tone}`}
         >
           <span className="material-symbols-outlined text-[13px]" aria-hidden="true">percent</span>
-          <span>{hasRate ? `${translate("Successful attempts")} · ${label} · ${range}` : label}</span>
+          <span>{hasRate ? `${translate(headline?.source === "requests" ? "Requests answered" : "Successful attempts")} · ${label} · ${range}` : label}</span>
           <span aria-hidden="true" className={`material-symbols-outlined text-[12px] transition-transform ${expanded ? "rotate-180" : ""}`}>
             expand_more
           </span>
@@ -109,7 +115,9 @@ export default function ComboStatsBadge({ expanded, onExpand, configuredModels, 
         {partial && (
           <span
             className="inline-flex items-center rounded bg-warning/10 px-1.5 py-px text-[11px] text-warning"
-            title={translate("Some requests in this window were made before combo tracking started, so this rate may be understated.")}
+            title={legacyMix
+              ? translate("Some older traffic in this window has no request id, so the request rate covers tracked requests only.")
+              : translate("Some requests in this window were made before combo tracking started, so this rate may be understated.")}
           >
             {translate("partial")}
           </span>
@@ -155,8 +163,8 @@ export default function ComboStatsBadge({ expanded, onExpand, configuredModels, 
                       )}
                       <span className="block text-[11px] text-text-muted">
                         {m.attempts > 0
-                          ? <>{m.successes}/{m.attempts} {translate("requests worked")}</>
-                          : translate("No requests yet")}
+                          ? <>{m.successes}/{m.attempts} {translate("attempts worked")}</>
+                          : translate("No attempts yet")}
                       </span>
                       {m.errorText !== "—" && (
                         <span className="block truncate text-[11px] text-text-muted">

@@ -19,6 +19,7 @@ import {
   formatPct,
   chipLabel,
   chipTone,
+  headlineRate,
   mapPeriodToRange,
   coverageBadgeLabel,
   pickComboEntry,
@@ -123,6 +124,16 @@ describe("chipLabel — the card chip value", () => {
   it("shows the combo successRate", () => {
     expect(chipLabel({ successRate: 0.625 })).toBe("62.5%");
   });
+  it("prefers the request-level rate when present (Item 3)", () => {
+    expect(chipLabel({ successRate: 0.4, requestSuccessRate: 1 })).toBe("100%");
+    expect(headlineRate({ successRate: 0.4, requestSuccessRate: 1 })).toEqual({ rate: 1, source: "requests" });
+  });
+  it("falls back to the attempt rate when the request rate is null/absent (legacy windows)", () => {
+    expect(chipLabel({ successRate: 0.4, requestSuccessRate: null })).toBe("40%");
+    expect(headlineRate({ successRate: 0.4, requestSuccessRate: null })).toEqual({ rate: 0.4, source: "attempts" });
+    expect(headlineRate({ successRate: null, requestSuccessRate: null })).toBeNull();
+    expect(headlineRate(null)).toBeNull();
+  });
   it("shows — for a null rate (attempts 0)", () => {
     expect(chipLabel({ successRate: null, attempts: 0 })).toBe("—");
   });
@@ -206,6 +217,15 @@ describe("sortMembersByFailure — problematic member on top", () => {
     ]);
     expect(ordered.map((m) => m.member)).toEqual(["bad", "unknown"]);
   });
+  it("configured members sort before historical rows; problematic first within each group", () => {
+    const members = [
+      { member: "old/removed-model", failureRate: 1 },
+      { member: "glm/glm-4", failureRate: 0 },
+      { member: "grok/grok-3", failureRate: 0.5 },
+    ];
+    const ordered = sortMembersByFailure(members, ["grok/grok-3", "glm/glm-4"]);
+    expect(ordered.map((m) => m.member)).toEqual(["grok/grok-3", "glm/glm-4", "old/removed-model"]);
+  });
 });
 
 describe("relativeErrorText — English age, null-safe", () => {
@@ -255,6 +275,12 @@ describe("buildComboSuccessMap — one source for the Usage-by-Combo column", ()
     const map = buildComboSuccessMap(seedPayload());
     expect(map["my-combo"]).toBe(0.625);
     expect(map["fresh-combo"]).toBeNull();
+  });
+  it("prefers the request-level rate over the attempt rate (Item 3)", () => {
+    const payload = seedPayload();
+    payload.combos[0].requestSuccessRate = 1;
+    const map = buildComboSuccessMap(payload);
+    expect(map["my-combo"]).toBe(1);
   });
   it("returns an empty map for a missing payload (column → —, fail-open)", () => {
     expect(buildComboSuccessMap(null)).toEqual({});

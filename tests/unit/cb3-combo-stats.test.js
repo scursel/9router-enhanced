@@ -79,13 +79,13 @@ async function settle() {
 }
 
 /** N winning lines for one member of one combo (public writer, tokens>0). */
-async function seedWins({ combo = COMBO, member, provider, model, n, connectionId = "conn-a" }) {
+async function seedWins({ combo = COMBO, member, provider, model, n, connectionId = "conn-a", requestId, adapter }) {
   for (let i = 0; i < n; i++) {
     requestDetail.saveUsageStats({
       provider, model,
       tokens: { prompt_tokens: 2, completion_tokens: 1 },
       connectionId, apiKey: "client-key", endpoint: "/v1/chat/completions",
-      metaExtra: { combo, member },
+      metaExtra: { combo, member, ...(requestId ? { requestId } : {}), ...(adapter ? { adapter } : {}) },
       silent: true,
     });
   }
@@ -93,12 +93,14 @@ async function seedWins({ combo = COMBO, member, provider, model, n, connectionI
 }
 
 /** N failed attempt lines for one member (public CB2 writer). */
-async function seedFailures({ combo = COMBO, member, provider, model, n, status = 429, connectionId = "conn-a" }) {
+async function seedFailures({ combo = COMBO, member, provider, model, n, status = 429, connectionId = "conn-a", requestId, adapter }) {
   for (let i = 0; i < n; i++) {
     requestDetail.saveComboAttemptFailure({
       comboName: combo, member, provider, model,
       attempt: i + 1, status, connectionId,
       apiKey: "client-key", endpoint: "/v1/chat/completions",
+      ...(requestId ? { requestId } : {}),
+      ...(adapter ? { adapter } : {}),
     });
   }
   await settle();
@@ -353,5 +355,226 @@ describe("CB3 combo-stats — aggregation over the REAL CB2 attribution", () => 
     } finally {
       cb.resetCircuitBreaker(name);
     }
+  });
+
+  it("LOCAL scenario: legacy RESOLVED success rows fold into their CONFIGURED members (node prefixes + built-in aliases)", async () => {
+    const combosRepo = await import("@/lib/db/repos/combosRepo.js");
+    const nodesRepo = await import("@/lib/db/repos/nodesRepo.js");
+    await combosRepo.createCombo({
+      name: "LOCAL",
+      models: ["workhorse/qwen4-35b-a3b", "MS/Qwen/Qwen4-35B-A3B"],
+    });
+    const whNode = await nodesRepo.createProviderNode({ type: "openai-compatible", name: "workhorse", prefix: "workhorse" });
+    const msNode = await nodesRepo.createProviderNode({ type: "openai-compatible", name: "modelscope", prefix: "MS" });
+
+    // Failure lines store the CONFIGURED member (provider column = alias).
+    await seedFailures({
+      combo: "LOCAL", member: "workhorse/qwen4-35b-a3b", provider: "workhorse", model: "qwen4-35b-a3b",
+      n: 2, status: 503,
+    });
+    await seedFailures({
+      combo: "LOCAL", member: "MS/Qwen/Qwen4-35B-A3B", provider: "MS", model: "Qwen/Qwen4-35B-A3B",
+      n: 1, status: 429,
+    });
+    // Legacy success lines store the RESOLVED `${provider}/${model}` (raw node id).
+    await seedWins({
+      combo: "LOCAL", member: `${whNode.id}/qwen4-35b-a3b`, provider: whNode.id, model: "qwen4-35b-a3b", n: 3,
+    });
+    await seedWins({
+      combo: "LOCAL", member: `${msNode.id}/Qwen/Qwen4-35B-A3B`, provider: msNode.id, model: "Qwen/Qwen4-35B-A3B", n: 2,
+    });
+
+    // Built-in alias fold: configured `oc/...` ← resolved `opencode/...`.
+    await combosRepo.createCombo({ name: "alias-stack", models: ["oc/mimo-v2.6-flash-free"] });
+    await seedWins({
+      combo: "alias-stack", member: "opencode/mimo-v2.6-flash-free", provider: "opencode", model: "mimo-v2.6-flash-free", n: 2,
+    });
+    await seedFailures({
+      combo: "alias-stack", member: "oc/mimo-v2.6-flash-free", provider: "opencode", model: "mimo-v2.6-flash-free", n: 1, status: 500,
+    });
+
+    const { body } = await stats({ range: "24h" });
+    const local = body.combos.find((c) => c.combo === "LOCAL");
+    expect(local, "LOCAL combo present").toBeTruthy();
+    expect(local.attempts).toBe(8);
+    expect(local.successes).toBe(5);
+    expect(local.failures).toBe(3);
+    expect(local.members, "one row per configured member, no UUID split rows").toHaveLength(2);
+
+    const byMember = Object.fromEntries(local.members.map((m) => [m.member, m]));
+    const wh = byMember["workhorse/qwen4-35b-a3b"];
+    expect(wh.attempts).toBe(5);
+    expect(wh.successes).toBe(3);
+    expect(wh.failures).toBe(2);
+    expect(wh.lastErrorStatus).toBe("error:503");
+    const ms = byMember["MS/Qwen/Qwen4-35B-A3B"];
+    expect(ms.attempts).toBe(3);
+    expect(ms.successes).toBe(2);
+    expect(ms.failures).toBe(1);
+
+    const alias = body.combos.find((c) => c.combo === "alias-stack");
+    expect(alias.members).toHaveLength(1);
+    expect(alias.members[0].member).toBe("oc/mimo-v2.6-flash-free");
+    expect(alias.members[0].attempts).toBe(3);
+    expect(alias.members[0].successes).toBe(2);
+  });
+
+  it("adapter rows are excluded from the combo entry and listed apart in adapterAttempts (explicit + legacy-inferred)", async () => {
+    const combosRepo = await import("@/lib/db/repos/combosRepo.js");
+    const settingsRepo = await import("@/lib/db/repos/settingsRepo.js");
+    await combosRepo.createCombo({ name: "legacy-adapter-stack", models: [A.member] });
+    await settingsRepo.updateSettings({
+      capacityAdapter: { vision: { enabled: true, models: ["oc/mimo-v2.6-flash-free"] } },
+    });
+
+    const POOL = { member: "oc/mimo-v2.6-flash-free", provider: "opencode", model: "mimo-v2.6-flash-free" };
+    // Explicitly flagged rows (new writers) in the default combo.
+    await seedFailures({ ...POOL, combo: COMBO, n: 2, status: 503, adapter: "vision" });
+    await seedWins({ ...POOL, combo: COMBO, n: 1, adapter: "vision" });
+    await seedWins({ ...A, n: 1 });
+    // Legacy rows (no adapter flag) in a combo that does not configure the pool.
+    await seedFailures({ ...POOL, combo: "legacy-adapter-stack", n: 1, status: 500 });
+    // A resolved-form legacy adapter success folds to the pool model too.
+    await seedWins({
+      combo: "legacy-adapter-stack", member: "opencode/mimo-v2.6-flash-free",
+      provider: "opencode", model: "mimo-v2.6-flash-free", n: 1,
+    });
+
+    const { body } = await stats({ range: "24h" });
+    const main = body.combos.find((c) => c.combo === COMBO);
+    // The combo entry counts ONLY its configured member traffic.
+    expect(main.attempts).toBe(1);
+    expect(main.successes).toBe(1);
+    expect(main.failures).toBe(0);
+    expect(main.successRate).toBe(1);
+    expect(main.members.map((m) => m.member)).toEqual([A.member]);
+    // Adapter rows are reported apart, never feeding the rates above.
+    expect(main.adapterAttempts).toHaveLength(1);
+    const flagged = main.adapterAttempts[0];
+    expect(flagged.adapter).toBe("vision");
+    expect(flagged.member).toBe(POOL.member);
+    expect(flagged.attempts).toBe(3);
+    expect(flagged.successes).toBe(1);
+    expect(flagged.failures).toBe(2);
+    expect(flagged.lastErrorStatus).toBe("error:503");
+    expect(typeof flagged.lastErrorAt).toBe("string");
+
+    const legacy = body.combos.find((c) => c.combo === "legacy-adapter-stack");
+    expect(legacy.members, "inferred adapter rows never surface as members").toEqual([]);
+    expect(legacy.attempts).toBe(0);
+    expect(legacy.successRate).toBeNull();
+    expect(legacy.legacyAttempts, "inferred rows subtracted from legacyAttempts too").toBe(0);
+    expect(legacy.adapterAttempts).toHaveLength(1);
+    const inferred = legacy.adapterAttempts[0];
+    expect(inferred.adapter, "best-effort inference from the current pool").toBe("vision");
+    expect(inferred.member).toBe(POOL.member);
+    expect(inferred.attempts).toBe(2);
+    expect(inferred.successes).toBe(1);
+    expect(inferred.failures).toBe(1);
+    expect(inferred.lastErrorStatus).toBe("error:500");
+  });
+
+  it("request-level rate counts configured lines only: 6 requests x [3 adapter failures + 1 member success]", async () => {
+    const poolMembers = [
+      { member: "oc/mimo-v2.6-flash-free", provider: "opencode", model: "mimo-v2.6-flash-free" },
+      { member: "oc/adapter-b", provider: "opencode", model: "adapter-b" },
+      { member: "oc/adapter-c", provider: "opencode", model: "adapter-c" },
+    ];
+    for (let r = 0; r < 6; r++) {
+      const requestId = `req-${r}`;
+      for (const p of poolMembers) {
+        await seedFailures({ ...p, n: 1, status: 503, requestId, adapter: "vision" });
+      }
+      await seedWins({ ...A, n: 1, requestId });
+    }
+
+    const { body } = await stats({ range: "24h" });
+    const combo = body.combos.find((c) => c.combo === COMBO);
+    // Only the configured member's win lines count now: 6 attempts, all wins.
+    expect(combo.attempts).toBe(6);
+    expect(combo.successes).toBe(6);
+    expect(combo.failures).toBe(0);
+    expect(combo.successRate).toBe(1);
+    expect(combo.requests).toBe(6);
+    expect(combo.requestsSucceeded).toBe(6);
+    expect(combo.requestSuccessRate).toBe(1);
+    expect(combo.legacyAttempts).toBe(0);
+    // The 18 adapter failures live apart, one entry per pool model.
+    expect(combo.adapterAttempts).toHaveLength(3);
+    for (const entry of combo.adapterAttempts) {
+      expect(entry.adapter).toBe("vision");
+      expect(entry.attempts).toBe(6);
+      expect(entry.failures).toBe(6);
+      expect(entry.lastErrorStatus).toBe("error:503");
+    }
+    expect(combo.adapterAttempts.map((e) => e.member).sort()).toEqual(poolMembers.map((p) => p.member).sort());
+  });
+
+  it("LOCAL fixture: 6 requests answered only by adapter models contribute nothing to LOCAL rates", async () => {
+    const combosRepo = await import("@/lib/db/repos/combosRepo.js");
+    await combosRepo.createCombo({
+      name: "LOCAL",
+      models: ["workhorse/qwen4-35b-a3b", "MS/Qwen/Qwen4-35B-A3B"],
+    });
+    const fails = [
+      { member: "oc/mimo-v2.6-flash-free", provider: "opencode", model: "mimo-v2.6-flash-free" },
+      { member: "nvidia/minimaxai/minimax-m3", provider: "nvidia", model: "minimaxai/minimax-m3" },
+      { member: "mmf/mimo-auto", provider: "mmf", model: "mimo-auto" },
+    ];
+    const win = { member: "codex/gpt-5.6-luna-900k", provider: "codex", model: "gpt-5.6-luna-900k" };
+    for (let r = 0; r < 6; r++) {
+      const requestId = `local-req-${r}`;
+      for (const f of fails) {
+        await seedFailures({ combo: "LOCAL", ...f, n: 1, status: 503, requestId, adapter: "vision" });
+      }
+      await seedWins({ combo: "LOCAL", ...win, n: 1, requestId, adapter: "vision" });
+    }
+
+    const { body } = await stats({ range: "24h" });
+    const local = body.combos.find((c) => c.combo === "LOCAL");
+    expect(local, "entry exists (adapterAttempts are carried on it)").toBeTruthy();
+    expect(local.members).toEqual([]);
+    expect(local.attempts).toBe(0);
+    expect(local.successes).toBe(0);
+    expect(local.failures).toBe(0);
+    expect(local.successRate).toBeNull();
+    // The adapter answered every request and no configured member has a
+    // line, so for LOCAL these requests do not exist at all.
+    expect(local.requests).toBe(0);
+    expect(local.requestsSucceeded).toBe(0);
+    expect(local.requestSuccessRate).toBeNull();
+    expect(local.legacyAttempts).toBe(0);
+
+    const byMember = Object.fromEntries(local.adapterAttempts.map((e) => [e.member, e]));
+    expect(Object.keys(byMember).sort()).toEqual([
+      "codex/gpt-5.6-luna-900k", "mmf/mimo-auto", "nvidia/minimaxai/minimax-m3", "oc/mimo-v2.6-flash-free",
+    ].sort());
+    for (const f of fails) {
+      expect(byMember[f.member].attempts).toBe(6);
+      expect(byMember[f.member].failures).toBe(6);
+      expect(byMember[f.member].successes).toBe(0);
+      expect(byMember[f.member].adapter).toBe("vision");
+    }
+    expect(byMember[win.member].attempts).toBe(6);
+    expect(byMember[win.member].successes).toBe(6);
+  });
+
+  it("legacy mix + 499-only request: legacy rows counted apart, 499-only request counts failed", async () => {
+    await seedWins({ ...A, n: 1, requestId: "r-good" });
+    await seedFailures({ ...A, n: 1, status: 499, requestId: "r-499" });
+    // Legacy rows without any requestId.
+    await seedWins({ ...A, n: 2 });
+    await seedFailures({ ...A, n: 1, status: 500 });
+
+    const { body } = await stats({ range: "24h" });
+    const combo = body.combos.find((c) => c.combo === COMBO);
+    expect(combo.attempts).toBe(5);
+    expect(combo.successes).toBe(3);
+    expect(combo.failures).toBe(2);
+    expect(combo.successRate).toBe(0.6);
+    expect(combo.requests).toBe(2);
+    expect(combo.requestsSucceeded).toBe(1);
+    expect(combo.requestSuccessRate).toBe(0.5);
+    expect(combo.legacyAttempts).toBe(3);
   });
 });

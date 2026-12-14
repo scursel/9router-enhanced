@@ -1,3 +1,11 @@
+# v0.6.2-enhanced.2 (2026-12-14)
+
+- **Relatório de sucesso do combo (card em Combos)**:
+  - **Um nome por membro**: a linha de sucesso grava o membro configurado (`workhorse/…`, `MS/…`), igual à de falha, em vez do provedor resolvido (`openai-compatible-chat-<uuid>/…`). No histórico antigo, o agregador junta as linhas resolvidas ao membro configurado (prefixo do `providerNodes` e aliases embutidos como `oc`→`opencode` e `cx`→`codex`), em modo fail-open. Acaba o mesmo modelo aparecendo em duas linhas, com UUID e "Historical route", e o membro configurado com "No attributed attempts".
+  - **Fallback de capacidade fora do combo**: tentativas que o capacity adapter (ex.: visão) adiciona passam a gravar `meta.adapter`. Ficam fora da lista e das taxas do combo e aparecem à parte em `adapterAttempts`; linhas antigas sem a marca são inferidas pelo pool atual, nunca para um membro configurado.
+  - **Taxa por requisição**: cada requisição de combo grava `meta.requestId`, herdado por combos aninhados e gerado também em chamadas fusion. O chip mostra "Requests answered · X%" (requisições com pelo menos uma resposta), e o detalhe por modelo continua contando tentativas ("attempts worked"). Janelas só com tráfego antigo voltam à taxa por tentativa; janelas mistas mostram "partial". Uma requisição cujas únicas linhas são 499 conta como falha.
+  - `CAPABILITY_KEYS` exportado de `capacityAdapter.js`, sem cópia no agregador. Contagens continuam dentro do SQLite (`COUNT(DISTINCT)` com `json_valid`), e falhas de gravação de uso seguem sem afetar a resposta nem o fallback.
+
 # v0.6.2-enhanced.1 (2026-12-13 — upstream v0.6.2 sync)
 
 - **Sincronização upstream `v0.6.2`**: incorporada a release oficial completa (`467e8ed7`, tag `v0.6.2`): provedor ChatGPT (`cgt`/`siwc`) com Responses API, Codex `gpt-6.3-astra`/`[1m]` e CLI `0.177.1`, Cursor AgentService via proxy HTTP/TLS com import de sessão IDE e refresh DPoP, Grok no Cursor, quota do Google AI Plan no Usage, sign-in device do OpenDesign Go com Control Key no card de cota, `MiniMax-M3.1-Flash` (CN), failover Codex pré-commit de até 4 min, onboarding Antigravity sem projeto Cloud Code, chaves Moonshot/Kimi pela plataforma, budget de thinking do Kiro para chamadores OpenAI e preservação UTF-8 multipart no Ollama.
