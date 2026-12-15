@@ -71,7 +71,7 @@ export function createStreamController({ onDisconnect, onError, onFinish, onActi
     handleError: (error) => {
       if (disconnected) return;
       disconnected = true;
-      onFinish?.();
+      onFinish?.(error?.name !== "AbortError");
 
       if (abortTimeout) {
         clearTimeout(abortTimeout);
@@ -140,7 +140,7 @@ export function createDisconnectAwareStream(transformStream, streamController, o
         // Controller already closed = downstream ended; not an upstream error, skip noisy log.
         const msg0 = error?.message || "";
         const isControllerClosed = msg0.includes("already closed") || msg0.includes("Invalid state");
-        if (isControllerClosed) streamController.handleComplete();
+        if (isControllerClosed) streamController.handleDisconnect("downstream_closed");
         else streamController.handleError(error);
         reader.cancel().catch(() => {});
         writer.abort().catch(() => {});

@@ -1,27 +1,9 @@
 import { NextResponse } from "next/server";
-import { getProviderConnectionById, getApiKeys } from "@/lib/localDb";
+import { getProviderConnectionById } from "@/lib/localDb";
 import { getProviderModels, PROVIDER_ID_TO_ALIAS } from "open-sse/config/providerModels.js";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 import { UPDATER_CONFIG } from "@/shared/constants/config";
-import { getConsistentMachineId } from "@/shared/utils/machineId";
-import { pingModelWithFallback } from "@/app/api/models/test/ping";
-
-const CLI_TOKEN_SALT = "9r-cli-auth";
-
-// Same internal-credentials pattern as src/app/api/models/test/ping.js:
-// self-fetches hit /api/* which is deny-by-default once requireLogin=true.
-async function getInternalHeaders() {
-  let apiKey = null;
-  try {
-    const keys = await getApiKeys();
-    apiKey = keys.find((k) => k.isActive !== false)?.key || null;
-  } catch {}
-
-  const headers = { "Content-Type": "application/json" };
-  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-  headers["x-9r-cli-token"] = await getConsistentMachineId(CLI_TOKEN_SALT);
-  return headers;
-}
+import { pingModelWithFallback, getInternalHeaders } from "@/app/api/models/test/ping";
 
 /**
  * POST /api/providers/[id]/test-models

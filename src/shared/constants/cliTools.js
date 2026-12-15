@@ -94,7 +94,8 @@ export const MITM_TOOLS = {
 };
 
 // Send the preference from the configured CLI, not from a gateway-wide setting.
-export const CLAUDE_COMPACT_HEADER = "x-9router-compact-model";
+import { CLAUDE_COMPACT_HEADER } from "open-sse/config/runtimeConfig.js";
+export { CLAUDE_COMPACT_HEADER };
 export const CLAUDE_COMPACT_TRIGGERS = ["auto", "manual", "reactive"];
 const MAX_COMPACT_MODEL_LENGTH = 512;
 

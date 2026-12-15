@@ -6,6 +6,7 @@
   - `ProviderLimits`: adotado `<RefreshCountdown>` isolado sem perder `quotaRequestSeqRef`/`quotaAbortRef`, `connectionsError`, `shouldShowQuotaCard`, `localBalance`/FX, paginação `All` nem a ordenação `sort: "provider"`.
   - `scripts/build-icon-font.mjs`: `EXTRA_ICONS` inclui `folder_shared`, `home` e `work` (usados dinamicamente por `WebLoginButton`) para que o subset nunca perca esses ícones.
   - Mantidos os scripts `precli:pack`/`cutover:verify`/`deploy:remote`/`prepare`, `prepublishOnly`, `dompurify` direto e overrides de segurança, `./open-sse/lib/deepseek-pow-hash.js` no tracing do Next e o fast-path de `translate()` preservando espaços.
+- **Endurecimento pós-auditoria independente (`audit-83281d14`, L1–L6)**: `streamHandler.js` aciona `handleDisconnect("downstream_closed")` no branch `isControllerClosed` (preservando `finalizeOnClientClose` e liberação de slot do semáforo) e propaga erro não-abort para `onFinish` em `chatCore.js` (destacando stalls e resets upstream no `lastErrorProvider` da topologia sem afetar aborts do cliente); `getInternalHeaders` em `ping.js` passa a filtrar também chaves com cota esgotada (`isKeyWithinLimit`), informar `keyName` no probe e ser reutilizado por `api/providers/[id]/test-models/route.js`; `CLAUDE_COMPACT_HEADER` unificado em fonte única (`runtimeConfig.js` reexportado por `cliTools.js`); `patchSetting` em `TokenSaverClient.js` declarado via `useCallback` antes do `useEffect`.
 
 # v0.6.3 (2026-12-15)
 

@@ -31,7 +31,8 @@ vi.mock("@/shared/constants/providers", async (importOriginal) => ({
   isAnthropicCompatibleProvider: mocks.isAnthropicCompatibleProvider,
 }));
 
-vi.mock("@/app/api/models/test/ping", () => ({
+vi.mock("@/app/api/models/test/ping", async (importOriginal) => ({
+  ...(await importOriginal()),
   pingModelByKind: mocks.pingModelByKind,
   pingModelWithFallback: mocks.pingModelWithFallback,
 }));

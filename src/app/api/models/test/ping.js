@@ -1,6 +1,6 @@
-import { getApiKeys } from "@/lib/localDb";
+import * as localDb from "@/lib/localDb";
 import { isRestrictedKeyModelAllowed } from "@/sse/services/keyAccess.js";
-import { isKeyExpired } from "@/shared/utils/keyLimits.js";
+import { isKeyExpired, keyLimitStatus } from "@/shared/utils/keyLimits.js";
 import { resolveProviderId } from "@/shared/constants/providers.js";
 import { getModelMeta } from "open-sse/config/providerModels.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
@@ -103,20 +103,33 @@ function createSilentWavFile() {
   return new Blob([buffer], { type: "audio/wav" });
 }
 
-async function getInternalHeaders(model) {
+async function isKeyWithinLimit(key) {
+  if (!key?.limit || typeof localDb.getApiKeyPeriodUsage !== "function") return true;
+  try {
+    const usage = await localDb.getApiKeyPeriodUsage(key.key, key.limit.reset);
+    return !keyLimitStatus(key, usage).blocked;
+  } catch {
+    return true;
+  }
+}
+
+export async function getInternalHeaders(model) {
   let apiKey = null;
   try {
-    const keys = await getApiKeys();
+    const keys = await localDb.getApiKeys();
     // Prefer an unrestricted key so a dashboard model test is not refused just
     // because the first key happens to be restricted.
     const activeKeys = keys.filter((k) => k.isActive !== false && k.key);
-    const validKeys = activeKeys.filter((k) => !isKeyExpired(k));
-    const pool = validKeys.length ? validKeys : activeKeys;
+    const nonExpired = activeKeys.filter((k) => !isKeyExpired(k));
+    const base = nonExpired.length ? nonExpired : activeKeys;
+    const withinFlags = await Promise.all(base.map(isKeyWithinLimit));
+    const withinLimit = base.filter((_, i) => withinFlags[i]);
+    const pool = withinLimit.length ? withinLimit : base;
     const unrestricted = pool.find((k) => !k.access?.restricted);
     apiKey = (unrestricted || pool[0])?.key || null;
-    if (!unrestricted) {
+    if (!unrestricted && model) {
       for (const key of pool) {
-        if (await isRestrictedKeyModelAllowed({ allow: key.access?.allow || [] }, model)) {
+        if (await isRestrictedKeyModelAllowed({ keyName: key.name || key.id, allow: key.access?.allow || [] }, model)) {
           apiKey = key.key;
           break;
         }

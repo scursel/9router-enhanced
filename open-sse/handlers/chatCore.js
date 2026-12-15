@@ -295,7 +295,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     else if (pendingHandle?.finish) pendingHandle.finish(error);
     else trackPendingRequest(model, provider, connectionId, false, error);
   };
-  const trackDone = () => settlePending();
+  const trackDone = (error = false) => settlePending(Boolean(error));
 
   // Native passthrough: CLI tool and provider are the same ecosystem
   // Skip all translation/normalization — only model and Bearer are swapped
@@ -545,7 +545,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       if (onDisconnect) onDisconnect(reason);
     },
     onError: (error) => {
-      settlePending();
+      settlePending(!clientSignal?.aborted);
       // A stream that dies after the first byte is an UPSTREAM failure, not a
       // client close: chat.js counts it toward the breaker and labels it as
       // such. Only an error caused by the client's own abort keeps the
@@ -556,7 +556,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
         onStreamError(error);
       }
     },
-    onFinish: trackDone,
+    onFinish: (isError = false) => settlePending(Boolean(isError) && !clientSignal?.aborted),
     onActivity: touchPending,
     log, provider, model, reqTag
   });
