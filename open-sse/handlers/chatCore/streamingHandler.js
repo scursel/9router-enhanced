@@ -166,7 +166,10 @@ export function buildOnStreamComplete({ provider, model, connectionId, apiKey, r
       request: extractRequestConfig(body, stream),
       providerRequest: finalBody || translatedBody || null,
       providerResponse: safeContent,
-      response: { content: safeContent, thinking: safeThinking, type: "streaming" },
+      response: {
+        content: safeContent, thinking: safeThinking, type: "streaming",
+        ...(contentObj?.toolDiagnostics && { toolDiagnostics: contentObj.toolDiagnostics }),
+      },
       pxpipe,
       status: "success"
     }, { id: streamDetailId })).catch(err => {
