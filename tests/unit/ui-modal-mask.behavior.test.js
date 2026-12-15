@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from "vitest";
+import { createPortal } from "react-dom";
 import { cleanup, render, screen, fireEvent } from "@testing-library/react";
 import Modal from "@/shared/components/Modal.js";
 import Drawer from "@/shared/components/Drawer.js";
@@ -128,6 +129,43 @@ describe("stacked dialogs (shared scroll lock, topmost-only Escape)", () => {
     await tick();
     rerender(<Stack innerOpen={false} outerOpen={false} />);
     expect(document.body.style.overflow).toBe("");
+  });
+
+  it("portaled sibling stacked modals: Escape closes only the later sibling in document order", async () => {
+    const onFirst = vi.fn();
+    const onSecond = vi.fn();
+    render(
+      <>
+        {createPortal(
+          <Modal isOpen onClose={onFirst} title="First">
+            <p>first</p>
+          </Modal>,
+          document.body,
+        )}
+        {createPortal(
+          <Modal isOpen onClose={onSecond} title="Second">
+            <p>second</p>
+          </Modal>,
+          document.body,
+        )}
+      </>,
+    );
+    await tick();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onSecond).toHaveBeenCalledTimes(1);
+    expect(onFirst).not.toHaveBeenCalled();
+  });
+
+  it("inert modal ignores Escape", async () => {
+    const onClose = vi.fn();
+    render(
+      <Modal isOpen inert onClose={onClose} title="Inert">
+        <p>inert</p>
+      </Modal>,
+    );
+    await tick();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("maskApiKey tolerates non-string values", () => {

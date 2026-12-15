@@ -1,6 +1,9 @@
 import { getApiKeys } from "@/lib/localDb";
+import { isRestrictedKeyModelAllowed } from "@/sse/services/keyAccess.js";
+import { isKeyExpired } from "@/shared/utils/keyLimits.js";
 import { resolveProviderId } from "@/shared/constants/providers.js";
 import { getModelMeta } from "open-sse/config/providerModels.js";
+import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { unwrapClineEnvelope } from "open-sse/shared/clineEnvelope.js";
 import { UPDATER_CONFIG } from "@/shared/constants/config";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
@@ -100,14 +103,25 @@ function createSilentWavFile() {
   return new Blob([buffer], { type: "audio/wav" });
 }
 
-async function getInternalHeaders() {
+async function getInternalHeaders(model) {
   let apiKey = null;
   try {
     const keys = await getApiKeys();
     // Prefer an unrestricted key so a dashboard model test is not refused just
     // because the first key happens to be restricted.
-    const activeKeys = keys.filter((k) => k.isActive !== false);
-    apiKey = (activeKeys.find((k) => !k.access?.restricted) || activeKeys[0])?.key || null;
+    const activeKeys = keys.filter((k) => k.isActive !== false && k.key);
+    const validKeys = activeKeys.filter((k) => !isKeyExpired(k));
+    const pool = validKeys.length ? validKeys : activeKeys;
+    const unrestricted = pool.find((k) => !k.access?.restricted);
+    apiKey = (unrestricted || pool[0])?.key || null;
+    if (!unrestricted) {
+      for (const key of pool) {
+        if (await isRestrictedKeyModelAllowed({ allow: key.access?.allow || [] }, model)) {
+          apiKey = key.key;
+          break;
+        }
+      }
+    }
   } catch {}
 
   const headers = { "Content-Type": "application/json" };
@@ -117,7 +131,9 @@ async function getInternalHeaders() {
 }
 
 export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:${process.env.PORT || UPDATER_CONFIG.appPort}`) {
-  const headers = await getInternalHeaders();
+  // Chat strips the context marker before enforcing key access.
+  const accessModel = kind === "llm" ? stripModelContextMarker(model).model : model;
+  const headers = await getInternalHeaders(accessModel);
   const start = Date.now();
 
   if (kind === "embedding") {

@@ -156,11 +156,13 @@ export const DEFAULT_MIN_TOKENS = 32000;
 
 export const TOKEN_SAVER_HEADER = "x-9router-token-saver";
 export const RESPONSES_COMMENTARY_HEADER = "x-9router-responses-commentary";
+export const CLAUDE_COMPACT_HEADER = "x-9router-compact-model";
 
 // Internal 9Router client control headers: consumed locally, never forwarded upstream.
 export const INTERNAL_CLIENT_HEADERS = new Set([
   TOKEN_SAVER_HEADER,
   RESPONSES_COMMENTARY_HEADER,
+  CLAUDE_COMPACT_HEADER,
 ]);
 
 export function isInternalClientHeader(name) {

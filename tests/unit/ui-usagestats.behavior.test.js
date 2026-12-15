@@ -129,6 +129,7 @@ function stubNetwork() {
     return { ok: false, json: async () => null };
   }));
   vi.stubGlobal("EventSource", class {
+    addEventListener() {}
     close() {}
   });
 }

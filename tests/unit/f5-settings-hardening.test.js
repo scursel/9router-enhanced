@@ -95,3 +95,47 @@ describe("PATCH /api/settings — explicit empty newPassword is a 400 (B8)", () 
     expect(db.updateSettings).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("PATCH /api/settings — customPromptConfig and legacy customPrompt validation", () => {
+  it("rejects duplicate preset names (case-insensitive)", async () => {
+    const result = await patch({
+      customPromptConfig: {
+        active: "Default",
+        presets: [
+          { name: "Default", system: "a", pairs: [] },
+          { name: "default", system: "b", pairs: [] },
+        ],
+      },
+    });
+    expect(result.status).toBe(400);
+    expect(db.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("rejects incomplete few-shot pairs", async () => {
+    const result = await patch({
+      customPromptConfig: {
+        active: "Default",
+        presets: [{ name: "Default", system: "", pairs: [{ user: "hi", assistant: "   " }] }],
+      },
+    });
+    expect(result.status).toBe(400);
+    expect(db.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("rejects an active preset that does not match any preset name", async () => {
+    const result = await patch({
+      customPromptConfig: {
+        active: "Missing",
+        presets: [{ name: "Default", system: "hi", pairs: [] }],
+      },
+    });
+    expect(result.status).toBe(400);
+    expect(db.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("rejects legacy customPrompt larger than 1 MB", async () => {
+    const result = await patch({ customPrompt: "a".repeat(1024 * 1024 + 1) });
+    expect(result.status).toBe(400);
+    expect(db.updateSettings).not.toHaveBeenCalled();
+  });
+});

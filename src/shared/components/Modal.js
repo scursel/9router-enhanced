@@ -44,7 +44,7 @@ export function useDialogBehavior({ isOpen, onClose, panelRef }) {
       if (!a.panel || !b.panel) return false;
       if (b.panel.contains(a.panel)) return true;
       if (a.panel.contains(b.panel)) return false;
-      return !!(a.panel.compareDocumentPosition(b.panel) & 4); // DOCUMENT_POSITION_PRECEDING
+      return !!(a.panel.compareDocumentPosition(b.panel) & 2); // DOCUMENT_POSITION_PRECEDING
     };
     const isTopmost = () => !dialogStack.some((other) => other !== entry && isAbove(other, entry));
 
@@ -52,7 +52,10 @@ export function useDialogBehavior({ isOpen, onClose, panelRef }) {
     const getFocusable = () => Array.from(panel?.querySelectorAll(selector) || [])
       .filter((el) => el.getClientRects().length > 0);
 
+    const isInert = () => Boolean(panel?.inert || panel?.hasAttribute?.("inert"));
+
     const focusFirst = () => {
+      if (isInert()) return;
       if (!isTopmost()) return;
       const first = getFocusable()[0];
       if (first) first.focus();
@@ -61,6 +64,8 @@ export function useDialogBehavior({ isOpen, onClose, panelRef }) {
     const timer = window.setTimeout(focusFirst, 0);
 
     const handleKeyDown = (event) => {
+      // A nested picker/confirmation owns Escape and Tab until it closes.
+      if (isInert()) return;
       if (!isTopmost()) return;
       if (event.key === "Escape") {
         event.preventDefault();
@@ -115,6 +120,7 @@ export default function Modal({
   size = "md",
   closeOnOverlay = true,
   showTrafficLights = true,
+  inert = false,
   className,
 }) {
   const panelRef = useRef(null);
@@ -142,6 +148,7 @@ export default function Modal({
       <div
         ref={panelRef}
         role="dialog"
+        inert={inert}
         aria-modal="true"
         aria-label={title || "Dialog"}
         tabIndex={-1}

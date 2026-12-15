@@ -148,7 +148,7 @@ function raceClientAbort(promise, signal) {
   });
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, onStreamError, onStreamComplete: onStreamCompleteCb, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, usageEventId, comboName, comboMember = null, comboAdapter = null, comboRequestId = null, clientSignal = null, skipUpstreamRetry = false, streamReadinessTimeoutMs = STREAM_FIRST_CHUNK_TIMEOUT_MS }) {
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, onStreamError, onStreamComplete: onStreamCompleteCb, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, customPromptPairs, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, usageEventId, comboName, comboMember = null, comboAdapter = null, comboRequestId = null, clientSignal = null, skipUpstreamRetry = false, streamReadinessTimeoutMs = STREAM_FIRST_CHUNK_TIMEOUT_MS }) {
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
   // Stable per-session color so all lines of one CLI conversation share a tag
@@ -275,12 +275,15 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // old −1 there was stealing a live request's tally (T1.1 §M7).
   let pendingBegun = false;
   let pendingSettled = false;
+  let pendingHandle = null;
   const beginPending = () => {
     if (pendingBegun) return;
     pendingBegun = true;
-    if (pendingGuard) pendingGuard.beginPendingGuard(reqLogger, model, provider, connectionId);
-    else trackPendingRequest(model, provider, connectionId, true);
+    pendingHandle = pendingGuard
+      ? pendingGuard.beginPendingGuard(reqLogger, model, provider, connectionId)
+      : trackPendingRequest(model, provider, connectionId, true);
   };
+  const touchPending = () => pendingHandle?.touch?.();
   const settlePending = (error = false) => {
     if (pendingSettled) return;
     // Never-begun → never decrement. The lone +1 lives in beginPending(); a −1
@@ -289,8 +292,10 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     if (!pendingBegun) return;
     pendingSettled = true;
     if (pendingGuard) pendingGuard.settlePendingGuard(reqLogger, error);
+    else if (pendingHandle?.finish) pendingHandle.finish(error);
     else trackPendingRequest(model, provider, connectionId, false, error);
   };
+  const trackDone = () => settlePending();
 
   // Native passthrough: CLI tool and provider are the same ecosystem
   // Skip all translation/normalization — only model and Bearer are swapped
@@ -476,9 +481,18 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     xf.push(`PONYTAIL:${ponytailLevel}`);
   }
 
-  // Custom prompt: user-authored instruction, independent of the savers above
-  if (customPromptEnabled && injectCustomPrompt(translatedBody, finalFormat, customPrompt)) {
-    xf.push(`CUSTOMPROMPT:${customPrompt.trim().length}c`);
+  // Keep examples out of the original request, session detection and compression.
+  if (customPromptEnabled) {
+    const pairs = body.previous_response_id || body.conversation ? null : customPromptPairs;
+    const originalInput = translatedBody.input;
+    if (injectCustomPrompt(translatedBody, finalFormat, customPrompt, pairs)) {
+      xf.push(`CUSTOMPROMPT:${customPrompt?.trim().length || 0}c${pairs?.length ? `+${pairs.length}pairs` : ""}`);
+      // Codex derives its cache key from the first assistant turn unless given the original session.
+      if (provider === "codex" && pairs?.length && originalInput !== translatedBody.input &&
+          !translatedBody.prompt_cache_key && sessionSeed && sessionSeed !== connectionId) {
+        translatedBody.prompt_cache_key = sessionSeed;
+      }
+    }
   }
 
   // PXPIPE: image bulky context (Claude-format bodies only), last saver before dispatch
@@ -542,6 +556,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
         onStreamError(error);
       }
     },
+    onFinish: trackDone,
+    onActivity: touchPending,
     log, provider, model, reqTag
   });
 
@@ -751,7 +767,8 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // Provider returned error
   if (!providerResponse.ok) {
-    const { statusCode, message, resetsAtMs } = await parseUpstreamError(providerResponse, executor);
+    const { statusCode, message, resetsAtMs } = await parseUpstreamError(providerResponse, executor)
+      .finally(() => settlePending(true));
     // T3.2/RB: upstream 404 == model_not_found (config/errorConfig.js maps the
     // status; this block only ever sees the provider's own response, never a
     // local-route 404). The account may have gained/lost this model since the
@@ -783,7 +800,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   }
   const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log, usageEventId: attemptUsageEventId, clientTool, routeResponsesCommentaryToReasoning };
   const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });
-  const trackDone = () => settlePending();
+  touchPending();
 
   // Provider forced streaming but client wants JSON. The Responses wire always
   // streams upstream (openaiToOpenAIResponsesRequest pins stream:true), so a
@@ -831,7 +848,16 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     usageOnStreamComplete(contentObj, usage, ttftAt);
     onStreamCompleteCb?.(contentObj, usage, ttftAt);
   };
-  return handleStreamingResponse({ ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent, reqLogger, toolNameMap, customToolNames, streamController, onStreamComplete, streamDetailId, credentials });
+  try {
+    return await handleStreamingResponse({
+      ...sharedCtx, providerResponse, sourceFormat, targetFormat: providerResponseFormat, userAgent,
+      reqLogger, toolNameMap, customToolNames, streamController, streamDetailId, credentials,
+      onStreamComplete, onTerminal: trackDone,
+    });
+  } catch (error) {
+    settlePending(true);
+    throw error;
+  }
 }
 
 export function isTokenExpiringSoon(expiresAt, bufferMs = 5 * 60 * 1000) {

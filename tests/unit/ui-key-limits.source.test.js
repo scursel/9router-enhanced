@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 
 const root = new URL("../../", import.meta.url);
 const page = readFileSync(new URL("src/app/(dashboard)/dashboard/endpoint/EndpointPageClient.js", root), "utf8");
+const draft = readFileSync(new URL("src/app/(dashboard)/dashboard/endpoint/components/keyAccessDraft.js", root), "utf8");
 const segmented = readFileSync(new URL("src/shared/components/SegmentedControl.js", root), "utf8");
 
 describe("Endpoint key-limits UI wiring (source)", () => {
@@ -18,7 +19,8 @@ describe("Endpoint key-limits UI wiring (source)", () => {
   it("edit modal edits name + note + limits and saves them", () => {
     expect(page).toContain('title="Edit API Key"');
     expect(page).toContain('<KeyLimitFields idPrefix="edit-key"');
-    expect(page).toContain("note: editNote.trim()");
+    expect(page).toContain("keyEditPatch(editKey,");
+    expect(draft).toContain("note.trim()");
     expect(page).toContain("limitPayloadFromForm(editLimits)");
     expect(page).toContain("onClick={() => handleEditKey(key)}");
   });

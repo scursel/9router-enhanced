@@ -36,9 +36,10 @@ const sharedEncoder = new TextEncoder();
 const pendingGuards = new WeakMap();
 
 export function beginPendingGuard(token, model, provider, connectionId) {
-  if (!token || typeof token !== "object" || pendingGuards.has(token)) return;
-  pendingGuards.set(token, { model, provider, connectionId, settled: false });
-  trackPendingRequest(model, provider, connectionId, true);
+  if (!token || typeof token !== "object" || pendingGuards.has(token)) return null;
+  const handle = trackPendingRequest(model, provider, connectionId, true);
+  pendingGuards.set(token, { model, provider, connectionId, handle, settled: false });
+  return handle;
 }
 
 export function settlePendingGuard(token, error = false) {
@@ -47,7 +48,8 @@ export function settlePendingGuard(token, error = false) {
   if (!guard) return false; // never began → never emit an unpaired −1
   if (guard.settled) return true;
   guard.settled = true;
-  trackPendingRequest(guard.model, guard.provider, guard.connectionId, false, error);
+  if (guard.handle?.finish) guard.handle.finish(error);
+  else trackPendingRequest(guard.model, guard.provider, guard.connectionId, false, error);
   return true;
 }
 
@@ -68,6 +70,7 @@ const STREAM_MODE = {
 // client's terminal event forever when the upstream stalls with no usage trailer
 // and no [DONE].
 const PENDING_COMPLETION_FLUSH_MS = 3000;
+const CLAUDE_MESSAGE_STOP = "message_stop";
 
 /**
  * Create unified SSE transform stream
@@ -96,6 +99,7 @@ export function createSSEStream(options = {}) {
     connectionId = null,
     body = null,
     onStreamComplete = null,
+    onTerminal = null,
     apiKey = null,
     credentials = null,
     routeResponsesCommentaryToReasoning = false,
@@ -171,6 +175,7 @@ export function createSSEStream(options = {}) {
     if (completionFlushTimer) { clearTimeout(completionFlushTimer); completionFlushTimer = null; }
     if (finalized) return;
     finalized = true;
+    onTerminal?.();
 
     const isPassthrough = mode === STREAM_MODE.PASSTHROUGH;
     let finalUsage = isPassthrough ? usage : state?.usage;
@@ -269,7 +274,10 @@ export function createSSEStream(options = {}) {
           let isFinishChunk = false;
 
           // Upstream already sent the sentinel; flush() must not append a second one.
-          if (trimmed.startsWith("data:") && trimmed.slice(5).trim() === "[DONE]") streamDoneSent = true;
+          if (trimmed.startsWith("data:") && trimmed.slice(5).trim() === "[DONE]") {
+            streamDoneSent = true;
+            onTerminal?.();
+          }
 
           if (trimmed.startsWith("data:") && trimmed.slice(5).trim() !== "[DONE]") {
             try {
@@ -370,6 +378,7 @@ export function createSSEStream(options = {}) {
                 usage = mergeUsage(usage, extracted);
               }
 
+              if (parsed?.type === CLAUDE_MESSAGE_STOP) onTerminal?.();
               responsesTerminal = isOpenAIResponsesTerminalEvent(currentOpenAIResponsesEvent, parsed);
 
               isFinishChunk = !!parsed.choices?.[0]?.finish_reason;
@@ -434,6 +443,9 @@ export function createSSEStream(options = {}) {
         if (isOpenAIResponsesStream && isOpenAIResponsesTerminalEvent(openAIResponsesEventName, parsed)) {
           openAIResponsesTerminalSeen = true;
         }
+
+        // Stop the activity indicator without closing the transport or finalizing usage early.
+        if (parsed.done || parsed.type === CLAUDE_MESSAGE_STOP || openAIResponsesTerminalSeen) onTerminal?.();
 
         // For Ollama: done=true is the final chunk with finish_reason/usage, must translate
         // For other formats: done=true is the [DONE] sentinel, skip
@@ -549,6 +561,10 @@ export function createSSEStream(options = {}) {
             const output = formatSSE(item, sourceFormat);
             reqLogger?.appendConvertedChunk?.(output);
             controller.enqueue(sharedEncoder.encode(output));
+            if (item.type === CLAUDE_MESSAGE_STOP ||
+                (sourceFormat === FORMATS.OPENAI_RESPONSES && isOpenAIResponsesTerminalEvent(item.event, item.data ?? item))) {
+              onTerminal?.();
+            }
             sseEmittedCount++;
             if (state.finishReason && (item.type === "message_delta" || item.choices?.[0]?.finish_reason)) {
               finishForwarded = true;
@@ -572,11 +588,12 @@ export function createSSEStream(options = {}) {
     flush(controller) {
       const evtSummary = Object.entries(eventTypeCounts).map(([k, v]) => `${k}=${v}`).join(",") || "none";
       dbg("SSE", `flush | provider=${provider} | model=${model} | recvLines=${sseLineCount} | emitted=${sseEmittedCount} | events=[${evtSummary}]`);
-      // F27/RM7: settle through the per-request guard when chatCore began one —
-      // this flush and chatCore's onDisconnect/onError race (flush ran, reader
-      // still draining); the guard makes exactly ONE −1 win. Unguarded streams
-      // (standalone open-sse consumers) keep the legacy raw decrement.
-      if (hasPendingGuard(reqLogger)) settlePendingGuard(reqLogger);
+      // F27/RM7: settle through onTerminal or the per-request guard when chatCore
+      // began one — flush and chatCore's onDisconnect/onError race; the guard makes
+      // exactly ONE −1 win. Unguarded streams (standalone open-sse consumers) keep
+      // the legacy raw decrement.
+      if (onTerminal) onTerminal();
+      else if (hasPendingGuard(reqLogger)) settlePendingGuard(reqLogger);
       else trackPendingRequest(model, provider, connectionId, false);
       try {
         const remaining = decoder.decode();
@@ -757,6 +774,8 @@ export function createSSEStream(options = {}) {
 }
 
 export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider = null, reqLogger = null, toolNameMap = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, customToolNames = null, credentials = null, extraOptions = null) {
+  const onTerminal = typeof extraOptions === "function" ? extraOptions : (extraOptions?.onTerminal ?? null);
+  const routeResponsesCommentaryToReasoning = extraOptions?.routeResponsesCommentaryToReasoning === true;
   return createSSEStream({
     mode: STREAM_MODE.TRANSLATE,
     targetFormat,
@@ -769,13 +788,14 @@ export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, p
     connectionId,
     body,
     onStreamComplete,
+    onTerminal,
     apiKey,
     credentials,
-    routeResponsesCommentaryToReasoning: extraOptions?.routeResponsesCommentaryToReasoning === true,
+    routeResponsesCommentaryToReasoning,
   });
 }
 
-export function createPassthroughStreamWithLogger(provider = null, reqLogger = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, toolNameMap = null) {
+export function createPassthroughStreamWithLogger(provider = null, reqLogger = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, toolNameMap = null, onTerminal = null) {
   return createSSEStream({
     mode: STREAM_MODE.PASSTHROUGH,
     provider,
@@ -785,6 +805,7 @@ export function createPassthroughStreamWithLogger(provider = null, reqLogger = n
     connectionId,
     body,
     onStreamComplete,
+    onTerminal,
     apiKey
   });
 }

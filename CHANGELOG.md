@@ -1,3 +1,31 @@
+# v0.6.3-enhanced.1 (2026-12-15 — upstream v0.6.3 sync)
+
+- **Sincronização upstream `v0.6.3`**: incorporada a release oficial completa (`44e0aa4f`, tag `v0.6.3`): presets nomeados no Token Saver (system prompt + conversas de exemplo com pré-pendência multi-formato e compatibilidade retroativa), opção Compact Model na configuração CLI do Claude Code (com validação e controle de acesso por API key), editor unificado de API keys (switch único pause/resume, resumo de escopo e modal aninhado de modelos), remoção da camada ambiente pesada no dashboard, fonte Material Symbols em subset, carregamento adiado do Google Analytics, batching de SSE/rAF e relógio compartilhado na página de Usage, dimensões persistidas no Provider Topology, ordenação correta de grupos e colunas de custo em `UsageTable`, seleção de chave compatível no teste de modelos, contagem dual-auth nos cards de provedor e versão `1.96.1` no header `x-command-code-version`.
+- **Decisões fork vs. upstream e preservação de melhorias**:
+  - `UsageStats`/`UsageTable`/`usageGrouping`: adotados `periodStats`/`liveStats`, batching rAF de SSE com evento `activity`, relógio compartilhado `TimeAgo`, skeletons, `memo()` nos gráficos/tabelas e `buildUsageGroups` (com `USAGE_VALUE_COLUMNS` corrigindo a ordenação de Input/Output em Costs); preservadas as visões `provider` e `combo` (incluindo `successRate` por combo e casos `provider`/`comboName` em `getGroupKey`), `useSyncExternalStore` em `UsageTable`, traduções e acessibilidade do fork.
+  - `ProviderLimits`: adotado `<RefreshCountdown>` isolado sem perder `quotaRequestSeqRef`/`quotaAbortRef`, `connectionsError`, `shouldShowQuotaCard`, `localBalance`/FX, paginação `All` nem a ordenação `sort: "provider"`.
+  - `scripts/build-icon-font.mjs`: `EXTRA_ICONS` inclui `folder_shared`, `home` e `work` (usados dinamicamente por `WebLoginButton`) para que o subset nunca perca esses ícones.
+  - Mantidos os scripts `precli:pack`/`cutover:verify`/`deploy:remote`/`prepare`, `prepublishOnly`, `dompurify` direto e overrides de segurança, `./open-sse/lib/deepseek-pow-hash.js` no tracing do Next e o fast-path de `translate()` preservando espaços.
+
+# v0.6.3 (2026-12-15)
+
+## Features
+- **Token Saver**: replace the single custom prompt with named presets that each hold a system prompt and example user/assistant conversations, managed and validated from the dashboard; the active preset's examples are prepended before the original messages across Messages, Responses, Chat Completions, Gemini, Kiro and Command Code request shapes (skipped when a conversation starts with tool output), and legacy single-prompt settings stay compatible.
+- **Claude**: add a Compact Model option to the Claude Code CLI setup — compaction requests marked by Claude Code route to that model, the gateway validates it and enforces API key access for both the chat and compact targets, strips the private header before forwarding, and restores the previous Claude settings when the option is cleared.
+- **API keys**: simplify the endpoint key editor — one pause/resume switch per key, a model-scope summary in the key list that opens the editor, and model access, usage limits and expiry saved together in one dialog with only changed fields sent; the model picker opens as a nested dialog so the editor keeps its state. (thanks @miqonee, #6114)
+
+## Fixes
+- **Dashboard rendering**: drop the full-screen ambient layer — three viewport-sized `blur(72px)` blobs with `will-change: transform` plus a `soft-light` noise overlay kept the GPU process busy on every page (hundreds of percent, under 10 FPS while moving the mouse) even when idle and with reduced motion/transparency; the static stage gradients remain, the poster-light layer stops animating, and `prefers-reduced-transparency` flattens its blend pass. (thanks @jerviscui, #6095)
+- **Dashboard loading**: ship a subset Material Symbols icon font instead of the full 3.8 MB font, defer Google Analytics until the browser is idle, keep provider registry data out of lightweight config imports, import the dashboard layout directly, stop preloading Usage charts on every dashboard page, and skip runtime i18n DOM scanning on English while caching locale files.
+- **Usage performance**: simplify topology effects and particle count with reduced-motion support, batch live SSE updates so period tables/charts recompute only when their data changes, share one relative-time clock, and isolate the Quota auto-refresh countdown.
+- **Dashboard visuals**: replace the animated landing background with static gradients, remove the navigation backdrop blur, drop the scrim backdrop blur and use a fade for modals, and remove the full-viewport light-theme blend layer.
+- **Usage**: sync live topology connections with chat requests — track concurrent requests independently, publish activity separately from batched usage stats, clear a connection as soon as its stream reaches a terminal event without dropping long-running streams, and keep in-flight requests alive with a 15-minute idle timeout.
+- **Usage**: keep provider topology nodes and edges visible during live activity updates — persist the node dimensions React Flow reports and force a DOM re-measure for any node still unmeasured after 250 ms. (thanks @minhtan143, #6092)
+- **Usage**: sort grouped rows by their displayed totals (cost, tokens, requests, last used) instead of the first detail row, sort the grouping column by its displayed name, and sort the Costs view Input and Output headers by the allocated cost fields. (thanks @kalaso, #6103)
+- **Models**: when every active API key is restricted, model tests select a key whose allow list matches the requested model (including the chat context marker), and test errors show under compatible-provider model rows. (thanks @mj10612, #6109)
+- **Providers**: count OAuth connections on API Key provider cards for dual-auth providers such as OpenDesign Go and OpenCode Go/Zen so card stats, status filters and toggles match the detail page. (thanks @hafizhlf, #6112)
+- **Command Code**: send CLI version 1.96.1 in the `x-command-code-version` identity header so requests pass the upstream version gate. (thanks @shroomgaze, #6107)
+
 # v0.6.2-enhanced.2 (2026-12-14)
 
 - **Relatório de sucesso do combo (card em Combos)**:

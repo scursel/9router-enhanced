@@ -71,7 +71,7 @@ describe("Command Code WebSearch (/v1/search caller + normalizer)", () => {
       "Content-Type": "application/json",
       Authorization: "Bearer user_secret_key",
       "User-Agent": "cli",
-      "x-command-code-version": "1.88.5",
+      "x-command-code-version": "1.96.1",
       "x-cli-environment": "production",
     });
     expect(JSON.parse(req.init.body)).toEqual({
@@ -134,7 +134,7 @@ describe("Command Code WebFetch (/v1/web/fetch handler)", () => {
       "Content-Type": "application/json",
       Authorization: "Bearer user_fetch_key",
       "User-Agent": "cli",
-      "x-command-code-version": "1.88.5",
+      "x-command-code-version": "1.96.1",
       "x-cli-environment": "production",
     });
     expect(JSON.parse(init.body)).toEqual({ url: "https://example.com/article" });
@@ -218,7 +218,7 @@ describe("Command Code System One — JEV 1.14 (/v1/systemone)", () => {
       "Content-Type": "application/json",
       Authorization: "Bearer user_jev_key",
       "User-Agent": "cli",
-      "x-command-code-version": "1.88.5",
+      "x-command-code-version": "1.96.1",
       "x-cli-environment": "production",
     });
     expect(init.headers["x-opencode-session"]).toBeUndefined();

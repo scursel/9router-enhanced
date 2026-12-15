@@ -17,6 +17,7 @@ vi.mock("@/lib/usageDb", async () => {
     statsEmitter: new EventEmitter(),
     getUsageStats: vi.fn(async () => ({ totalRequests: 7, totalTokens: 100 })),
     getActiveRequests: vi.fn(async () => ({ activeRequests: [], recentRequests: [], errorProvider: null })),
+    getActiveProviders: vi.fn(() => []),
   };
 });
 
@@ -67,14 +68,16 @@ async function openStream() {
 }
 
 describe("GET /api/usage/stream — keepalive failure must unregister statsEmitter listeners (B1)", () => {
-  it("removes update+pending listeners when the keepalive enqueue throws (no cancel)", async () => {
+  it("removes update+pending+activity listeners when the keepalive enqueue throws (no cancel)", async () => {
     const before = {
       update: usageDb.statsEmitter.listenerCount("update"),
       pending: usageDb.statsEmitter.listenerCount("pending"),
+      activity: usageDb.statsEmitter.listenerCount("activity"),
     };
     await openStream();
     expect(usageDb.statsEmitter.listenerCount("update")).toBe(before.update + 1);
     expect(usageDb.statsEmitter.listenerCount("pending")).toBe(before.pending + 1);
+    expect(usageDb.statsEmitter.listenerCount("activity")).toBe(before.activity + 1);
 
     // Socket dies: next keepalive enqueue throws. cancel() is NEVER called here.
     broken = true;
@@ -82,6 +85,7 @@ describe("GET /api/usage/stream — keepalive failure must unregister statsEmitt
 
     expect(usageDb.statsEmitter.listenerCount("update")).toBe(before.update);
     expect(usageDb.statsEmitter.listenerCount("pending")).toBe(before.pending);
+    expect(usageDb.statsEmitter.listenerCount("activity")).toBe(before.activity);
   });
 
   it("two orphaned clients leave zero listeners behind", async () => {
@@ -110,10 +114,12 @@ describe("GET /api/usage/stream — keepalive failure must unregister statsEmitt
     const before = {
       update: usageDb.statsEmitter.listenerCount("update"),
       pending: usageDb.statsEmitter.listenerCount("pending"),
+      activity: usageDb.statsEmitter.listenerCount("activity"),
     };
     await openStream();
     source.cancel();
     expect(usageDb.statsEmitter.listenerCount("update")).toBe(before.update);
     expect(usageDb.statsEmitter.listenerCount("pending")).toBe(before.pending);
+    expect(usageDb.statsEmitter.listenerCount("activity")).toBe(before.activity);
   });
 });

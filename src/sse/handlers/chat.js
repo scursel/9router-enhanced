@@ -48,6 +48,28 @@ import {
 } from "open-sse/utils/circuitBreaker.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
+import { detectClientTool } from "open-sse/utils/clientDetector.js";
+import { CLAUDE_COMPACT_HEADER, CLAUDE_COMPACT_TRIGGERS, isValidClaudeCompactModel } from "@/shared/constants/cliTools.js";
+
+function getHeaderCI(headers, name) {
+  if (!headers || typeof headers !== "object") return undefined;
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target) return v;
+  }
+  return undefined;
+}
+
+function getClaudeCompactModel({ headers, endpoint }, body) {
+  const model = getHeaderCI(headers, CLAUDE_COMPACT_HEADER);
+  if (!model || !isValidClaudeCompactModel(model)) return null;
+  if (!/^\/(?:api\/)?v1\/(?:v1\/)?messages\/?$/.test(endpoint)) return null;
+  if (detectClientTool(headers, body) !== "claude") return null;
+  if (!CLAUDE_COMPACT_TRIGGERS.includes(getHeaderCI(headers, "x-claude-code-compaction"))) return null;
+  const requestClass = getHeaderCI(headers, "x-claude-code-request-class");
+  if (requestClass && requestClass !== "compaction") return null;
+  return model.trim();
+}
 
 // Concurrency-gate budgets (the gate itself is open-sse/services/accountSemaphore.js).
 //
@@ -125,9 +147,18 @@ export async function handleChat(request, clientRawRequest = null) {
   // Claude Code marks a 1M-context request as `<model>[1m]`; the marker matches
   // no combo, alias or provider/model pair, so it must not reach resolution.
   // The capability travels in the anthropic-beta header (see selectAnthropicBeta).
-  const { model: modelStr, contextMarker } = stripModelContextMarker(body.model);
-  if (contextMarker) body.model = modelStr;
+  const { model: originalModel, contextMarker: originalMarker } = stripModelContextMarker(body.model);
+  if (originalMarker) body.model = originalModel;
 
+  const compactModel = getClaudeCompactModel(clientRawRequest, body);
+  // This per-client preference is private to the gateway, including on normal turns.
+  if (clientRawRequest.headers && getHeaderCI(clientRawRequest.headers, CLAUDE_COMPACT_HEADER) !== undefined) {
+    const target = CLAUDE_COMPACT_HEADER.toLowerCase();
+    const headers = Object.fromEntries(
+      Object.entries(clientRawRequest.headers).filter(([k]) => k.toLowerCase() !== target)
+    );
+    clientRawRequest = { ...clientRawRequest, headers };
+  }
   const session = resolveSessionIdentity({ headers: clientRawRequest?.headers, body });
   const sessionId = session?.sessionId || null;
 
@@ -163,17 +194,24 @@ export async function handleChat(request, clientRawRequest = null) {
     }
   }
 
-  if (!modelStr) {
+  if (!originalModel) {
     log.warn("CHAT", "Missing model");
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Missing model");
   }
 
-  // Per-key access control: a restricted key may call only its listed combos and
-  // models. Checked once on the requested target, before bypass, combo expansion
-  // and any credential lookup; an allowed combo grants the members it routes to.
+  // Both targets must be authorized before bypass, combo expansion or credential lookup.
   const keyAccess = await getKeyAccessContext(request);
-  const keyAccessDenied = await enforceKeyAccess(keyAccess, modelStr);
+  const keyAccessDenied = await enforceKeyAccess(keyAccess, originalModel);
   if (keyAccessDenied) return keyAccessDenied;
+
+  const { model: modelStr, contextMarker } = compactModel
+    ? stripModelContextMarker(compactModel)
+    : { model: originalModel, contextMarker: originalMarker };
+  if (modelStr !== originalModel) {
+    const compactDenied = await enforceKeyAccess(keyAccess, modelStr);
+    if (compactDenied) return compactDenied;
+    body.model = modelStr;
+  }
 
   // Bypass naming/warmup requests before combo rotation to avoid wasting rotation slots
   const userAgent = request?.headers?.get("user-agent") || "";
@@ -598,6 +636,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     try {
       // Use shared chatCore
       const chatSettings = await getSettings();
+      const { active, presets } = chatSettings.customPromptConfig || {};
+      const promptPreset = chatSettings.customPromptEnabled && presets?.find(p => p.name === active);
       // Past the breaker/capacity gates: this attempt really is a call.
       if (attemptUsage) {
         attemptUsage.reachedUpstream = true;
@@ -627,7 +667,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         ponytailEnabled: !!chatSettings.ponytailEnabled,
         ponytailLevel: chatSettings.ponytailLevel || "full",
         customPromptEnabled: !!chatSettings.customPromptEnabled,
-        customPrompt: chatSettings.customPrompt || "",
+        customPrompt: promptPreset?.system ?? chatSettings.customPrompt ?? "",
+        customPromptPairs: promptPreset?.pairs,
         reaAllowEnabled: chatSettings.reaAllowEnabled === true,
         pxpipeEnabled: !!chatSettings.pxpipeEnabled,
         pxpipeMinChars: chatSettings.pxpipeMinChars,

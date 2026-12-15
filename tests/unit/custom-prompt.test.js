@@ -59,4 +59,62 @@ describe("injectCustomPrompt", () => {
     injectCustomPrompt(body, FORMATS.OPENAI_RESPONSES, "MY PROMPT");
     expect(body.instructions).toBe(`hello${SEP}MY PROMPT`);
   });
+
+  it("prepends few-shot pairs across OpenAI, Gemini, and Responses formats", () => {
+    const pairs = [{ user: "u1", assistant: "a1" }];
+
+    const openai = {
+      messages: [
+        { role: ROLE.SYSTEM, content: "sys" },
+        { role: ROLE.USER, content: "real" },
+      ],
+    };
+    expect(injectCustomPrompt(openai, FORMATS.OPENAI, "", pairs)).toBe(true);
+    expect(openai.messages.map((m) => [m.role, m.content])).toEqual([
+      [ROLE.SYSTEM, "sys"],
+      [ROLE.USER, "u1"],
+      [ROLE.ASSISTANT, "a1"],
+      [ROLE.USER, "real"],
+    ]);
+
+    const gemini = { contents: [{ role: ROLE.USER, parts: [{ text: "real" }] }] };
+    expect(injectCustomPrompt(gemini, FORMATS.GEMINI, "", pairs)).toBe(true);
+    expect(gemini.contents).toEqual([
+      { role: ROLE.USER, parts: [{ text: "u1" }] },
+      { role: "model", parts: [{ text: "a1" }] },
+      { role: ROLE.USER, parts: [{ text: "real" }] },
+    ]);
+
+    const responses = { input: "real" };
+    expect(injectCustomPrompt(responses, FORMATS.OPENAI_RESPONSES, "", pairs)).toBe(true);
+    expect(responses.input).toHaveLength(3);
+    expect(responses.input[0].role).toBe(ROLE.USER);
+    expect(responses.input[1].role).toBe(ROLE.ASSISTANT);
+    expect(responses.input[2].role).toBe(ROLE.USER);
+  });
+
+  it("skips pair injection when previous_response_id or conversation is set", () => {
+    const pairs = [{ user: "u1", assistant: "a1" }];
+    const withPrev = { previous_response_id: "resp_1", input: "hi" };
+    expect(injectCustomPrompt(withPrev, FORMATS.OPENAI_RESPONSES, "", pairs)).toBe(false);
+    expect(withPrev.input).toBe("hi");
+
+    const withConv = { conversation: "conv_1", input: "hi" };
+    expect(injectCustomPrompt(withConv, FORMATS.OPENAI_RESPONSES, "", pairs)).toBe(false);
+    expect(withConv.input).toBe("hi");
+  });
+
+  it("skips pair injection when first non-system item is a tool result", () => {
+    const pairs = [{ user: "u1", assistant: "a1" }];
+    const body = { messages: [{ role: ROLE.TOOL, content: "ok" }] };
+    expect(injectCustomPrompt(body, FORMATS.OPENAI, "", pairs)).toBe(false);
+    expect(body.messages).toHaveLength(1);
+  });
+
+  it("fails open and returns false on malformed input", () => {
+    const throwingBody = new Proxy({}, {
+      get() { throw new Error("boom"); },
+    });
+    expect(injectCustomPrompt(throwingBody, FORMATS.COMMANDCODE, "MY PROMPT")).toBe(false);
+  });
 });
