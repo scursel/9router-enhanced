@@ -1,4 +1,5 @@
 import { translateResponse, initState } from "../translator/index.js";
+import { RESPONSES_EVENT, RESPONSES_ITEM } from "../translator/schema/index.js";
 import { FORMATS } from "../translator/formats.js";
 import { PROVIDERS } from "../config/providers.js";
 import { liftReasoningAliases, normalizeMistralContent } from "../translator/concerns/reasoning.js";
@@ -129,6 +130,29 @@ export function createSSEStream(options = {}) {
       }
     : null;
 
+  // Record presence only. Responses deltas can carry sensitive arguments or text.
+  // The same item may appear in added, done and the terminal output snapshot.
+  let hasToolCalls = false;
+  let hasOutputText = false;
+  function observeItem(item) {
+    if (item?.type === RESPONSES_ITEM.FUNCTION_CALL || item?.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL) {
+      hasToolCalls = true;
+    } else if (item?.type === RESPONSES_ITEM.MESSAGE && Array.isArray(item.content)) {
+      hasOutputText ||= item.content.some(part => part?.type === RESPONSES_ITEM.OUTPUT_TEXT && part.text);
+    }
+  }
+
+  function observeOutput(chunk) {
+    const type = chunk?.type || currentOpenAIResponsesEvent;
+    if (chunk?.choices?.[0]?.delta?.tool_calls?.length ||
+        type === RESPONSES_EVENT.FUNCTION_CALL_ARGUMENTS_DELTA ||
+        type === RESPONSES_EVENT.CUSTOM_TOOL_CALL_INPUT_DELTA) hasToolCalls = true;
+    if ((type === RESPONSES_EVENT.OUTPUT_TEXT_DELTA && chunk?.delta) ||
+        (type === RESPONSES_EVENT.OUTPUT_TEXT_DONE && chunk?.text)) hasOutputText = true;
+    if (chunk?.item) observeItem(chunk.item);
+    if (Array.isArray(chunk?.response?.output)) chunk.response.output.forEach(observeItem);
+  }
+
   let totalContentLength = 0;
   let accumulatedContent = "";
   let accumulatedThinking = "";
@@ -194,7 +218,9 @@ export function createSSEStream(options = {}) {
     if (onStreamComplete) {
       onStreamComplete({
         content: accumulatedContent,
-        thinking: accumulatedThinking
+        thinking: accumulatedThinking,
+        ...(hasToolCalls && { hasToolCalls }),
+        ...(hasOutputText && { hasOutputText })
       }, finalUsage, ttftAt);
     }
   };
@@ -282,6 +308,7 @@ export function createSSEStream(options = {}) {
           if (trimmed.startsWith("data:") && trimmed.slice(5).trim() !== "[DONE]") {
             try {
               let parsed = JSON.parse(trimmed.slice(5).trim());
+              observeOutput(parsed);
 
               let mistralNormalized = false;
               if (provider === "mistral") for (const choice of parsed.choices || []) {
@@ -432,6 +459,7 @@ export function createSSEStream(options = {}) {
         if (provider === "mistral") for (const choice of parsed.choices || []) {
           if (choice.delta) choice.delta = normalizeMistralContent(choice.delta);
         }
+        observeOutput(parsed);
 
         // Responses API same-format passthrough: preserve event framing + track terminal state
         const isOpenAIResponsesStream = targetFormat === FORMATS.OPENAI_RESPONSES;
@@ -671,6 +699,7 @@ export function createSSEStream(options = {}) {
             if (provider === "mistral") for (const choice of parsed.choices || []) {
               if (choice.delta) choice.delta = normalizeMistralContent(choice.delta);
             }
+            observeOutput(parsed);
             // Same accumulation the transform loop does, so finalizeStream() can
             // log a tail chunk's tokens instead of falling back to null.
             const extracted = extractUsage(parsed);
