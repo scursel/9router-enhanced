@@ -1,13 +1,18 @@
-// Daily auto-import timer — mirrors the modelSync/credentialHealth scheduler
-// shape: a startup delay, then a recurring tick that re-checks settings and
-// only runs a sweep when isAutoImportDue() says it's time (once per local
-// day, at/after the configured hour). Fail-open: any tick error is logged
-// and swallowed, never thrown, so a bad provider or a DB hiccup can't kill
-// the timer.
+// Daily timers — mirrors the modelSync/credentialHealth scheduler shape: a
+// startup delay, then a recurring tick that re-checks settings and runs the
+// daily auto-import and/or health sweep when due (once per local day, at/
+// after the import hour). Import runs first, then health; health is
+// independent of the import enablement. A `ticking` guard keeps overlapping
+// ticks from running twice. Fail-open: any tick error is logged and
+// swallowed, never thrown, so a bad provider or a DB hiccup can't kill the
+// timer.
 import { getSettings } from "@/lib/db/index.js";
 import { isAutoImportDue, runAllAutoImports } from "./autoImport.js";
+import { isDailyRunDue } from "./dailyDue.js";
+import { runAllHealthSweeps } from "@/lib/modelHealth/daily.js";
 
 let started = false;
+let ticking = false;
 let initialHandle = null;
 let intervalHandle = null;
 
@@ -22,14 +27,31 @@ function isNonServerProcess() {
 }
 
 async function tick() {
+  if (ticking) return;
+  ticking = true;
   try {
     const settings = await getSettings();
     const cfg = settings.autoModelImport || {};
-    if (isAutoImportDue(cfg, new Date())) {
-      await runAllAutoImports();
+    const now = new Date();
+    try {
+      if (isAutoImportDue(cfg, now)) {
+        await runAllAutoImports();
+      }
+    } catch {
+      console.log("[modelImport] auto-import tick failed (swallowed, error)");
+    }
+    try {
+      const healthCfg = settings.autoModelHealth || {};
+      if (isDailyRunDue(healthCfg, cfg.hour ?? 4, now)) {
+        await runAllHealthSweeps();
+      }
+    } catch {
+      console.log("[modelHealth] daily health tick failed (swallowed, error)");
     }
   } catch (error) {
     console.log(`[modelImport] auto-import tick failed (swallowed, error)`);
+  } finally {
+    ticking = false;
   }
 }
 

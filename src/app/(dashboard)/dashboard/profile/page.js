@@ -10,6 +10,7 @@ import { APP_CONFIG } from "@/shared/constants/config";
 import { getPreferredLocale } from "@/i18n/preference";
 import { LOCALE_FLAGS } from "@/shared/constants/locales";
 import AutoModelImportCard from "./AutoModelImportCard";
+import AutoModelHealthCard from "./AutoModelHealthCard";
 
 export default function ProfilePage() {
   const { theme, setTheme, isDark } = useTheme();
@@ -1598,6 +1599,9 @@ export default function ProfilePage() {
 
         {/* Daily Model Auto-Import */}
         <AutoModelImportCard />
+
+        {/* Daily Model Health Test */}
+        <AutoModelHealthCard />
 
         {/* Observability Settings */}
         <Card>

@@ -271,9 +271,12 @@ describe("startAutoModelImport / stopAutoModelImport", () => {
   const dbModulePath = "../../src/lib/db/index.js";
   const autoImportModulePath = "../../src/lib/modelImport/autoImport.js";
 
+  const dailyModulePath = "../../src/lib/modelHealth/daily.js";
+
   let getSettingsMock;
   let isAutoImportDueMock;
   let runAllAutoImportsMock;
+  let runAllHealthSweepsMock;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -282,11 +285,15 @@ describe("startAutoModelImport / stopAutoModelImport", () => {
     }));
     isAutoImportDueMock = vi.fn(() => true);
     runAllAutoImportsMock = vi.fn(async () => ({ busy: false, at: "2026-01-01T00:00:00.000Z", providers: [] }));
+    runAllHealthSweepsMock = vi.fn(async () => ({ at: "2026-01-01T00:00:00.000Z", providers: [] }));
 
     vi.doMock(dbModulePath, () => ({ getSettings: getSettingsMock }));
     vi.doMock(autoImportModulePath, () => ({
       isAutoImportDue: isAutoImportDueMock,
       runAllAutoImports: runAllAutoImportsMock,
+    }));
+    vi.doMock(dailyModulePath, () => ({
+      runAllHealthSweeps: runAllHealthSweepsMock,
     }));
   });
 
@@ -294,6 +301,7 @@ describe("startAutoModelImport / stopAutoModelImport", () => {
     vi.useRealTimers();
     vi.doUnmock(dbModulePath);
     vi.doUnmock(autoImportModulePath);
+    vi.doUnmock(dailyModulePath);
     vi.resetModules();
   });
 
@@ -361,6 +369,49 @@ describe("startAutoModelImport / stopAutoModelImport", () => {
     expect(vi.getTimerCount()).toBe(0);
 
     expect(mod.startAutoModelImport({ tickMs: 60_000, startupDelayMs: 500 })).toBe(true);
+    mod.stopAutoModelImport();
+  });
+
+  it("runs health after import when both are due (import → health order)", async () => {
+    const order = [];
+    runAllAutoImportsMock.mockImplementation(async () => { order.push("import"); return { busy: false, providers: [] }; });
+    runAllHealthSweepsMock.mockImplementation(async () => { order.push("health"); return { providers: [] }; });
+    getSettingsMock.mockResolvedValue({
+      autoModelImport: { enabled: true, hour: 4, lastRunAt: null, lastResult: null },
+      autoModelHealth: { enabled: true, lastRunAt: null, lastResult: null },
+    });
+    const mod = await fresh();
+    mod.startAutoModelImport({ tickMs: 60_000, startupDelayMs: 500 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(order).toEqual(["import", "health"]);
+    mod.stopAutoModelImport();
+  });
+
+  it("runs health even when auto-import is disabled", async () => {
+    isAutoImportDueMock.mockReturnValue(false);
+    getSettingsMock.mockResolvedValue({
+      autoModelImport: { enabled: false, hour: 4, lastRunAt: null, lastResult: null },
+      autoModelHealth: { enabled: true, lastRunAt: null, lastResult: null },
+    });
+    const mod = await fresh();
+    mod.startAutoModelImport({ tickMs: 60_000, startupDelayMs: 500 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(runAllAutoImportsMock).not.toHaveBeenCalled();
+    expect(runAllHealthSweepsMock).toHaveBeenCalledTimes(1);
+    mod.stopAutoModelImport();
+  });
+
+  it("overlapping ticks run once (ticking guard)", async () => {
+    let releaseImport;
+    const gate = new Promise((resolve) => { releaseImport = resolve; });
+    runAllAutoImportsMock.mockImplementation(async () => { await gate; return { busy: false, providers: [] }; });
+    const mod = await fresh();
+    mod.startAutoModelImport({ tickMs: 1_000, startupDelayMs: 500 });
+    await vi.advanceTimersByTimeAsync(500); // first tick starts, import hangs
+    await vi.advanceTimersByTimeAsync(1_000); // interval fires mid-tick → skipped
+    expect(runAllAutoImportsMock).toHaveBeenCalledTimes(1);
+    releaseImport();
+    await vi.advanceTimersByTimeAsync(0);
     mod.stopAutoModelImport();
   });
 

@@ -15,29 +15,12 @@ import {
   getSuspectsTx, setSuspectsTx, addRemovedModelsTx, isLeaseHeldTx,
 } from "@/lib/db/index.js";
 import { LEASE_TTL_MS, SUSPICIOUS_RATIO, SUSPICIOUS_MIN_TESTED } from "@/lib/modelHealth/constants.js";
+import { isDailyRunDue } from "./dailyDue.js";
 
 // Pure: does cfg (settings.autoModelImport) call for a run right now?
-// `now`'s LOCAL calendar day is what "already ran today" is measured against,
-// matching the hour also being read in local time.
-const DEFAULT_AUTO_IMPORT_HOUR = 4;
-
+// Delegates to the shared daily due-check (hour lives on cfg here).
 export function isAutoImportDue(cfg, now = new Date()) {
-  if (!cfg || cfg.enabled !== true) return false;
-  const hour = Number.isInteger(cfg.hour) && cfg.hour >= 0 && cfg.hour <= 23
-    ? cfg.hour
-    : DEFAULT_AUTO_IMPORT_HOUR;
-  if (now.getHours() < hour) return false;
-  if (!cfg.lastRunAt) return true;
-
-  const last = new Date(cfg.lastRunAt);
-  if (Number.isNaN(last.getTime())) return true;
-
-  const sameLocalDay =
-    last.getFullYear() === now.getFullYear() &&
-    last.getMonth() === now.getMonth() &&
-    last.getDate() === now.getDate();
-
-  return !sameLocalDay;
+  return isDailyRunDue(cfg, cfg?.hour, now);
 }
 
 function isEarlierLocalDay(iso, nowMs) {

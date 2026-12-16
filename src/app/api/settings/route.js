@@ -12,8 +12,11 @@ const SETTINGS_RESPONSE_HEADERS = {
   "Cache-Control": "no-store"
 };
 
-// Secrets must never be mass-assigned from request body (CWE-915)
-const PROTECTED_SETTING_KEYS = ["password", "mitmSudoEncrypted"];
+// Secrets must never be mass-assigned from request body (CWE-915).
+// autoModelHealth / autoModelHealthRules are owned by
+// /api/models/health/auto (validated, lease-guarded writes) — the generic
+// PATCH must not overwrite them.
+const PROTECTED_SETTING_KEYS = ["password", "mitmSudoEncrypted", "autoModelHealth", "autoModelHealthRules"];
 
 export async function GET() {
   try {
