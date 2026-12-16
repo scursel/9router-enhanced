@@ -41,20 +41,39 @@ export async function GET(request, { params }) {
 // Acquires the provider lease BEFORE creating the stream (409 when held)
 // and releases it in the stream's finally path.
 export async function POST(request, { params }) {
+  // Combine the request signal and the stream-cancel signal FIRST: a client
+  // that disconnects during auth/lease acquisition must cancel the run. An
+  // "abort" listener attached later never fires for an already-aborted
+  // signal, which previously let a disconnected request still apply changes.
+  const abortController = new AbortController();
+  const onAbort = () => abortController.abort();
+  const reqSignal = request?.signal ?? null;
+  if (reqSignal?.aborted) abortController.abort();
+  else reqSignal?.addEventListener?.("abort", onAbort, { once: true });
+  const cleanupSignal = () => {
+    try { reqSignal?.removeEventListener?.("abort", onAbort); } catch { /* best-effort */ }
+  };
+  const cancelled = () => NextResponse.json({ error: "cancelled" }, { status: 499 });
+
   const { providerId } = await params;
+  if (abortController.signal.aborted) { cleanupSignal(); return cancelled(); }
   if (!isKnownProvider(providerId)) {
+    cleanupSignal();
     return NextResponse.json({ error: "Unknown provider" }, { status: 404 });
   }
-  if (!(await requireDashboardAdmin(request))) return forbidden();
+  if (!(await requireDashboardAdmin(request))) { cleanupSignal(); return forbidden(); }
+  if (abortController.signal.aborted) { cleanupSignal(); return cancelled(); }
   const leaseOwner = `health-manual:${randomUUID()}`;
   const acquired = await acquireProviderLease(providerId, leaseOwner, LEASE_TTL_MS);
   if (!acquired) {
+    cleanupSignal();
     return NextResponse.json({ error: "already_running" }, { status: 409 });
   }
-
-  const abortController = new AbortController();
-  const onAbort = () => abortController.abort();
-  request?.signal?.addEventListener?.("abort", onAbort, { once: true });
+  if (abortController.signal.aborted) {
+    try { await releaseProviderLease(providerId, leaseOwner); } catch { /* best-effort */ }
+    cleanupSignal();
+    return cancelled();
+  }
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -99,7 +118,7 @@ export async function POST(request, { params }) {
       }
       if (threw) send({ type: "done", result });
       closed = true;
-      request?.signal?.removeEventListener?.("abort", onAbort);
+      cleanupSignal();
       try { controller.close(); } catch { /* already closed */ }
     },
   });

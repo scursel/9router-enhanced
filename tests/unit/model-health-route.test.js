@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   acquireOk: true,
   acquired: [],
   released: [],
+  onAcquire: null,
   sweepArgs: null,
   sweepImpl: null,
   rules: {},
@@ -27,6 +28,7 @@ vi.mock("@/lib/db/index.js", () => ({
   getSettings: async () => ({ ...h.settings }),
   acquireProviderLease: async (providerId, owner) => {
     h.acquired.push({ providerId, owner });
+    if (h.onAcquire) h.onAcquire();
     return h.acquireOk;
   },
   releaseProviderLease: async (providerId, owner) => {
@@ -84,6 +86,7 @@ beforeEach(() => {
   h.acquireOk = true;
   h.acquired = [];
   h.released = [];
+  h.onAcquire = null;
   h.sweepArgs = null;
   h.rules = {};
   h.healthSettings = { enabled: false, lastRunAt: null, lastResult: null };
@@ -191,6 +194,33 @@ describe("POST /api/providers/[providerId]/health (current path until Task 10 mo
     await res.text();
     expect(h.saveSettingsCalls).toEqual([]);
     expect(h.released).toHaveLength(1);
+  });
+
+  it("already-aborted request signal → 499 before lease; sweep (apply) never called", async () => {
+    const abortedReq = new Request("http://localhost/api/models/health/cline", {
+      method: "POST",
+      headers: ADMIN,
+      signal: AbortSignal.abort(),
+    });
+    const res = await health.POST(abortedReq, params("cline"));
+    expect(res.status).toBe(499);
+    expect(h.acquired).toEqual([]);
+    expect(h.sweepArgs).toBeNull();
+  });
+
+  it("abort landing during lease acquisition → lease released, sweep (apply) never called", async () => {
+    const ac = new AbortController();
+    h.onAcquire = () => ac.abort();
+    const reqWithSignal = new Request("http://localhost/api/models/health/cline", {
+      method: "POST",
+      headers: ADMIN,
+      signal: ac.signal,
+    });
+    const res = await health.POST(reqWithSignal, params("cline"));
+    expect(res.status).toBe(499);
+    expect(h.acquired).toHaveLength(1);
+    expect(h.released).toHaveLength(1);
+    expect(h.sweepArgs).toBeNull();
   });
 
   it("lease held → 409 before streaming, sweep never called", async () => {
