@@ -95,11 +95,11 @@ export async function probeModelOnAccount({ providerId, modelId, kind, account, 
 
       if ((provider === "antigravity" || provider === "gemini-cli") && !credentials.projectId) {
         try {
-          const pid = await getProjectIdForConnection(connectionId, credentials.accessToken, provider);
-          if (pid) {
-            credentials.projectId = pid;
-            updateProviderCredentials(connectionId, { projectId: pid }).catch(() => {});
-          }
+          // In-memory only for this probe: projectId discovery must not
+          // persist or touch the shared cache (spec arbitration). The
+          // combined probe timeout bounds the discovery.
+          const pid = await getProjectIdForConnection(connectionId, credentials.accessToken, provider, { signal: combinedSignal });
+          if (pid) credentials.projectId = pid;
         } catch { /* fall through with whatever credentials we have */ }
       }
 

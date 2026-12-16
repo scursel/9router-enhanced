@@ -1,5 +1,6 @@
 // Re-export from open-sse with local logger
 import * as log from "../utils/logger.js";
+import { isProbeContext } from "open-sse/utils/probeContext.js";
 import { getProviderConnectionById, updateProviderConnection } from "../../lib/localDb.js";
 import {
   getProjectIdForConnection,
@@ -31,6 +32,15 @@ import {
 
 export const TOKEN_EXPIRY_BUFFER_MS = BUFFER_MS;
 
+// During a model-health probe, token refresh runs with a silent logger:
+// upstream OAuth error bodies must never reach the real log (the probe's
+// caller passes a silent logger to the cores for the same reason).
+const silentLog = {
+  debug() {}, info() {}, warn() {}, error() {},
+  line() {}, errorLine() {}, request() {}, response() {}, stream() {},
+};
+const activeLog = () => (isProbeContext() ? silentLog : log);
+
 // A rotated refresh token that cannot be persisted is a credential-loss risk:
 // the next refresh would send a dead RT (invalid_grant → re-login). Retry the
 // DB write a few times before giving up loudly.
@@ -40,43 +50,43 @@ const CREDENTIAL_PERSIST_RETRY_DELAY_MS = 100;
 // ─── Re-exports wrapped with local logger ─────────────────────────────────────
 
 export const refreshAccessToken = (provider, refreshToken, credentials) =>
-  _refreshAccessToken(provider, refreshToken, credentials, log);
+  _refreshAccessToken(provider, refreshToken, credentials, activeLog());
 
 export const refreshClaudeOAuthToken = (refreshToken) =>
-  _refreshClaudeOAuthToken(refreshToken, log);
+  _refreshClaudeOAuthToken(refreshToken, activeLog());
 
 export const refreshGoogleToken = (refreshToken, clientId, clientSecret) =>
-  _refreshGoogleToken(refreshToken, clientId, clientSecret, log);
+  _refreshGoogleToken(refreshToken, clientId, clientSecret, activeLog());
 
 export const refreshCodexToken = (refreshToken) =>
-  _refreshCodexToken(refreshToken, log);
+  _refreshCodexToken(refreshToken, activeLog());
 
 export const refreshIflowToken = (refreshToken) =>
-  _refreshIflowToken(refreshToken, log);
+  _refreshIflowToken(refreshToken, activeLog());
 
 export const refreshGitHubToken = (refreshToken) =>
-  _refreshGitHubToken(refreshToken, log);
+  _refreshGitHubToken(refreshToken, activeLog());
 
 export const refreshCopilotToken = (githubAccessToken) =>
-  _refreshCopilotToken(githubAccessToken, log);
+  _refreshCopilotToken(githubAccessToken, activeLog());
 
 export const refreshKiroToken = (refreshToken, providerSpecificData) =>
-  _refreshKiroToken(refreshToken, providerSpecificData, log);
+  _refreshKiroToken(refreshToken, providerSpecificData, activeLog());
 
 export const refreshNousToken = (refreshToken) =>
-  _refreshNousToken(refreshToken, log);
+  _refreshNousToken(refreshToken, activeLog());
 
 export const getAccessToken = (provider, credentials) =>
-  _getAccessToken(provider, credentials, log);
+  _getAccessToken(provider, credentials, activeLog());
 
 export const refreshTokenByProvider = (provider, credentials) =>
-  _refreshTokenByProvider(provider, credentials, log);
+  _refreshTokenByProvider(provider, credentials, activeLog());
 
 export const formatProviderCredentials = (provider, credentials) =>
-  _formatProviderCredentials(provider, credentials, log);
+  _formatProviderCredentials(provider, credentials, activeLog());
 
 export const getAllAccessTokens = (userInfo) =>
-  _getAllAccessTokens(userInfo, log);
+  _getAllAccessTokens(userInfo, activeLog());
 
 export const shouldRefreshCredentials = (provider, credentials) =>
   _shouldRefreshCredentials(provider, credentials);
@@ -133,6 +143,9 @@ function needsProjectId(provider) {
  * @param {string} accessToken
  */
 function _refreshProjectId(provider, connectionId, accessToken) {
+  // A probe must not invalidate the shared projectId cache or trigger
+  // discovery for production traffic (probe.js fetches in-memory only).
+  if (isProbeContext()) return;
   if (!needsProjectId(provider) || !connectionId || !accessToken) return;
 
   // Invalidate the stale cached entry so getProjectIdForConnection does a real fetch
@@ -319,7 +332,7 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
         lastRefreshAt: creds.lastRefreshAt || null,
       });
 
-      const newCreds = await _refreshProviderCredentials(provider, creds, log);
+      const newCreds = await _refreshProviderCredentials(provider, creds, activeLog());
       if (!(newCreds?.accessToken || newCreds?.apiKey || newCreds?.copilotToken)) {
         return null;
       }

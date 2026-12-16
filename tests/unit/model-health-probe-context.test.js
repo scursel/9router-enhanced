@@ -384,3 +384,67 @@ describe("DB writers are no-ops in probe mode (temp DATA_DIR)", () => {
     expect(fs.existsSync(path.join(tempDir, "logs"))).toBe(false);
   });
 });
+
+describe("probe helper failures never log raw upstream text (sentinel)", () => {
+  const SENTINEL = "SENTINEL_PROBE_BODY_999";
+  let consoleSpies;
+  beforeEach(() => {
+    consoleSpies = ["log", "warn", "error", "info", "debug"].map((m) =>
+      vi.spyOn(console, m).mockImplementation(() => {}));
+  });
+  const printed = () => consoleSpies.flatMap((s) =>
+    s.mock.calls.map((c) => c.map((a) => (typeof a === "string" ? a : JSON.stringify(a) ?? "")).join(" "))).join("\n");
+
+  it("projectId discovery failure inside a probe logs no upstream body", async () => {
+    const prevAttempts = process.env.ONBOARD_MAX_ATTEMPTS;
+    const prevDelay = process.env.ONBOARD_RETRY_DELAY_MS;
+    process.env.ONBOARD_MAX_ATTEMPTS = "1";
+    process.env.ONBOARD_RETRY_DELAY_MS = "1";
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => new Response(`upstream failure ${SENTINEL}`, { status: 400 }));
+    try {
+      const { getProjectIdForConnection } = await import("../../open-sse/services/projectId.js");
+      const probe = await import("../../open-sse/utils/probeContext.js");
+      const { value } = await probe.runInProbeContext(() =>
+        getProjectIdForConnection("probe-sentinel-conn", "tok", "gemini-cli"));
+      expect(value).toBeNull();
+      expect(printed()).not.toContain(SENTINEL);
+    } finally {
+      globalThis.fetch = realFetch;
+      if (prevAttempts === undefined) delete process.env.ONBOARD_MAX_ATTEMPTS;
+      else process.env.ONBOARD_MAX_ATTEMPTS = prevAttempts;
+      if (prevDelay === undefined) delete process.env.ONBOARD_RETRY_DELAY_MS;
+      else process.env.ONBOARD_RETRY_DELAY_MS = prevDelay;
+    }
+  });
+
+  it("failed Google token refresh inside a probe logs no upstream body", async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => new Response(`oauth failure ${SENTINEL}`, { status: 400 }));
+    try {
+      const { refreshGoogleToken } = await import("@/sse/services/tokenRefresh.js");
+      const probe = await import("../../open-sse/utils/probeContext.js");
+      const { value } = await probe.runInProbeContext(() =>
+        refreshGoogleToken(`rt-sentinel-${Date.now()}`, "cid", "csecret"));
+      expect(value).toBeNull();
+      expect(printed()).not.toContain(SENTINEL);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("failed generic OAuth refresh inside a probe logs no upstream body", async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => new Response(`oauth failure ${SENTINEL}`, { status: 401 }));
+    try {
+      const { refreshAccessToken } = await import("@/sse/services/tokenRefresh.js");
+      const probe = await import("../../open-sse/utils/probeContext.js");
+      const { value } = await probe.runInProbeContext(() =>
+        refreshAccessToken("claude", `rt-sentinel2-${Date.now()}`, {}));
+      expect(value).toBeNull();
+      expect(printed()).not.toContain(SENTINEL);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});

@@ -18,6 +18,12 @@ import {
 } from "../config/appConstants.js";
 import { isProbeContext } from "../utils/probeContext.js";
 
+// In a probe context NO upstream-derived text may be logged (the probe runs
+// with a silent logger; raw bodies must never reach any log). All console
+// output in this module goes through these gates.
+const probeWarn = (...args) => { if (!isProbeContext()) console.warn(...args); };
+const probeLog = (...args) => { if (!isProbeContext()) console.log(...args); };
+
 // ─── Cache ────────────────────────────────────────────────────────────────────
 // connectionId -> { projectId: string, fetchedAt: number }
 const projectIdCache = new Map();
@@ -75,7 +81,7 @@ export function startCacheCleanup() {
     if (_cleanupTimer) return;
     _cleanupTimer = setInterval(() => {
         try { cleanupNow(); } catch (e) {
-            console.warn("[ProjectId] cleanup sweep error:", e?.message ?? e);
+            probeWarn("[ProjectId] cleanup sweep error:", e?.message ?? e);
         }
     }, CLEANUP_INTERVAL_MS);
     // Unref so the timer doesn't prevent Node from exiting when it is otherwise idle
@@ -102,7 +108,7 @@ startCacheCleanup();
  * @param {string} accessToken  - Valid OAuth access token
  * @returns {Promise<string|null>} Real project ID or null
  */
-export async function getProjectIdForConnection(connectionId, accessToken, provider = "gemini-cli") {
+export async function getProjectIdForConnection(connectionId, accessToken, provider = "gemini-cli", options = {}) {
     if (!connectionId || !accessToken) return null;
 
     // Return cached value if still fresh
@@ -121,7 +127,14 @@ export async function getProjectIdForConnection(connectionId, accessToken, provi
 
     // Each fetch gets its own AbortController so it can be canceled via removeConnection()
     const controller = new AbortController();
+    const callerSignal = options?.signal || null;
+    const forwardCallerAbort = () => { try { controller.abort(); } catch (_) { /* ignore */ } };
+    if (callerSignal) {
+        if (callerSignal.aborted) controller.abort();
+        else callerSignal.addEventListener("abort", forwardCallerAbort, { once: true });
+    }
 
+    const selfRef = {};
     const promise = (async () => {
         try {
             const projectId = await fetchProjectId(accessToken, controller.signal, provider);
@@ -133,16 +146,22 @@ export async function getProjectIdForConnection(connectionId, accessToken, provi
                 return projectId;
             }
             if (!isProbeContext()) discoveryBackoff.set(connectionId, Date.now() + DISCOVERY_BACKOFF_MS);
-            console.warn("[ProjectId] could not fetch projectId for connection", connectionId.slice(0, 8));
+            probeWarn("[ProjectId] could not fetch projectId for connection", connectionId.slice(0, 8));
             return null;
         } catch (error) {
-            console.warn(`[ProjectId] Error fetching project ID: ${error.message}`);
+            probeWarn("[ProjectId] Error fetching project ID: project lookup failed");
             return null;
         } finally {
-            pendingFetches.delete(connectionId);
+            if (callerSignal) callerSignal.removeEventListener("abort", forwardCallerAbort);
+            // Only evict OUR pending entry: a probe lookup (never registered)
+            // must not evict a concurrent real lookup for the same connection.
+            if (pendingFetches.get(connectionId)?.promise === selfRef.promise) {
+                pendingFetches.delete(connectionId);
+            }
         }
     })();
 
+    selfRef.promise = promise;
     if (!isProbeContext()) pendingFetches.set(connectionId, {promise, controller, startedAt: Date.now()});
     return promise;
 }
@@ -198,8 +217,13 @@ async function fetchProjectId(accessToken, signal, provider) {
         });
 
         if (!response.ok) {
-            const errorText = await response.text().catch(() => "");
-            console.warn(`[ProjectId] loadCodeAssist HTTP ${response.status} ${errorText.slice(0, 200)} — trying onboarding`);
+            // Never log the upstream body (may carry secrets); status only.
+            if (!isProbeContext()) {
+                const errorText = await response.text().catch(() => "");
+                console.warn(`[ProjectId] loadCodeAssist HTTP ${response.status} ${errorText.slice(0, 200)} — trying onboarding`);
+            } else {
+                await response.text().catch(() => "");
+            }
         } else {
             const data = await response.json();
             const projectId = extractProjectId(data);
@@ -220,7 +244,7 @@ async function fetchProjectId(accessToken, signal, provider) {
         if (signal?.aborted) throw error;
         // A refused/blocked loadCodeAssist is exactly the un-onboarded account:
         // onboarding is what assigns the project, so still try it.
-        console.warn(`[ProjectId] loadCodeAssist failed: ${error.message} — trying onboarding`);
+        probeWarn("[ProjectId] loadCodeAssist failed — trying onboarding");
     }
 
     return onboardUser(accessToken, tierID, signal, endpoints, provider);
@@ -235,7 +259,7 @@ async function fetchProjectId(accessToken, signal, provider) {
  * @returns {Promise<string|null>}
  */
 async function onboardUser(accessToken, tierID, externalSignal, endpoints, provider) {
-    console.log(`[ProjectId] Onboarding user with tier: ${tierID}`);
+    probeLog(`[ProjectId] Onboarding user with tier: ${tierID}`);
 
     const reqBody = { tier_id: tierID, metadata: LOAD_CODE_ASSIST_METADATA };
     const headers = provider === "antigravity" ? ANTIGRAVITY_LOAD_CODE_ASSIST_HEADERS : LOAD_CODE_ASSIST_HEADERS;
@@ -264,8 +288,10 @@ async function onboardUser(accessToken, tierID, externalSignal, endpoints, provi
             clearTimeout(timeoutId);
 
             if (!response.ok) {
-                const errorText = await response.text().catch(() => "");
-                throw new Error(`onboardUser HTTP ${response.status}: ${errorText.slice(0, 200)}`);
+                // Body text is never embedded in the error (it gets logged
+                // upstream of here); status only.
+                await response.text().catch(() => "");
+                throw new Error(`onboardUser HTTP ${response.status}`);
             }
 
             const data = await response.json();
@@ -273,7 +299,7 @@ async function onboardUser(accessToken, tierID, externalSignal, endpoints, provi
             if (data.done === true) {
                 const projectId = extractProjectIdFromOnboard(data);
                 if (projectId) {
-                    console.log(`[ProjectId] Successfully onboarded, project ID: ${projectId}`);
+                    probeLog(`[ProjectId] Successfully onboarded, project ID: ${projectId}`);
                     return projectId;
                 }
                 throw new Error("onboardUser done but no project_id in response");
@@ -281,13 +307,13 @@ async function onboardUser(accessToken, tierID, externalSignal, endpoints, provi
 
             // Server not done yet – wait and retry with jitter
             const jitter = Math.floor(Math.random() * 5000);
-            console.log(`[ProjectId] Onboard attempt ${attempt}/${MAX_ATTEMPTS}: not done yet, waiting...`);
+            probeLog(`[ProjectId] Onboard attempt ${attempt}/${MAX_ATTEMPTS}: not done yet, waiting...`);
             await new Promise(resolve => setTimeout(resolve, BASE_RETRY_DELAY_MS + jitter));
 
         } catch (error) {
             clearTimeout(timeoutId);
             if (error.name === "AbortError") {
-                console.warn(`[ProjectId] onboardUser attempt ${attempt} aborted (timeout or connection removed)`);
+                probeWarn("[ProjectId] onboardUser attempt aborted (timeout or connection removed)");
                 if (externalSignal?.aborted) return null;   // connection gone – stop retrying
                 // A timed-out attempt still needs the pause; retrying at once would
                 // just spend the whole budget on back-to-back timeouts.
@@ -297,12 +323,12 @@ async function onboardUser(accessToken, tierID, externalSignal, endpoints, provi
                 continue;
             }
             if (attempt === MAX_ATTEMPTS) {
-                console.warn(`[ProjectId] onboardUser failed after ${MAX_ATTEMPTS} attempts: ${error.message}`);
+                probeWarn(`[ProjectId] onboardUser failed after ${MAX_ATTEMPTS} attempts`);
                 return null;
             }
             // Wait with jitter before retrying
             const jitter = Math.floor(Math.random() * 5000);
-            console.warn(`[ProjectId] onboardUser attempt ${attempt} failed: ${error.message}, retrying...`);
+            probeWarn(`[ProjectId] onboardUser attempt ${attempt} failed, retrying...`);
             await new Promise(resolve => setTimeout(resolve, BASE_RETRY_DELAY_MS + jitter));
         } finally {
             clearTimeout(timeoutId);
