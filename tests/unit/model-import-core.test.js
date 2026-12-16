@@ -74,13 +74,13 @@ describe("internalBaseUrl", () => {
 });
 
 describe("getInternalHeaders", () => {
-  it("includes bearer token from first active api key and the cli token header", async () => {
+  it("never sends Authorization, even with active api keys (CLI token only)", async () => {
     fakes.getApiKeys.mockResolvedValue([
       { key: "inactive-key", isActive: false },
       { key: "active-key", isActive: true },
     ]);
     const headers = await getInternalHeaders();
-    expect(headers["Authorization"]).toBe("Bearer active-key");
+    expect(headers["Authorization"]).toBeUndefined();
     expect(headers["x-9r-cli-token"]).toBe("fake-machine-id");
     expect(headers["Content-Type"]).toBe("application/json");
   });
@@ -162,6 +162,7 @@ describe("listImportCandidates", () => {
       // Verify internal headers are sent
       expect(init?.headers).toBeDefined();
       expect(init.headers["x-9r-cli-token"]).toBe("fake-machine-id");
+      expect(init.headers["Authorization"]).toBeUndefined();
       return {
         ok: true,
         status: 200,
@@ -260,6 +261,7 @@ describe("listImportCandidates", () => {
       // Verify internal headers are sent
       expect(init?.headers).toBeDefined();
       expect(init.headers["x-9r-cli-token"]).toBe("fake-machine-id");
+      expect(init.headers["Authorization"]).toBeUndefined();
       return { ok: true, status: 200, json: async () => ({ data: [{ id: "model-b", name: "Model B" }] }) };
     });
 

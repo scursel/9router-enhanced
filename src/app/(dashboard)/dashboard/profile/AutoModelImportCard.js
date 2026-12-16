@@ -101,7 +101,10 @@ export default function AutoModelImportCard() {
 
       if (res.ok) {
         const data = await res.json();
-        const imported = (data.providers || []).reduce((n, p) => n + (p.imported || 0), 0);
+        const imported = (data.providers || []).reduce(
+          (n, p) => n + (Array.isArray(p.imported) ? p.imported.length : p.imported || 0),
+          0,
+        );
         notify.success(
           imported > 0
             ? `${translate("Auto-import finished. Models imported:")} ${imported}`
@@ -115,9 +118,11 @@ export default function AutoModelImportCard() {
         }));
       } else {
         const data = await res.json().catch(() => ({}));
-        const message = data.error || (res.status === 409
-          ? translate("Auto-import is already running")
-          : translate("Failed to run auto-import"));
+        const message = data.errorCode
+          ? `${translate("Failed to run auto-import")} (${data.errorCode})`
+          : res.status === 409
+            ? translate("Auto-import is already running")
+            : translate("Failed to run auto-import");
         setError(message);
         notify.error(message);
       }
@@ -237,17 +242,19 @@ export default function AutoModelImportCard() {
                       <p className="truncate text-xs sm:text-sm font-medium" title={provider.providerId}>
                         {providerName(provider.providerId)}
                       </p>
-                      {provider.error && (
-                        <ErrorReason error={provider.error} compact className="mt-1 text-xs" />
+                      {provider.errorCode && (
+                        <ErrorReason error={provider.errorCode} compact className="mt-1 text-xs" />
                       )}
                     </div>
                     <div className="flex shrink-0 items-center gap-1 text-[11px]">
                       <span className="rounded-md bg-green-500/10 px-1.5 py-0.5 text-green-700 dark:text-green-400">
-                        {provider.imported || 0} <span>imported</span>
+                        {(Array.isArray(provider.imported) ? provider.imported.length : provider.imported || 0)}{" "}
+                        <span>imported</span>
                       </span>
-                      {provider.failed > 0 && (
+                      {(Array.isArray(provider.failed) ? provider.failed.length : provider.failed || 0) > 0 && (
                         <span className="rounded-md bg-red-500/10 px-1.5 py-0.5 text-red-600 dark:text-red-400">
-                          {provider.failed} <span>failed</span>
+                          {Array.isArray(provider.failed) ? provider.failed.length : provider.failed}{" "}
+                          <span>failed</span>
                         </span>
                       )}
                     </div>

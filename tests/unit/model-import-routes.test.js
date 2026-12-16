@@ -450,11 +450,11 @@ describe("auto", () => {
     expect(data).toEqual({ error: "Auto-import already running" });
   });
 
-  it("POST returns 500 on a sweep-level error", async () => {
-    runAllAutoImports.mockResolvedValue({ busy: false, error: "settings I/O failed" });
+  it("POST returns 500 with errorCode (never raw error text) on a sweep-level failure", async () => {
+    runAllAutoImports.mockResolvedValue({ busy: false, errorCode: "import_failed" });
     const res = await autoPOST(new Request("http://localhost/api/models/import/auto", { method: "POST", headers: { cookie: "auth_token=valid-admin-token" } }));
     expect(res.status).toBe(500);
     const data = await res.json();
-    expect(data).toEqual({ error: "settings I/O failed" });
+    expect(data).toEqual({ errorCode: "import_failed" });
   });
 });

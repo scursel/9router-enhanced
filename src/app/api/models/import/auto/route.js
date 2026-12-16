@@ -12,9 +12,9 @@ export async function GET() {
     const settings = await getSettings();
     const rules = await listImportRules();
     return NextResponse.json({ settings: settings.autoModelImport, rules });
-  } catch (error) {
-    console.log("Error reading auto-import settings:", error);
-    return NextResponse.json({ error: error?.message || String(error) }, { status: 500 });
+  } catch {
+    console.log("Error reading auto-import settings (import_failed)");
+    return NextResponse.json({ errorCode: "import_failed" }, { status: 500 });
   }
 }
 
@@ -29,13 +29,13 @@ export async function POST(request) {
     if (result?.busy) {
       return NextResponse.json({ error: "Auto-import already running" }, { status: 409 });
     }
-    if (result?.error) {
-      return NextResponse.json({ error: result.error }, { status: 500 });
+    if (result?.errorCode) {
+      return NextResponse.json({ errorCode: result.errorCode }, { status: 500 });
     }
 
     return NextResponse.json(result);
-  } catch (error) {
-    console.log("Error running auto-import sweep:", error);
-    return NextResponse.json({ error: error?.message || String(error) }, { status: 500 });
+  } catch {
+    console.log("Error running auto-import sweep (import_failed)");
+    return NextResponse.json({ errorCode: "import_failed" }, { status: 500 });
   }
 }
