@@ -216,18 +216,26 @@ export async function probeModelOnAccount({ providerId, modelId, kind, account, 
       return { connectionId, ok: false, category: "transient", reasonCode: "timeout", status: upstreamError?.status ?? result?.status ?? null };
     }
 
+    // The classifier receives the raw HTTP status (signature matching),
+    // every other captured status (vetoes), and the ENTIRE raw body
+    // (whole-body veto). Only reasonCode + numeric status leave here —
+    // the raw body stays in memory inside the probe context.
+    const rawStatus = upstreamError?.rawStatus ?? upstreamError?.status ?? result?.status ?? null;
     const classified = classifyProbeFailure({
       providerId: provider,
       modelId: model,
-      status: upstreamError?.status ?? result?.status ?? null,
+      status: rawStatus,
+      parsedStatus: upstreamError?.parsedStatus ?? null,
+      statuses: upstreamError?.statuses ?? [],
       code: upstreamError?.code ?? null,
       type: upstreamError?.type ?? null,
       statusField: upstreamError?.statusField ?? null,
       reasons: upstreamError?.reasons ?? [],
       message: upstreamError?.message ?? result?.error ?? "",
+      rawBody: upstreamError?.rawBody ?? null,
       local: upstreamError ? upstreamError.local === true : true,
     });
-    return { connectionId, ok: false, category: classified.category, reasonCode: classified.reasonCode, status: upstreamError?.status ?? result?.status ?? null };
+    return { connectionId, ok: false, category: classified.category, reasonCode: classified.reasonCode, status: rawStatus };
   } catch {
     // Unexpected throw (core threw instead of returning a result): a
     // transient probe failure. Never leak the thrown message.

@@ -32,6 +32,8 @@ export const REASON_CODES = Object.freeze([
   "capacity",
   "refresh_failed",
   "untestable_kind",
+  "possibly_discontinued",
+  "possibly_not_in_plan",
   "unknown",
   "lease_lost",
 ]);

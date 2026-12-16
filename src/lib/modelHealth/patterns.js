@@ -1,12 +1,13 @@
 // All classifier patterns live here (single file, config-driven).
 // Precedence is enforced in classify.js, not by pattern order.
 //
-// Deny-by-default: quota / rate-limit / capacity / billing / auth /
-// permission / access / transient evidence in ANY structured field
-// (code, type, status string, details[].reason — normalized to
-// lowercase snake_case by classify.js) or in the message VETOES any
-// destructive verdict. Discontinued/not_in_plan require positive
-// model-specific evidence after no veto fired.
+// Design (audit round 3): automatic remove/disable happens ONLY for the
+// allowlisted structured signatures in signatures.js, after the
+// whole-body veto below found nothing in the ENTIRE raw upstream body.
+// Text that merely looks retired / plan-denied becomes a `review`
+// suggestion (possibly_discontinued / possibly_not_in_plan) — the user
+// decides. There is deliberately NO bare "upgrade" entitlement rule and
+// no text path to `not_in_plan`.
 
 // Capability/route mismatch wording — moved from
 // src/app/api/models/test/ping.js (which re-imports it). Only these failures
@@ -14,57 +15,48 @@
 export const CAPABILITY_MISMATCH_PATTERN =
   /does not support|not supported|unsupported|no such (?:endpoint|route|api)|unknown (?:endpoint|route)|method not allowed/i;
 
-// Account-level evidence (quota / billing / auth / rate limit / capacity /
-// access). Any hit is an account problem, never a model problem — checked
-// before every destructive verdict.
+// Whole-body veto vocabulary. classify.js scans the ENTIRE raw body text
+// (all nested fields, numeric codes' surroundings, metadata.raw,
+// details[], ...) plus every parsed structured field and the message,
+// lowercased, against these groups IN ORDER. Any hit → never destructive
+// (account or transient). First matching group wins the reasonCode;
+// ordering only picks the label, every group vetoes.
+export const VETO_WORD_GROUPS = [
+  { category: "account", reasonCode: "rate_limited", pattern: /rate[_ ]limit|ratelimit|rate[_ ]exceeded|request[_ ]rate|too many requests|throttl/ },
+  { category: "account", reasonCode: "capacity", pattern: /capacity/ },
+  { category: "account", reasonCode: "quota", pattern: /quota|limit|exceeded|exhausted|monthly|daily|premium/ },
+  { category: "account", reasonCode: "billing", pattern: /credit|balance|billing|payment|insufficient/ },
+  { category: "account", reasonCode: "auth", pattern: /unauthenticated|unauthorized|invalid[_ ]token|expired[_ ]token|invalid[_ ]api[_-]?key|api[_-]?key|authentication|suspended|banned/ },
+  { category: "account", reasonCode: "permission", pattern: /permission|forbidden|access|denied/ },
+  { category: "account", reasonCode: "capacity", pattern: /capacity/ },
+  { category: "transient", reasonCode: "timeout", pattern: /timeout|timed out/ },
+  { category: "transient", reasonCode: "network", pattern: /network|econn|enotfound|socket/ },
+  { category: "transient", reasonCode: "upstream_5xx", pattern: /overloaded|unavailable|try again|retry|temporarily/ },
+];
+
+// Legacy message-vocabulary exports (kept for compatibility with older
+// importers/tests; classify.js itself uses VETO_WORD_GROUPS over the
+// whole body). Do not add new destructive rules here.
 export const ACCOUNT_VOCAB_PATTERNS = [
   { reasonCode: "quota", pattern: /quota|resource (?:has been )?exhausted/i },
   { reasonCode: "billing", pattern: /insufficient (?:balance|credits?|funds)|credit insufficient|credit balance|balance too low|payment required|billing|not enough (?:credits?|balance|funds)|low (?:credit )?balance/i },
   { reasonCode: "rate_limited", pattern: /rate[_ ]limit|rate limited|too many requests|throttl/i },
   { reasonCode: "capacity", pattern: /\bcapacity\b/i },
   { reasonCode: "auth", pattern: /unauthorized|invalid[_ ](?:api[_-]?key|access token|token)|api[_-]?key (?:is )?(?:invalid|required|missing)|authentication (?:failed|error)|invalid credentials|token (?:expired|invalid)|expired token|account (?:is )?(?:suspended|banned|disabled)|suspended|banned/i },
-  // Access/permission wording: the provider may simply be hiding the model
-  // from this account. Never plan evidence, never retirement evidence.
   { reasonCode: "permission", pattern: /do not have access|does not have access|no access|access denied|permission|not authorized|\bforbidden\b/i },
 ];
 
-// Structured-field account vetoes — applied to EVERY normalized structured
-// field (code, type, status string, each details[].reason), never just the
-// code field: a veto token in `type` (e.g. insufficient_quota) must beat a
-// discontinued code in `code` in the same response.
-export const ACCOUNT_FIELD_PATTERNS = [
-  { reasonCode: "quota", pattern: /quota|resource_exhausted/ },
-  { reasonCode: "billing", pattern: /billing|payment|credit|balance|insufficient_(?:balance|credit|funds)/ },
-  { reasonCode: "rate_limited", pattern: /rate_limit|too_many_requests|rate_limited|throttl/ },
-  { reasonCode: "capacity", pattern: /capacity/ },
-  { reasonCode: "permission", pattern: /permission|access_denied|no_access|not_authorized|forbidden/ },
-  { reasonCode: "auth", pattern: /unauthorized|invalid_token|invalid_api_key|invalid_access_token|authentication|invalid_credentials|token_expired|expired_token|access_token_expired|account_suspended|account_banned|account_disabled|suspended|banned|(?:^|_)token(?:_|$)/ },
-];
-
-// Structured-field transient vetoes (veto like account fields).
-export const TRANSIENT_FIELD_PATTERNS = [
-  { reasonCode: "timeout", pattern: /timeout|timed_out|deadline_exceeded/ },
-  { reasonCode: "upstream_5xx", pattern: /overload|unavailable|server_error|internal_error|temporarily/ },
-  { reasonCode: "network", pattern: /network|connection_(?:reset|refused|failed|error)|econn|enotfound|socket/ },
-];
-
-// Permission-ambiguous wording: the provider cannot distinguish "missing"
-// from "not yours to see". Never destructive evidence. (Subsumed in
-// practice by the access veto in ACCOUNT_VOCAB_PATTERNS; kept exported
-// for the explicit guard in classify.js.)
 export const PERMISSION_AMBIGUITY_PATTERN =
   /not found or no access|missing or no access|no access[^.]{0,40}not found|not found[^.]{0,40}no access|permission[^.]{0,40}not found/i;
 
-// Transient evidence: timeouts and network failures.
 export const TIMEOUT_PATTERN = /timed? ?out|timeout|ETIMEDOUT|aborted|abort/i;
 export const NETWORK_PATTERN = /ECONNRESET|ENOTFOUND|ECONNREFUSED|EAI_AGAIN|socket hang up|fetch failed|network/i;
 export const OVERLOADED_PATTERN = /overloaded|server is overloaded/i;
 export const UNAVAILABLE_PATTERN = /\bunavailable\b/i;
 
-// Explicit plan/entitlement evidence. Plan vocabulary alone ("upgrade",
-// "tier") needs the exact model token in the message (enforced in
-// classify.js). Generic access wording ("you do not have access to the
-// model") is deliberately NOT here — it is a veto, never plan evidence.
+// Plan-denial WORDING — review evidence only (possibly_not_in_plan),
+// never automatic disable evidence. The bare word "upgrade" is NOT here:
+// "Upgrade your SDK to use model alpha!" must not read as a plan denial.
 export const ENTITLEMENT_DENIAL_PATTERNS = [
   /not available on your (?:current )?plan/i,
   /not available on the (?:current )?plan/i,
@@ -72,19 +64,19 @@ export const ENTITLEMENT_DENIAL_PATTERNS = [
   /your tier does not include/i,
   /tier does not include/i,
   /requires? (?:a |an |the )?(?:paid|pro|higher|premium|enterprise) (?:plan|tier|subscription)/i,
+  /upgrade\s+to\s+(?:a\s+|an\s+|the\s+)?(?:paid|pro|higher|premium|enterprise)/i,
   /not included in your (?:subscription|plan|tier)/i,
   /available only (?:on|with|for) (?:a |an |the |your )?(?:paid|pro|higher|premium|enterprise) (?:plan|tier|subscription)/i,
-  /upgrade/i,
 ];
 
-// Retirement wording. Combined with an exact-token model mention (in
-// classify.js) this is discontinued evidence; alone it is not.
+// Retirement wording. Combined with an exact-token model mention this is
+// REVIEW evidence (possibly_discontinued); alone it is nothing.
 export const RETIREMENT_PATTERN = /does not exist|not found|deprecated|decommissioned|retired|no longer available/i;
 export const RETIREMENT_DEPRECATION_PATTERN = /deprecat|decommission|retired|no longer available/i;
 
-// Structured provider codes — evidence comes ONLY from structured fields
-// (any of code/type/status/reason, normalized), never from substrings of
-// the message. A code here never wins over a veto in any other field.
+// Structured codes — REVIEW evidence (and, for allowlisted providers via
+// signatures.js, automatic evidence). A code here never wins over a
+// whole-body veto.
 export const STRUCTURED_PLAN_CODES = new Set([
   "model_not_available_on_plan",
   "plan_not_supported",
@@ -99,12 +91,3 @@ export const STRUCTURED_DISCONTINUED_CODES = new Map([
   ["model_deprecated", "model_deprecated"],
   ["model_decommissioned", "model_deprecated"],
 ]);
-
-// Providers whose executors synthesize statuses/codes from message text
-// (commandcode maps any "not found" to 404; codex has model-unrelated 404s):
-// for these, only structured fields count as model evidence (vetoes from
-// the message still apply).
-export const PROVIDER_RULES = Object.freeze({
-  commandcode: { structuredOnly: true },
-  codex: { structuredOnly: true },
-});

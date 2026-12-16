@@ -1,47 +1,47 @@
 // Pure probe-failure classifier. Deny by default: a false "inconclusive"
-// is cheap, a false delete is not. Precedence:
-//   0. VETO — account/transient evidence in ANY structured field
-//      (code, type, status string, details[].reason; normalized
-//      camelCase/snake/SCREAMING -> one snake_case form) beats every
-//      destructive code in any other field.
-//   1. VETO — account statuses (401/402/429) and transient statuses
-//      (408, 5xx, 0).
-//   2. VETO — account/access vocabulary in the message (quota, billing,
-//      credit, capacity, rate limit, auth/token, permission/access,
-//      suspended), then transient vocabulary (timeout/network/overload/
-//      unavailable).
-//   3. Capability (405 / capability wording) -> inconclusive-grade.
-//   4. not_in_plan POSITIVE evidence only: a structured plan code in any
-//      field, or explicit plan/tier/upgrade wording naming the exact
-//      model. Generic access wording is a veto (step 2), never this.
-//   5. 403 fallback -> account/permission. Blocks discontinued, but a
-//      structured plan code (step 4) still wins over the bare status.
-//   6. discontinued POSITIVE evidence only: a structured discontinued
-//      code in any field, or the exact model named with retirement
-//      wording — never with access/permission wording (step 2 vetoed).
-//   7. Inconclusive.
-// Status alone never yields discontinued/not_in_plan. Local errors
-// (no upstream response) never yield them either. For structuredOnly
-// providers only structured fields count as model evidence (vetoes from
-// the message still apply).
+// is cheap, a false delete is not.
+//
+// Automatic remove/disable is allowed ONLY for an allowlisted provider
+// whose EXACT structured signature matches (signatures.js) AND after the
+// whole-body veto found nothing. Everything that merely looks retired or
+// plan-denied by text becomes `review` (possibly_discontinued /
+// possibly_not_in_plan) — the sweep records it and the user decides.
+//
+// Precedence:
+//   0. WHOLE-BODY VETO — veto vocabulary anywhere in the entire raw body
+//      text (all nested fields, metadata.raw, details[], numeric-code
+//      surroundings) plus every parsed field and the message → account /
+//      transient. Never destructive, whatever structured codes say.
+//   1. STATUS / NUMERIC VETO — 401/402/408/429/5xx in the raw HTTP status,
+//      the executor-parsed status, any other captured status, a numeric
+//      code field, or a numeric code/status nested anywhere in the raw
+//      JSON → account / transient. (403 is handled at step 4.)
+//   2. Capability (405 / capability wording) → inconclusive-grade.
+//   3. SIGNATURES (non-local, allowlisted providers only): exact
+//      discontinued signature → discontinued; structured plan code →
+//      not_in_plan.
+//   4. Bare 403 (status or numeric): plan-ish evidence → review
+//      possibly_not_in_plan; otherwise account/permission.
+//   5. REVIEW suggestions (non-local): retired-looking structured code or
+//      retirement wording naming the exact model → possibly_discontinued;
+//      plan-looking code or entitlement wording naming the model →
+//      possibly_not_in_plan.
+//   6. Inconclusive.
+// Status alone never yields discontinued/not_in_plan. Local errors (no
+// upstream response) never yield destructive or review verdicts.
 
 import {
   CAPABILITY_MISMATCH_PATTERN,
-  ACCOUNT_VOCAB_PATTERNS,
-  ACCOUNT_FIELD_PATTERNS,
-  TRANSIENT_FIELD_PATTERNS,
-  PERMISSION_AMBIGUITY_PATTERN,
-  TIMEOUT_PATTERN,
-  NETWORK_PATTERN,
-  OVERLOADED_PATTERN,
-  UNAVAILABLE_PATTERN,
+  VETO_WORD_GROUPS,
   ENTITLEMENT_DENIAL_PATTERNS,
   RETIREMENT_PATTERN,
-  RETIREMENT_DEPRECATION_PATTERN,
   STRUCTURED_PLAN_CODES,
   STRUCTURED_DISCONTINUED_CODES,
-  PROVIDER_RULES,
 } from "./patterns.js";
+import {
+  matchDiscontinuedSignature,
+  matchPlanSignature,
+} from "./signatures.js";
 
 function escapeRegExp(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -72,93 +72,135 @@ export function mentionsModelExactToken(message, modelId) {
   return re.test(message);
 }
 
+const NUMERIC_CODE_KEY = /^(code|status|statuscode|httpstatus|http_status)$/i;
+
+// Collect every numeric HTTP-ish code hiding in the raw body: numbers (or
+// numeric strings) under code/status-like keys at ANY depth, plus a text
+// fallback for bodies that are not clean JSON. This is what stops
+// CommandCode's HTTP 400 {code: 429, type: "model_not_found"}.
+function collectNumericCodes(rawBody, out) {
+  if (typeof rawBody !== "string" || rawBody === "") return;
+  try {
+    const parsed = JSON.parse(rawBody);
+    const walk = (value, key, depth) => {
+      if (depth > 10 || value === null || value === undefined) return;
+      if (Array.isArray(value)) {
+        for (const item of value) walk(item, key, depth + 1);
+        return;
+      }
+      if (typeof value === "object") {
+        for (const [k, v] of Object.entries(value)) walk(v, k, depth + 1);
+        return;
+      }
+      if (!key || !NUMERIC_CODE_KEY.test(key)) return;
+      const n = typeof value === "number" ? value
+        : (typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : null);
+      if (n !== null && Number.isFinite(n)) out.add(n);
+    };
+    walk(parsed, "", 0);
+  } catch { /* fall through to the text scan below */ }
+  const text = rawBody.toLowerCase();
+  for (const m of text.matchAll(/"(?:code|status|statuscode|httpstatus|http_status)"\s*:\s*(\d{3})\b/g)) {
+    out.add(Number(m[1]));
+  }
+}
+
 /**
  * @param {{ providerId: string, modelId: string, status: number|null,
+ *   parsedStatus?: number|null, statuses?: number[],
  *   code?: string|null, type?: string|null, statusField?: string|null,
- *   reasons?: string[], message: string, local?: boolean }} input
- * @returns {{ category: "discontinued"|"not_in_plan"|"account"|"transient"|"capability"|"inconclusive", reasonCode: string }}
+ *   reasons?: string[], message: string, rawBody?: string|null, local?: boolean }} input
+ * @returns {{ category: "discontinued"|"not_in_plan"|"review"|"account"|"transient"|"capability"|"inconclusive", reasonCode: string }}
  */
-export function classifyProbeFailure({ providerId, modelId, status, code, type, statusField, reasons, message, local } = {}) {
+export function classifyProbeFailure({ providerId, modelId, status, parsedStatus, statuses, code, type, statusField, reasons, message, rawBody, local } = {}) {
   const msg = typeof message === "string" ? message : "";
   const st = Number.isFinite(status) ? status : null;
-  const structuredOnly = PROVIDER_RULES[providerId]?.structuredOnly === true;
-  const fields = [code, type, statusField, ...(Array.isArray(reasons) ? reasons : [])]
+  const reasonList = Array.isArray(reasons) ? reasons : [];
+  const fields = [code, type, statusField, ...reasonList]
     .map(normalizeProbeCode)
     .filter(Boolean);
+  const normCode = normalizeProbeCode(typeof code === "string" ? code : null);
+  const normType = normalizeProbeCode(typeof type === "string" ? type : null);
 
-  // 0. Structured-field vetoes: any field, any veto vocabulary. A vetoed
-  //    response can never remove/disable a model, whatever other fields say.
-  for (const field of fields) {
-    for (const { reasonCode, pattern } of ACCOUNT_FIELD_PATTERNS) {
-      if (pattern.test(field)) return { category: "account", reasonCode };
-    }
-  }
-  for (const field of fields) {
-    for (const { reasonCode, pattern } of TRANSIENT_FIELD_PATTERNS) {
-      if (pattern.test(field)) return { category: "transient", reasonCode };
-    }
+  // 0a. Structured-field vetoes first (historical label precedence):
+  //     a veto token in code/type/status/reasons labels the result even
+  //     when the HTTP status would label it differently.
+  const fieldHaystack = fields.join(" ");
+  for (const { category, reasonCode, pattern } of VETO_WORD_GROUPS) {
+    if (pattern.test(fieldHaystack)) return { category, reasonCode };
   }
 
-  // 1. Account / transient statuses veto destructive evidence too.
-  if (st === 401) return { category: "account", reasonCode: "auth" };
-  if (st === 402) return { category: "account", reasonCode: "billing" };
-  if (st === 429) return { category: "account", reasonCode: "rate_limited" };
-  if (st === 408) return { category: "transient", reasonCode: "timeout" };
-  if (st !== null && st >= 500) return { category: "transient", reasonCode: "upstream_5xx" };
-
-  // 2. Message vetoes: account/access vocabulary, then transient vocabulary.
-  for (const { reasonCode, pattern } of ACCOUNT_VOCAB_PATTERNS) {
-    if (pattern.test(msg)) return { category: "account", reasonCode };
+  // 1. Status / numeric vetoes (403 deferred to step 4).
+  const numericCodes = new Set();
+  for (const s of [st, Number.isFinite(parsedStatus) ? parsedStatus : null, ...(Array.isArray(statuses) ? statuses : [])]) {
+    if (Number.isFinite(s)) numericCodes.add(s);
   }
-  if (TIMEOUT_PATTERN.test(msg)) return { category: "transient", reasonCode: "timeout" };
-  if (NETWORK_PATTERN.test(msg)) return { category: "transient", reasonCode: "network" };
-  if (OVERLOADED_PATTERN.test(msg) || UNAVAILABLE_PATTERN.test(msg)) {
-    return { category: "transient", reasonCode: "upstream_5xx" };
+  for (const f of fields) {
+    if (/^\d+$/.test(f)) numericCodes.add(Number(f));
+  }
+  collectNumericCodes(rawBody, numericCodes);
+  if (numericCodes.has(401)) return { category: "account", reasonCode: "auth" };
+  if (numericCodes.has(402)) return { category: "account", reasonCode: "billing" };
+  if (numericCodes.has(429)) return { category: "account", reasonCode: "rate_limited" };
+  if (numericCodes.has(408)) return { category: "transient", reasonCode: "timeout" };
+  for (const n of numericCodes) {
+    if (n >= 500) return { category: "transient", reasonCode: "upstream_5xx" };
+  }
+  // 0b. Whole-body veto: the ENTIRE raw body text plus every parsed field
+  //    and the message. Nested vetoes (metadata.raw, details[], sibling
+  //    fields an executor dropped) all land here. In-memory only — the
+  //    raw body never leaves the probe.
+  const haystack = [
+    typeof rawBody === "string" ? rawBody : "",
+    msg,
+    typeof code === "string" ? code : "",
+    typeof type === "string" ? type : "",
+    typeof statusField === "string" ? statusField : "",
+    ...reasonList.filter((r) => typeof r === "string"),
+    ...fields,
+  ].join(" ").toLowerCase();
+  for (const { category, reasonCode, pattern } of VETO_WORD_GROUPS) {
+    if (pattern.test(haystack)) return { category, reasonCode };
   }
   if (st === 0) return { category: "transient", reasonCode: "network" };
 
-  // 3. Capability (wrong route/kind — says nothing about the model).
-  if (st === 405 || CAPABILITY_MISMATCH_PATTERN.test(msg)) {
+
+  // 2. Capability (wrong route/kind — says nothing about the model).
+  if (numericCodes.has(405) || CAPABILITY_MISMATCH_PATTERN.test(msg)) {
     return { category: "capability", reasonCode: "capability" };
   }
 
-  if (!local) {
-    // 4. not_in_plan positive evidence: structured plan code in ANY field,
-    //    or entitlement wording naming the exact model. (Access wording
-    //    already vetoed at step 2, so it can never reach this branch.)
-    if (fields.some((f) => STRUCTURED_PLAN_CODES.has(f))) {
-      return { category: "not_in_plan", reasonCode: "not_in_plan" };
-    }
-    if (!structuredOnly && mentionsModelExactToken(msg, modelId)
-      && ENTITLEMENT_DENIAL_PATTERNS.some((p) => p.test(msg))) {
-      return { category: "not_in_plan", reasonCode: "not_in_plan" };
-    }
-  }
-
-  // 5. A bare 403 is an account permission problem. It blocks discontinued
-  //    evidence below, but not the structured plan code handled above.
-  //    Permission-ambiguous wording ("not found or no access") is likewise
-  //    never destructive (the access veto at step 2 normally fires first).
-  if (PERMISSION_AMBIGUITY_PATTERN.test(msg)) {
-    return { category: "inconclusive", reasonCode: "unknown" };
-  }
-  if (st === 403) return { category: "account", reasonCode: "permission" };
+  const mentions = mentionsModelExactToken(msg, modelId);
+  const planIsh = fields.some((f) => STRUCTURED_PLAN_CODES.has(f))
+    || (mentions && ENTITLEMENT_DENIAL_PATTERNS.some((p) => p.test(msg)));
+  const discontinuedIsh = fields.some((f) => STRUCTURED_DISCONTINUED_CODES.has(f))
+    || (mentions && RETIREMENT_PATTERN.test(msg));
 
   if (!local) {
-    // 6. Discontinued positive evidence: structured code in ANY field, or
-    //    the exact model named with retirement wording.
-    for (const field of fields) {
-      const reasonCode = STRUCTURED_DISCONTINUED_CODES.get(field);
-      if (reasonCode) return { category: "discontinued", reasonCode };
-    }
-    if (!structuredOnly && mentionsModelExactToken(msg, modelId) && RETIREMENT_PATTERN.test(msg)) {
-      return {
-        category: "discontinued",
-        reasonCode: RETIREMENT_DEPRECATION_PATTERN.test(msg) ? "model_deprecated" : "model_not_found",
-      };
+    // 3. Allowlisted exact signatures — the ONLY automatic path.
+    const ctx = { status: st, code: normCode, type: normType, fields, message: msg, modelId };
+    const discReason = matchDiscontinuedSignature(providerId, ctx);
+    if (discReason) return { category: "discontinued", reasonCode: discReason };
+    if (matchPlanSignature(providerId, ctx)) {
+      return { category: "not_in_plan", reasonCode: "not_in_plan" };
     }
   }
 
-  // 7. Everything else: report only, never act.
+  // 4. Bare 403: an account permission problem unless the evidence is
+  //    plan-shaped — plan-shaped TEXT at 403 is a review suggestion,
+  //    never an automatic disable (that needs step 3's signature).
+  if (st === 403 || numericCodes.has(403)) {
+    if (!local && planIsh) return { category: "review", reasonCode: "possibly_not_in_plan" };
+    return { category: "account", reasonCode: "permission" };
+  }
+
+  if (!local) {
+    // 5. Review suggestions: probably discontinued / probably not in
+    //    plan by text or non-signature structured code. The user decides.
+    if (discontinuedIsh) return { category: "review", reasonCode: "possibly_discontinued" };
+    if (planIsh) return { category: "review", reasonCode: "possibly_not_in_plan" };
+  }
+
+  // 6. Everything else: report only, never act.
   return { category: "inconclusive", reasonCode: "unknown" };
 }

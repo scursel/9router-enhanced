@@ -96,3 +96,45 @@ describe("combineAccountResults", () => {
     ]);
   });
 });
+
+describe("review verdicts block automatic action", () => {
+  it("[review, review] → review possibly_discontinued", () => {
+    const r = combineAccountResults({
+      results: [fail("a", "review", "possibly_discontinued", 404), fail("b", "review", "possibly_discontinued", 404)],
+      vetoes: [],
+    });
+    expect(r).toMatchObject({ verdict: "review", reasonCode: "possibly_discontinued", status: 404 });
+  });
+
+  it("[review possibly_not_in_plan x2] → review possibly_not_in_plan", () => {
+    const r = combineAccountResults({
+      results: [fail("a", "review", "possibly_not_in_plan", 403), fail("b", "review", "possibly_not_in_plan", 403)],
+      vetoes: [],
+    });
+    expect(r).toMatchObject({ verdict: "review", reasonCode: "possibly_not_in_plan" });
+  });
+
+  it("[review, discontinued] → review (unanimity broken, never remove)", () => {
+    const r = combineAccountResults({
+      results: [fail("a", "review", "possibly_discontinued", 404), fail("b", "discontinued", "model_not_found", 404)],
+      vetoes: [],
+    });
+    expect(r.verdict).toBe("review");
+  });
+
+  it("[ok, review] → ok", () => {
+    const r = combineAccountResults({
+      results: [ok("a"), fail("b", "review", "possibly_discontinued", 404)],
+      vetoes: [],
+    });
+    expect(r.verdict).toBe("ok");
+  });
+
+  it("[review, account] → none/account (blockers still win)", () => {
+    const r = combineAccountResults({
+      results: [fail("a", "review", "possibly_discontinued", 404), fail("b", "account", "quota", 429)],
+      vetoes: [],
+    });
+    expect(r).toMatchObject({ verdict: "none", vetoedBy: "account" });
+  });
+});

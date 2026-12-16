@@ -338,7 +338,7 @@ describe("probeModelAllAccounts", () => {
     expect(h.listAccounts).not.toHaveBeenCalled();
   });
 
-  it("real handleChatCore + mocked transport: 404 structured → remove, exactly one fetch", async () => {
+  it("real handleChatCore + mocked transport: 404 structured on non-allowlisted → review, exactly one fetch", async () => {
     h.mode = "real";
     h.fetchMock.mockImplementation(async () => new Response(
       JSON.stringify({ error: { code: "model_not_found", message: "The model m1 does not exist" } }),
@@ -351,7 +351,7 @@ describe("probeModelAllAccounts", () => {
     });
     const r = await probeModelAllAccounts({ providerId: "cline", modelId: "m1", kind: "llm" });
     expect(h.fetchMock).toHaveBeenCalledTimes(1);
-    expect(r.verdict).toBe("remove");
+    expect(r.verdict).toBe("review");
     expect(JSON.stringify(r)).not.toContain("does not exist");
   });
 });
