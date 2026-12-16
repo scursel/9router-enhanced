@@ -13,6 +13,7 @@ export default function AutoModelHealthCard() {
   const [rules, setRules] = useState({});
   const [saving, setSaving] = useState(false);
   const [runLoading, setRunLoading] = useState(false);
+  const [reviewPendingTotal, setReviewPendingTotal] = useState(null);
   const [error, setError] = useState("");
   const notify = useNotificationStore();
   // Custom (OpenAI-compatible) nodes are stored under generated ids; show
@@ -27,6 +28,7 @@ export default function AutoModelHealthCard() {
         const data = await res.json();
         setSettings(data.settings || { enabled: false, lastRunAt: null, lastResult: null });
         setRules(data.rules || {});
+        setReviewPendingTotal(typeof data.reviewPending === "number" ? data.reviewPending : null);
       } else {
         setError(translate("Failed to load daily model test settings"));
       }
@@ -175,6 +177,12 @@ export default function AutoModelHealthCard() {
           </div>
         )}
 
+        {reviewPendingTotal > 0 && (
+          <p className="text-xs text-amber-700 dark:text-amber-400" role="status">
+            {translate("Models awaiting your review")}: {reviewPendingTotal}
+          </p>
+        )}
+
         {lastResult && (
           <div className="pt-4 border-t border-border">
             <p className="text-sm font-medium mb-2">
@@ -218,6 +226,11 @@ export default function AutoModelHealthCard() {
                       {(provider.disabled || 0) > 0 && (
                         <span className="rounded-md bg-amber-500/10 px-1.5 py-0.5 text-amber-700 dark:text-amber-400">
                           {provider.disabled} <span>{translate("disabled")}</span>
+                        </span>
+                      )}
+                      {(provider.reviewPending || 0) > 0 && (
+                        <span className="rounded-md bg-amber-500/10 px-1.5 py-0.5 text-amber-700 dark:text-amber-400">
+                          {provider.reviewPending} {translate("to review")}
                         </span>
                       )}
                       {(provider.inconclusive || 0) > 0 && (

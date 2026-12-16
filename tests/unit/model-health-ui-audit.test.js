@@ -65,3 +65,23 @@ describe("ModelHealthSection per-pass counts", () => {
     expect(SECTION).toMatch(/pass === 1/);
   });
 });
+
+describe("review UI (needs your review)", () => {
+  it("ModelHealthSection lists pending review entries with Remove/Disable/Dismiss actions", () => {
+    expect(SECTION).toContain("Needs your review");
+    expect(SECTION).toContain("/review");
+    expect(SECTION).toContain('translate("Remove")');
+    expect(SECTION).toContain('translate("Disable")');
+    expect(SECTION).toContain('translate("Dismiss")');
+    expect(SECTION).toContain("data?.review");
+  });
+
+  it("sweep result view groups review entries instead of acting on them", () => {
+    expect(SECTION).toContain("result.review");
+  });
+
+  it("profile card shows the pending-review count", () => {
+    expect(CARD).toContain("reviewPending");
+    expect(CARD).toContain("to review");
+  });
+});

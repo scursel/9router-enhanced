@@ -7,7 +7,7 @@ import { useNotificationStore } from "@/store/notificationStore";
 import { splitNdjsonLines, flushNdjsonBuffer } from "@/shared/utils/ndjson.js";
 
 const CONFIRM_MESSAGE =
-  "Each model is tested one at a time. Discontinued models are removed, models outside your plan are disabled. Quota, account and connection errors never change anything.";
+  "Each model is tested one at a time. Models proven discontinued are removed and models proven outside your plan are disabled. Anything only probably wrong is listed under \"Needs your review\" for you to decide. Quota, account and connection errors never change anything.";
 
 const formatEntry = (entry) => {
   if (typeof entry === "string") return entry;
@@ -21,6 +21,8 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
   const notify = useNotificationStore();
   const [ruleEnabled, setRuleEnabled] = useState(false);
   const [suspects, setSuspects] = useState([]);
+  const [reviewEntries, setReviewEntries] = useState([]);
+  const [decidingKey, setDecidingKey] = useState(null);
   const [savingRule, setSavingRule] = useState(false);
 
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -41,6 +43,7 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
       const data = await res.json();
       setRuleEnabled(data?.rule?.enabled === true);
       setSuspects(Array.isArray(data?.suspects) ? data.suspects : []);
+      setReviewEntries(Array.isArray(data?.review) ? data.review : []);
     } catch {
       // Rule state is best-effort; the toggle simply reflects the last load.
     }
@@ -71,6 +74,25 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
       notify.error(translate("Could not update the daily model test setting."));
     } finally {
       setSavingRule(false);
+    }
+  };
+
+  const handleReviewDecision = async (entry, action) => {
+    const key = `${entry.id}\u0000${entry.type || "llm"}`;
+    setDecidingKey(key);
+    try {
+      const res = await fetch(`/api/models/health/${providerId}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modelId: entry.id, type: entry.type || "llm", action }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await onSweepDone?.();
+      fetchRule();
+    } catch {
+      notify.error(translate("Could not apply the review decision."));
+    } finally {
+      setDecidingKey(null);
     }
   };
 
@@ -253,6 +275,35 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
             {suspects.map((s) => s.id).join(", ")}
           </p>
         )}
+        {reviewEntries.length > 0 && (
+          <div className="flex flex-col gap-1.5" role="status">
+            <p className="text-[11px] font-medium text-text-muted">
+              {translate("Needs your review")} ({reviewEntries.length}) — {translate("probably discontinued or outside your plan; nothing was changed")}
+            </p>
+            {reviewEntries.map((entry) => {
+              const key = `${entry.id}\u0000${entry.type || "llm"}`;
+              const busy = decidingKey === key;
+              return (
+                <div key={key} className="flex flex-wrap items-center gap-1.5 rounded-md bg-surface-2 px-2 py-1.5">
+                  <span className="min-w-0 flex-1 truncate text-[11px] text-text-main">
+                    {entry.id}
+                    {entry.reasonCode ? ` · ${entry.reasonCode}` : ""}
+                    {entry.status != null ? ` · HTTP ${entry.status}` : ""}
+                  </span>
+                  <Button size="sm" variant="secondary" disabled={busy} onClick={() => handleReviewDecision(entry, "remove")}>
+                    {translate("Remove")}
+                  </Button>
+                  <Button size="sm" variant="secondary" disabled={busy} onClick={() => handleReviewDecision(entry, "disable")}>
+                    {translate("Disable")}
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => handleReviewDecision(entry, "dismiss")}>
+                    {translate("Dismiss")}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <Modal
@@ -295,6 +346,7 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
               <>
                 {summaryGroup(translate("Removed"), result.removed)}
                 {summaryGroup(translate("Disabled"), result.disabled)}
+                {summaryGroup(translate("Needs your review"), result.review)}
                 {summaryGroup(translate("Inconclusive"), result.inconclusive)}
                 {summaryGroup(translate("Untestable"), result.untestable)}
                 {summaryGroup(translate("Combos changed"), result.combosChanged)}
