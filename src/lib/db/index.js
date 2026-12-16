@@ -48,7 +48,7 @@ export {
   getCustomModels, addCustomModel, deleteCustomModel,
   getMitmAlias, setMitmAliasAll,
   getCustomModelTx, deleteCustomModelTx, getModelAliasesTx, deleteModelAliasesTx,
-  hasCustomModelOfOtherTypeTx, hasAnyCustomModelTx,
+  hasCustomModelOfOtherTypeTx, hasAnyCustomModelTx, addCustomModelTx,
 } from "./repos/aliasRepo.js";
 
 // Removed-model tombstones, health suspects, provider leases, generations
@@ -67,7 +67,7 @@ export {
 } from "./repos/modelGenerationsRepo.js";
 
 // Measured model facts (context window, reasoning) per provider+model
-export { getModelMeta, getModelMetaFor, setModelMeta } from "./repos/modelMetaRepo.js";
+export { getModelMeta, getModelMetaFor, setModelMeta, setModelMetaTx } from "./repos/modelMetaRepo.js";
 
 // Pricing
 export {

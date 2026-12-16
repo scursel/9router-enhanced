@@ -22,6 +22,12 @@ vi.mock("@/lib/db/index.js", () => ({
   setModelMeta: vi.fn(async () => ({})),
   getSettings: fakes.getSettings,
   updateSettings: fakes.updateSettings,
+  // Present so runImport's named imports link; the tx write path only
+  // engages when a leaseOwner is passed (never in this suite).
+  getAdapter: vi.fn(async () => ({ transaction: (fn) => fn() })),
+  addCustomModelTx: vi.fn(),
+  setModelMetaTx: vi.fn(),
+  isLeaseHeldTx: vi.fn(() => true),
 }));
 
 vi.mock("@/shared/utils/machineId", () => ({

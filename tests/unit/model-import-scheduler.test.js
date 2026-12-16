@@ -267,6 +267,54 @@ describe("runAutoImportForProvider (import flow)", () => {
   });
 });
 
+describe("runImport transactional lease guard", () => {
+  it("lease stolen between renew and write → model NOT written; clean run writes", async () => {
+    const db = await import("@/lib/db/index.js");
+    const { runImport } = await import("@/lib/modelImport/runImport.js");
+    // Unique providerId: lease rows are keyed by provider, so a leaked
+    // lease here must never block other tests using real providers.
+    const providerId = `txlease-prov-${Date.now()}`;
+    const alias = `txlease-${Date.now()}`;
+    const TTL = 60_000;
+    const owner1 = `import-auto:txok-${Date.now()}`;
+    const owner2 = `import-auto:txsteal-${Date.now()}`;
+    try {
+      // Positive control: renew succeeds, nobody steals → write lands.
+      await db.acquireProviderLease(providerId, owner1, TTL);
+      const okRun = await runImport({
+        providerId, storageAlias: alias, models: [{ id: "txm-1", kind: "llm" }], testFirst: false, leaseOwner: owner1,
+        deps: { beforeWrite: () => db.renewProviderLease(providerId, owner1, TTL) },
+      });
+      expect(okRun.imported).toEqual(["txm-1"]);
+      expect((await db.getCustomModels()).filter((m) => m.providerAlias === alias)).toHaveLength(1);
+      await db.releaseProviderLease(providerId, owner1);
+      await db.deleteCustomModel({ providerAlias: alias, id: "txm-1", type: "llm" });
+
+      // Lease stolen AFTER the renew check but BEFORE the write transaction:
+      // the in-transaction ownership check must stop the write.
+      await db.acquireProviderLease(providerId, owner2, TTL);
+      const stolenRun = await runImport({
+        providerId, storageAlias: alias, models: [{ id: "txm-2", kind: "llm" }], testFirst: false, leaseOwner: owner2,
+        deps: {
+          beforeWrite: async () => {
+            const ok = await db.renewProviderLease(providerId, owner2, TTL);
+            await db.releaseProviderLease(providerId, owner2);
+            await db.acquireProviderLease(providerId, "thief", TTL);
+            return ok;
+          },
+        },
+      });
+      expect(stolenRun.imported).toEqual([]);
+      expect(stolenRun.failed).toEqual([expect.objectContaining({ id: "txm-2", reasonCode: "lease_lost" })]);
+      expect((await db.getCustomModels()).filter((m) => m.providerAlias === alias)).toEqual([]);
+    } finally {
+      await db.releaseProviderLease(providerId, owner1).catch(() => {});
+      await db.releaseProviderLease(providerId, owner2).catch(() => {});
+      await db.releaseProviderLease(providerId, "thief").catch(() => {});
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // runAllAutoImports
 // ---------------------------------------------------------------------------

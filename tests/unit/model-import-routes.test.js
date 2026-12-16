@@ -17,6 +17,9 @@ const releaseProviderLease = vi.fn(async () => {});
 const clearRemovedModels = vi.fn(async () => []);
 const getSuspects = vi.fn(async () => ({}));
 const setSuspects = vi.fn(async (alias, map) => map);
+const clearRemovedModelsTx = vi.fn();
+const getSuspectsTx = vi.fn(() => ({}));
+const setSuspectsTx = vi.fn();
 const renewProviderLease = vi.fn(async () => true);
 const isLeaseHeldTx = vi.fn(() => true);
 const getAdapter = vi.fn(async () => ({ transaction: (fn) => fn() }));
@@ -50,6 +53,9 @@ vi.mock("@/lib/db/index.js", () => ({
   isLeaseHeldTx: (...args) => isLeaseHeldTx(...args),
   getSuspects: (...args) => getSuspects(...args),
   setSuspects: (...args) => setSuspects(...args),
+  clearRemovedModelsTx: (...args) => clearRemovedModelsTx(...args),
+  getSuspectsTx: (...args) => getSuspectsTx(...args),
+  setSuspectsTx: (...args) => setSuspectsTx(...args),
 }));
 
 const { GET: candidatesGET, POST: candidatesPOST } = await import(
@@ -86,6 +92,7 @@ beforeEach(() => {
   isLeaseHeldTx.mockReturnValue(true);
   getAdapter.mockResolvedValue({ transaction: (fn) => fn() });
   getSuspects.mockResolvedValue({});
+  getSuspectsTx.mockReturnValue({});
 });
 
 // ---------------------------------------------------------------------------
@@ -349,7 +356,7 @@ describe("POST lease and resurrection clearing", () => {
       onEvent({ type: "done", imported: 2, failed: 0 });
       return { imported: ["m1", "m2"], failed: [] };
     });
-    getSuspects.mockResolvedValue({
+    getSuspectsTx.mockReturnValue({
       m1: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
       keep: { verdict: "disable", reasonCode: "not_in_plan", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
     });
@@ -360,8 +367,10 @@ describe("POST lease and resurrection clearing", () => {
     expect(res.status).toBe(200);
     await readNdjson(res);
     expect(acquireProviderLease).toHaveBeenCalledWith(KNOWN_PROVIDER, expect.stringMatching(/^import-manual:/), expect.any(Number));
-    expect(clearRemovedModels).toHaveBeenCalledWith("alias-openrouter", ["m1", "m2"]);
-    expect(setSuspects).toHaveBeenCalledWith("alias-openrouter", {
+    // Cleanup is ONE lease-checked transaction (Tx writes with the adapter).
+    expect(clearRemovedModelsTx).toHaveBeenCalledWith(expect.anything(), "alias-openrouter", ["m1", "m2"]);
+    expect(clearRemovedModels).not.toHaveBeenCalled();
+    expect(setSuspectsTx).toHaveBeenCalledWith(expect.anything(), "alias-openrouter", {
       keep: { verdict: "disable", reasonCode: "not_in_plan", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
     });
     const owner = acquireProviderLease.mock.calls[0][1];
@@ -378,7 +387,9 @@ describe("POST lease and resurrection clearing", () => {
     expect(res.status).toBe(200);
     await readNdjson(res);
     expect(clearRemovedModels).not.toHaveBeenCalled();
+    expect(clearRemovedModelsTx).not.toHaveBeenCalled();
     expect(setSuspects).not.toHaveBeenCalled();
+    expect(setSuspectsTx).not.toHaveBeenCalled();
   });
 
   it("manual import renews its lease during the batch (onEachModel wired)", async () => {
@@ -424,7 +435,7 @@ describe("POST lease and resurrection clearing", () => {
         failed: [{ id: "bad", verdict: "remove", reasonCode: "model_not_found", status: 404, accounts: [] }],
       };
     });
-    getSuspects.mockResolvedValue({
+    getSuspectsTx.mockReturnValue({
       good: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
       bad: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
     });
@@ -434,8 +445,8 @@ describe("POST lease and resurrection clearing", () => {
     );
     expect(res.status).toBe(200);
     await readNdjson(res);
-    expect(clearRemovedModels).toHaveBeenCalledWith("alias-openrouter", ["good"]);
-    expect(setSuspects).toHaveBeenCalledWith("alias-openrouter", {
+    expect(clearRemovedModelsTx).toHaveBeenCalledWith(expect.anything(), "alias-openrouter", ["good"]);
+    expect(setSuspectsTx).toHaveBeenCalledWith(expect.anything(), "alias-openrouter", {
       bad: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
     });
   });

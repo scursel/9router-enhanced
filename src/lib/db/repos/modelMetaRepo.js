@@ -1,4 +1,4 @@
-import { makeKv } from "../helpers/kvStore.js";
+import { makeKv, kvGetTx, kvSetTx } from "../helpers/kvStore.js";
 
 // Per provider+model facts measured at the provider, which beat the name-based
 // estimates in open-sse/providers/capabilities.js:
@@ -19,13 +19,7 @@ export async function getModelMetaFor(providerAlias, modelId) {
   return metaKv.get(key(providerAlias, modelId), null);
 }
 
-/**
- * Merge known facts; null/undefined fields leave the stored value alone.
- * @param {{contextWindow?: number|null, reasoning?: boolean|null, source: "provider"|"tested"}} facts
- */
-export async function setModelMeta(providerAlias, modelId, { contextWindow, reasoning, source } = {}) {
-  if (!providerAlias || !modelId) return null;
-  const current = (await getModelMetaFor(providerAlias, modelId)) || {};
+function mergeMeta(current, { contextWindow, reasoning, source } = {}) {
   const next = { ...current };
   if (Number.isInteger(contextWindow) && contextWindow > 0) {
     next.contextWindow = contextWindow;
@@ -37,9 +31,30 @@ export async function setModelMeta(providerAlias, modelId, { contextWindow, reas
   }
   if (Object.keys(next).length === Object.keys(current).length
       && next.contextWindow === current.contextWindow && next.reasoning === current.reasoning) {
-    return current;
+    return { next: current, changed: false };
   }
   next.checkedAt = new Date().toISOString();
+  return { next, changed: true };
+}
+
+/** Transaction-scoped merge (same semantics as setModelMeta). */
+export function setModelMetaTx(db, providerAlias, modelId, facts = {}) {
+  if (!providerAlias || !modelId) return null;
+  const current = kvGetTx(db, "modelMeta", key(providerAlias, modelId), null) || {};
+  const { next, changed } = mergeMeta(current, facts);
+  if (changed) kvSetTx(db, "modelMeta", key(providerAlias, modelId), next);
+  return next;
+}
+
+/**
+ * Merge known facts; null/undefined fields leave the stored value alone.
+ * @param {{contextWindow?: number|null, reasoning?: boolean|null, source: "provider"|"tested"}} facts
+ */
+export async function setModelMeta(providerAlias, modelId, facts = {}) {
+  if (!providerAlias || !modelId) return null;
+  const current = (await getModelMetaFor(providerAlias, modelId)) || {};
+  const { next, changed } = mergeMeta(current, facts);
+  if (!changed) return current;
   await metaKv.set(key(providerAlias, modelId), next);
   return next;
 }

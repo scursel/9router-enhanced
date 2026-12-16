@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { listImportCandidates, resolveStorageAlias } from "@/lib/modelImport/candidates.js";
 import {
   acquireProviderLease, renewProviderLease, releaseProviderLease,
-  clearRemovedModels, getSuspects, setSuspects,
+  clearRemovedModelsTx, getSuspectsTx, setSuspectsTx,
   getAdapter, isLeaseHeldTx,
 } from "@/lib/db/index.js";
 import { LEASE_TTL_MS } from "@/lib/modelHealth/constants.js";
@@ -124,25 +124,25 @@ export async function POST(request, { params }) {
       try {
         const result = await runImport({
           providerId, storageAlias, models, testFirst, forceKind, signal: request.signal, onEvent: emit,
+          leaseOwner,
           deps: { onEachModel: renewLease, beforeWrite: renewLease },
         });
         const importedIds = result?.imported || [];
         if (importedIds.length > 0) {
           try {
-            // Ownership-checked cleanup: if another workflow took the lease
-            // over during a long import, this stale holder writes nothing.
+            // Ownership-checked cleanup in ONE transaction: the lease
+            // check and both writes are atomic — a lease lost mid-cleanup
+            // can no longer clear tombstones/suspects after the check.
             const adapter = await getAdapter();
-            let stillOwner = false;
             adapter.transaction(() => {
-              stillOwner = isLeaseHeldTx(adapter, providerId, leaseOwner);
+              if (!isLeaseHeldTx(adapter, providerId, leaseOwner)) return;
+              clearRemovedModelsTx(adapter, storageAlias, importedIds);
+              const suspects = getSuspectsTx(adapter, storageAlias);
+              const remaining = Object.fromEntries(Object.entries(suspects).filter(([id]) => !importedIds.includes(id)));
+              if (Object.keys(remaining).length !== Object.keys(suspects).length) {
+                setSuspectsTx(adapter, storageAlias, remaining);
+              }
             });
-            if (!stillOwner) throw new Error("lease_lost");
-            await clearRemovedModels(storageAlias, importedIds);
-            const suspects = await getSuspects(storageAlias);
-            const remaining = Object.fromEntries(Object.entries(suspects).filter(([id]) => !importedIds.includes(id)));
-            if (Object.keys(remaining).length !== Object.keys(suspects).length) {
-              await setSuspects(storageAlias, remaining);
-            }
           } catch {
             // The import already landed; a lingering tombstone only blocks
             // the next auto-import until the user re-imports. Never fail the

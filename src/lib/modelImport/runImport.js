@@ -5,7 +5,9 @@
 // streams out through onEvent so a route can forward it as NDJSON. Failure
 // entries are probe-shaped ({ id, verdict, reasonCode, status, accounts })
 // and never carry raw upstream text.
-import { addCustomModel, setModelMeta } from "@/lib/db/index.js";
+import {
+  addCustomModel, setModelMeta, getAdapter, addCustomModelTx, setModelMetaTx, isLeaseHeldTx,
+} from "@/lib/db/index.js";
 import { probeModelAllAccounts } from "@/lib/modelHealth/probe.js";
 
 export const IMPORT_TEST_CONCURRENCY = 4;
@@ -31,6 +33,7 @@ export async function runImport({
   onEvent = () => {},
   signal = null,
   forceKind = null,
+  leaseOwner = null,
   deps = {},
 }) {
   const probe = deps.probe || deps.probeModelAllAccounts || probeModelAllAccounts;
@@ -38,6 +41,10 @@ export async function runImport({
   const saveMeta = deps.saveMeta || ((...args) => setModelMeta(...args));
   const onEachModel = deps.onEachModel || null;
   const beforeWrite = deps.beforeWrite || null;
+  // Tx write path only for production callers that pass a leaseOwner and
+  // use the real db (an injected addModel double keeps the legacy path).
+  const useTxWrite = leaseOwner != null && !deps.addModel;
+  let txAdapter = null;
 
   const deduped = dedupeById(models);
   const imported = [];
@@ -76,6 +83,51 @@ export async function runImport({
         emit({ type: "failed", id: model.id, verdict: "none", reasonCode: "lease_lost", status: null });
         return;
       }
+    }
+    // Transactional write path (production callers pass leaseOwner): the
+    // lease ownership check and the writes happen in ONE transaction, so
+    // a lease stolen after the renew above cannot slip a write through.
+    if (useTxWrite) {
+      if (!txAdapter) txAdapter = await getAdapter();
+      let txLeaseLost = false;
+      let txFailed = false;
+      const writeType = forceKind || kindOverride || model.kind || "llm";
+      try {
+        txAdapter.transaction(() => {
+          if (!isLeaseHeldTx(txAdapter, providerId, leaseOwner)) {
+            txLeaseLost = true;
+            return;
+          }
+          addCustomModelTx(txAdapter, {
+            providerAlias: storageAlias,
+            id: model.id,
+            type: writeType,
+            name: model.name,
+          });
+          if (model.contextLength || typeof model.reasoning === "boolean") {
+            try {
+              setModelMetaTx(txAdapter, storageAlias, model.id, {
+                contextWindow: model.contextLength, reasoning: model.reasoning, source: "provider",
+              });
+            } catch { /* metadata is a nicety; the import itself succeeded */ }
+          }
+        });
+      } catch {
+        txFailed = true;
+      }
+      if (txLeaseLost) {
+        failed.push({ id: model.id, verdict: "none", reasonCode: "lease_lost", status: null, accounts: [] });
+        emit({ type: "failed", id: model.id, verdict: "none", reasonCode: "lease_lost", status: null });
+        return;
+      }
+      if (txFailed) {
+        failed.push({ id: model.id, verdict: "none", reasonCode: "unknown", status: null, accounts: [] });
+        emit({ type: "failed", id: model.id, verdict: "none", reasonCode: "unknown", status: null });
+        return;
+      }
+      imported.push(model.id);
+      emit({ type: "imported", id: model.id });
+      return;
     }
     try {
       await addModel({
