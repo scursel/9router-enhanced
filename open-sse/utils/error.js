@@ -65,17 +65,36 @@ export async function parseUpstreamError(response, executor = null) {
     bodyText = "";
   }
 
-  // Probe capture BEFORE executor parsing: extract {code, message} from the
-  // raw JSON first so executor parseError overrides (which may drop the code)
-  // cannot lose structured evidence. In-memory only (probeContext); a no-op
-  // outside a probe context. Strings only.
+  // Probe capture BEFORE executor parsing: extract EVERY structured field
+  // (code, type, status string, details[].reason) from the raw JSON first
+  // so executor parseError overrides (which may drop fields) cannot lose
+  // veto evidence — the deny-by-default classifier vetoes on any field.
+  // In-memory only (probeContext); a no-op outside a probe context.
+  // Strings only.
   let jsonCode = null;
+  let jsonType = null;
+  let jsonStatusField = null;
+  let jsonReasons = [];
   let jsonMessage = null;
   let parsedJson = null;
   try { parsedJson = JSON.parse(bodyText); } catch { parsedJson = null; }
   if (parsedJson && typeof parsedJson === "object") {
-    const rawCode = parsedJson.error?.code ?? parsedJson.code ?? parsedJson.error?.type ?? null;
-    jsonCode = typeof rawCode === "string" ? rawCode : null;
+    const errObj = (parsedJson.error && typeof parsedJson.error === "object") ? parsedJson.error : null;
+    const pickStr = (...vals) => {
+      for (const v of vals) if (typeof v === "string" && v !== "") return v;
+      return null;
+    };
+    jsonCode = pickStr(errObj?.code, parsedJson.code);
+    jsonType = pickStr(errObj?.type, parsedJson.type);
+    jsonStatusField = pickStr(errObj?.status, parsedJson.status);
+    const details = errObj?.details ?? parsedJson.details;
+    if (Array.isArray(details)) {
+      for (const d of details) {
+        if (d && typeof d.reason === "string" && d.reason !== "") jsonReasons.push(d.reason);
+      }
+    }
+    if (typeof errObj?.reason === "string" && errObj.reason !== "") jsonReasons.push(errObj.reason);
+    if (typeof parsedJson.reason === "string" && parsedJson.reason !== "") jsonReasons.push(parsedJson.reason);
     const rawMessage = parsedJson.error?.message ?? parsedJson.message
       ?? (typeof parsedJson.error === "string" ? parsedJson.error : null);
     jsonMessage = typeof rawMessage === "string" ? rawMessage : null;
@@ -83,6 +102,9 @@ export async function parseUpstreamError(response, executor = null) {
   recordProbeUpstreamError({
     status: response.status,
     code: jsonCode,
+    type: jsonType,
+    statusField: jsonStatusField,
+    reasons: jsonReasons,
     message: jsonMessage ?? bodyText,
   });
 
@@ -91,10 +113,15 @@ export async function parseUpstreamError(response, executor = null) {
     try {
       const parsed = executor.parseError(response, bodyText);
       if (parsed && typeof parsed === "object") {
-        if (typeof parsed.code === "string") {
+        if (typeof parsed.code === "string" || typeof parsed.type === "string" || typeof parsed.statusField === "string") {
+          // Merge semantics in probeContext: fields absent here keep the
+          // values captured from the raw body above (vetoes survive).
           recordProbeUpstreamError({
             status: parsed.status || response.status,
-            code: parsed.code,
+            code: typeof parsed.code === "string" ? parsed.code : null,
+            type: typeof parsed.type === "string" ? parsed.type : null,
+            statusField: typeof parsed.statusField === "string" ? parsed.statusField : null,
+            reasons: Array.isArray(parsed.reasons) ? parsed.reasons : [],
             message: typeof parsed.message === "string" ? parsed.message : (jsonMessage ?? ""),
           });
         }

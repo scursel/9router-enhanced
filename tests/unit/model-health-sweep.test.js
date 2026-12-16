@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { classifyProbeFailure } from "@/lib/modelHealth/classify.js";
 
 const originalDataDir = process.env.DATA_DIR;
 const h = vi.hoisted(() => ({ liveModels: [] }));
@@ -416,6 +417,50 @@ describe("audit round: suspect merge, source separation, generation binding", ()
     const suspects = await db.getSuspects(ALIAS);
     expect(suspects.m1).toBeUndefined();
     expect(suspects.keep).toBeDefined();
+  });
+});
+
+describe("deny-by-default e2e: audit repros through two passes never reach apply", () => {
+  // Probe double that runs the REAL classifier on the re-audit
+  // reproductions and maps category -> verdict exactly like
+  // probe.js + verdict.js do for a single account.
+  const reproErrors = {
+    "repro-quota": { status: 400, code: "model_not_found", type: "insufficient_quota", message: "Model repro-quota not found" },
+    "repro-access": { status: 403, code: "model_not_found", message: "You do not have access to model repro-access" },
+    "repro-capacity": { status: 404, message: "Capacity exhausted. The model repro-capacity does not exist." },
+    "genuine-gone": { status: 404, message: "The model genuine-gone does not exist" },
+  };
+  const probeImpl = (args) => {
+    if (args.modelId === "warm-ok") return verdictOk();
+    const err = reproErrors[args.modelId];
+    const c = classifyProbeFailure({ providerId: PROVIDER, modelId: args.modelId, ...err });
+    if (c.category === "discontinued") return { verdict: "remove", reasonCode: c.reasonCode, status: err.status, accounts: [{ connectionId: "a1", ok: false, reasonCode: c.reasonCode, status: err.status }] };
+    if (c.category === "not_in_plan") return { verdict: "disable", reasonCode: c.reasonCode, status: err.status, accounts: [{ connectionId: "a1", ok: false, reasonCode: c.reasonCode, status: err.status }] };
+    const vetoedBy = c.category === "account" ? "account" : c.category === "transient" ? "transient" : "inconclusive";
+    return { verdict: "none", reasonCode: c.reasonCode, status: err.status ?? null, vetoedBy, accounts: [{ connectionId: "a1", ok: false, reasonCode: c.reasonCode, status: err.status ?? null }] };
+  };
+
+  it("two passes run; apply receives only the genuine discontinued model", async () => {
+    const { state, deps } = makeDeps({
+      models: manualModels(["warm-ok", "repro-quota", "repro-access", "genuine-gone"]),
+      probeImpl,
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
+    expect(result.status).toBe("applied");
+    // Two passes really ran: the genuine candidate was probed in pass 1 and pass 2.
+    expect(state.probeCalls.filter((c) => c.modelId === "genuine-gone")).toHaveLength(2);
+    // Apply was never called with remove/disable for any repro model.
+    for (const call of state.applyCalls) {
+      for (const action of call.actions || []) {
+        expect(["repro-quota", "repro-access"]).not.toContain(action.id);
+      }
+    }
+    expect(state.applyCalls.flatMap((c) => (c.actions || []).map((a) => a.id))).toEqual(["genuine-gone"]);
+    expect(result.removed.map((r) => r.id)).toEqual(["genuine-gone"]);
+    const disabled = await db.getDisabledByProvider(ALIAS);
+    expect(disabled).toContain("genuine-gone");
+    expect(disabled).not.toContain("repro-quota");
+    expect(disabled).not.toContain("repro-access");
   });
 });
 

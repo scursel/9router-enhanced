@@ -6,7 +6,7 @@ import { describe, it, expect } from "vitest";
 import { classifyProbeFailure } from "@/lib/modelHealth/classify.js";
 import { REASON_CODES } from "@/lib/modelHealth/constants.js";
 
-const at = (over) => ({ providerId: "openai", modelId: "gpt-x-1", status: 400, code: null, message: "", ...over });
+const at = (over) => ({ providerId: "openai", modelId: "gpt-x-1", status: 400, code: null, type: null, statusField: null, reasons: [], message: "", ...over });
 
 describe("REASON_CODES", () => {
   it("is frozen and contains the allowlist", () => {
@@ -55,13 +55,34 @@ describe("classifyProbeFailure table", () => {
     ["404 no capacity + deployment not found → account veto", at({ status: 404, message: "No capacity for gpt-x-1, deployment not found" }), "account", "capacity"],
     ["408 request timeout + not found → transient", at({ status: 408, message: "Model gpt-x-1 not found" }), "transient", "timeout"],
     ["403 model_not_found code + Forbidden → account, never discontinued", at({ status: 403, code: "model_not_found", message: "Forbidden" }), "account", "permission"],
-    ["404 missing-or-no-access ambiguity → inconclusive", at({ status: 404, message: "Model gpt-x-1 not found or no access" }), "inconclusive", "unknown"],
+    ["404 missing-or-no-access ambiguity → access veto, never destructive", at({ status: 404, message: "Model gpt-x-1 not found or no access" }), "account", "permission"],
     ["rate_limited structured code vetoes discontinued message", at({ status: 400, code: "rate_limited", message: "gpt-x-1 does not exist" }), "account", "rate_limited"],
     ["overloaded structured code vetoes discontinued message", at({ status: 400, code: "overloaded", message: "gpt-x-1 does not exist" }), "transient", "upstream_5xx"],
     ["billing structured code vetoes discontinued message", at({ status: 400, code: "insufficient_balance", message: "gpt-x-1 does not exist" }), "account", "billing"],
     // Slash-qualified exact-token tightening.
     ["gpt-4 must not match gpt-4/mini", at({ modelId: "gpt-4", status: 404, message: "The model gpt-4/mini does not exist" }), "inconclusive", "unknown"],
     ["qualified id matches its own qualified mention", at({ modelId: "acme/gpt-x-1", status: 404, message: "The model acme/gpt-x-1 does not exist" }), "discontinued", "model_not_found"],
+    // Deny-by-default round: EVERY structured field vetoes (code, type,
+    // status string, details[].reason) and veto beats discontinued/plan
+    // codes. Access wording alone is never plan evidence.
+    ["type insufficient_quota + code model_not_found → quota veto beats discontinued", at({ modelId: "alpha", status: 400, code: "model_not_found", type: "insufficient_quota", message: "Model alpha not found" }), "account", "quota"],
+    ["403 model_not_found code + access message → permission veto, never discontinued", at({ modelId: "alpha", status: 403, code: "model_not_found", message: "You do not have access to model alpha" }), "account", "permission"],
+    ["invalid_token code + retirement message → auth veto", at({ modelId: "alpha", status: 400, code: "invalid_token", message: "The model alpha does not exist" }), "account", "auth"],
+    ["rateLimitExceeded reason (camelCase) + retirement message → rate veto", at({ modelId: "alpha", status: 404, reasons: ["rateLimitExceeded"], message: "The model alpha does not exist" }), "account", "rate_limited"],
+    ["UNAVAILABLE status field + missing wording → transient veto", at({ modelId: "alpha", status: 404, statusField: "UNAVAILABLE", message: "The model alpha does not exist" }), "transient", "upstream_5xx"],
+    ["Capacity exhausted + missing wording → capacity veto", at({ modelId: "alpha", status: 404, message: "Capacity exhausted. The model alpha does not exist." }), "account", "capacity"],
+    ["Credit balance too low + missing wording → billing veto", at({ modelId: "alpha", status: 400, message: "Credit balance too low. The model alpha does not exist." }), "account", "billing"],
+    ["404 does-not-exist-or-no-access → access veto, never destructive", at({ modelId: "alpha", status: 404, message: "The model alpha does not exist or you do not have access to it." }), "account", "permission"],
+    ["you do not have access alone (403) → permission, NOT not_in_plan", at({ modelId: "alpha", status: 403, message: "You do not have access to model alpha" }), "account", "permission"],
+    ["PERMISSION_DENIED status field + model_not_found code → permission veto", at({ modelId: "alpha", status: 403, code: "model_not_found", statusField: "PERMISSION_DENIED", message: "x" }), "account", "permission"],
+    ["RESOURCE_EXHAUSTED reason + retirement message → quota veto", at({ modelId: "alpha", status: 429, reasons: ["RESOURCE_EXHAUSTED"], message: "The model alpha does not exist" }), "account", "quota"],
+    ["plan code + insufficient_quota type → veto beats plan code", at({ modelId: "alpha", status: 403, code: "model_not_available_on_plan", type: "insufficient_quota", message: "denied" }), "account", "quota"],
+    ["plan message naming model but with access wording → permission veto", at({ modelId: "alpha", status: 403, message: "You do not have access to model alpha; upgrade your plan to continue" }), "account", "permission"],
+    ["invalid_token as type + retirement message → auth veto", at({ modelId: "alpha", status: 401, type: "invalid_token", message: "The model alpha does not exist" }), "account", "auth"],
+    // Positives that must still act (no veto anywhere).
+    ["plan code carried in type field → not_in_plan", at({ modelId: "alpha", status: 403, type: "model_not_available_on_plan", message: "denied" }), "not_in_plan", "not_in_plan"],
+    ["camelCase modelNotFound code normalized → discontinued", at({ modelId: "alpha", status: 400, code: "modelNotFound", message: "x" }), "discontinued", "model_not_found"],
+    ["upgrade wording naming exact model, no access words → not_in_plan", at({ modelId: "alpha", status: 403, message: "Model alpha requires an upgrade to a paid plan" }), "not_in_plan", "not_in_plan"],
   ])("%s", (_label, input, category, reasonCode) => {
     expect(classifyProbeFailure(input)).toEqual({ category, reasonCode });
   });

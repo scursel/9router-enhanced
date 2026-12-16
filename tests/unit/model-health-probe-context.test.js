@@ -95,7 +95,7 @@ describe("probe context basics", () => {
       recordProbeUpstreamError({ status: 404, code: "model_not_found", message: "m1" });
       recordProbeUpstreamError({ status: 400, code: "other", message: "m2" });
     });
-    expect(upstreamError).toEqual({ status: 400, code: "other", message: "m2" });
+    expect(upstreamError).toEqual({ status: 400, code: "other", type: null, statusField: null, reasons: [], message: "m2" });
     const clean = await runInProbeContext(async () => "ok");
     expect(clean.upstreamError).toBeNull();
   });
@@ -111,7 +111,45 @@ describe("parseUpstreamError raw capture", () => {
       );
       expect(parsed.statusCode).toBe(400);
     });
-    expect(upstreamError).toEqual({ status: 400, code: "model_not_found", message: "m" });
+    expect(upstreamError).toEqual({ status: 400, code: "model_not_found", type: null, statusField: null, reasons: [], message: "m" });
+  });
+
+  it("captures code, type, status string and details[].reason separately (never collapsed)", async () => {
+    const { upstreamError } = await runInProbeContext(async () => {
+      await parseUpstreamError(jsonResponse(400, {
+        error: {
+          code: "model_not_found",
+          type: "insufficient_quota",
+          status: "UNAVAILABLE",
+          message: "Model alpha not found",
+          details: [{ reason: "rateLimitExceeded" }, { reason: "quota" }, { other: 1 }],
+        },
+      }));
+    });
+    expect(upstreamError).toMatchObject({
+      status: 400,
+      code: "model_not_found",
+      type: "insufficient_quota",
+      statusField: "UNAVAILABLE",
+      reasons: ["rateLimitExceeded", "quota"],
+      message: "Model alpha not found",
+    });
+  });
+
+  it("Google shape: numeric code ignored (strings only), status + reason captured", async () => {
+    const { upstreamError } = await runInProbeContext(async () => {
+      await parseUpstreamError(jsonResponse(403, {
+        error: {
+          code: 403,
+          message: "denied",
+          status: "PERMISSION_DENIED",
+          details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "rateLimitExceeded" }],
+        },
+      }));
+    });
+    expect(upstreamError?.code).toBeNull();
+    expect(upstreamError?.statusField).toBe("PERMISSION_DENIED");
+    expect(upstreamError?.reasons).toEqual(["rateLimitExceeded"]);
   });
 
   it("records the JSON code even when CommandCode parseError drops it", async () => {
