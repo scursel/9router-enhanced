@@ -1,6 +1,28 @@
 // Task 4 — daily auto-import runner + scheduler. Covers
 // src/lib/modelImport/{autoImport,scheduler}.js.
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
+
+// Own throwaway DATA_DIR for this file. The suspect/tombstone tests below
+// write through the real SQLite layer; sharing the run-wide temp DB with the
+// other files executing in parallel made them fail with "database is
+// locked" under full-suite load. Hoisted so it is set before the static
+// import of autoImport.js pulls in the DB layer.
+const isolatedDataDir = await vi.hoisted(async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const previous = process.env.DATA_DIR;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-mi-sched-"));
+  process.env.DATA_DIR = dir;
+  return { dir, previous };
+});
+
+afterAll(async () => {
+  const fs = await import("node:fs");
+  fs.rmSync(isolatedDataDir.dir, { recursive: true, force: true });
+  if (isolatedDataDir.previous === undefined) delete process.env.DATA_DIR;
+  else process.env.DATA_DIR = isolatedDataDir.previous;
+});
 import {
   isAutoImportDue,
   runAutoImportForProvider,
