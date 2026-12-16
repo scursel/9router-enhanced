@@ -21,9 +21,13 @@ let running = false;
  * @param {object} [deps] injectable collaborators (tests)
  * @returns {Promise<{ busy: true } | { at: string, providers: Array }>}
  */
-export async function runAllHealthSweeps(deps = {}) {
+export async function runAllHealthSweeps(deps = {}, opts = {}) {
   if (running) return { busy: true };
   running = true;
+  // Request abort (manual "run now"): honoured between providers and
+  // passed into every sweep. The scheduler path passes no signal and is
+  // unaffected.
+  const signal = opts?.signal ?? deps?.signal ?? null;
 
   const loadSettings = deps.getHealthSettings || getHealthSettings;
   const saveSettings = deps.saveHealthSettings || saveHealthSettings;
@@ -40,6 +44,7 @@ export async function runAllHealthSweeps(deps = {}) {
     const providers = [];
     for (const [providerId, rule] of Object.entries(rules || {})) {
       if (rule?.enabled !== true) continue;
+      if (signal?.aborted) break;
       const owner = `health-daily:${randomUUID()}`;
       let acquired = false;
       try {
@@ -52,7 +57,7 @@ export async function runAllHealthSweeps(deps = {}) {
         continue;
       }
       try {
-        const result = await sweep({ providerId, mode: "daily", leaseOwner: owner });
+        const result = await sweep({ providerId, mode: "daily", leaseOwner: owner, signal });
         providers.push({
           providerId,
           status: result?.status || "error",
@@ -60,10 +65,12 @@ export async function runAllHealthSweeps(deps = {}) {
           removed: result?.removed?.length || 0,
           disabled: result?.disabled?.length || 0,
           suspects: (result?.suspects || []).map((s) => s.id),
+          review: result?.review?.length || 0,
+          reviewPending: result?.reviewPending ?? 0,
           inconclusive: result?.inconclusive?.length || 0,
         });
       } catch {
-        providers.push({ providerId, status: "error", abortReason: "sweep_failed", removed: 0, disabled: 0, suspects: [], inconclusive: 0 });
+        providers.push({ providerId, status: "error", abortReason: "sweep_failed", removed: 0, disabled: 0, suspects: [], review: 0, reviewPending: 0, inconclusive: 0 });
       } finally {
         try { await releaseLease(providerId, owner); } catch { /* best-effort */ }
       }
@@ -71,8 +78,9 @@ export async function runAllHealthSweeps(deps = {}) {
     // A run where every provider ended aborted/no_accounts/busy/error
     // didn't really "run" — leave lastRunAt alone so the next tick retries.
     // Still persist lastResult so the profile card can show the outcome.
-    const nothingApplied = providers.length > 0 && providers.every((p) =>
-      p.status === "aborted" || p.status === "no_accounts" || p.status === "busy" || p.status === "error");
+    const nothingApplied = (providers.length > 0 && providers.every((p) =>
+      p.status === "aborted" || p.status === "no_accounts" || p.status === "busy" || p.status === "error" || p.status === "cancelled"))
+      || (signal?.aborted === true);
     await saveSettings({
       lastRunAt: nothingApplied ? settings.lastRunAt ?? null : at,
       lastResult: { at, providers },

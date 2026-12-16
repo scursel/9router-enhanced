@@ -4,6 +4,8 @@ import {
 } from "@/lib/modelHealth/rules.js";
 import { runAllHealthSweeps } from "@/lib/modelHealth/daily.js";
 import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
+import { getReviewEntries } from "@/lib/db/index.js";
+import { resolveStorageAlias } from "@/lib/modelImport/candidates.js";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +18,18 @@ const forbidden = () => NextResponse.json({ error: "forbidden" }, { status: 403 
 export async function GET(request) {
   if (!(await requireDashboardAdmin(request))) return forbidden();
   const [settings, rules] = await Promise.all([getHealthSettings(), listHealthRules()]);
-  return NextResponse.json({ settings, rules });
+  // Total pending review entries across ruled providers (fresh count for
+  // the profile card; null when it cannot be read).
+  let reviewPending = null;
+  try {
+    let total = 0;
+    for (const providerId of Object.keys(rules || {})) {
+      const entries = await getReviewEntries(resolveStorageAlias(providerId));
+      total += (entries || []).length;
+    }
+    reviewPending = total;
+  } catch { /* count stays null — card simply omits it */ }
+  return NextResponse.json({ settings, rules, reviewPending });
 }
 
 // PUT /api/models/health/auto - toggle the daily sweep globally
@@ -41,7 +54,7 @@ export async function PUT(request) {
 // aborted/no_accounts/busy/error.
 export async function POST(request) {
   if (!(await requireDashboardAdmin(request))) return forbidden();
-  const result = await runAllHealthSweeps();
+  const result = await runAllHealthSweeps({}, { signal: request?.signal ?? null });
   if (result?.busy) {
     return NextResponse.json({ error: "already_running" }, { status: 409 });
   }

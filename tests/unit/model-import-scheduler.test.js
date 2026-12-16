@@ -169,8 +169,8 @@ describe("runAutoImportForProvider (import flow)", () => {
     }));
     expect(result.errorCode).toBeUndefined();
     const suspects = await db.getSuspects(alias);
-    expect(suspects["bad-1"]).toMatchObject({ verdict: "remove", reasonCode: "model_not_found", source: "import" });
-    expect(suspects["plan-1"]).toMatchObject({ verdict: "disable", reasonCode: "not_in_plan", source: "import" });
+    expect(suspects["bad-1\u0000llm"]).toMatchObject({ verdict: "remove", reasonCode: "model_not_found", source: "import" });
+    expect(suspects["plan-1\u0000llm"]).toMatchObject({ verdict: "disable", reasonCode: "not_in_plan", source: "import" });
     await db.setSuspects(alias, {});
   });
 

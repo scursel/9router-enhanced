@@ -82,6 +82,7 @@ beforeEach(async () => {
   for (const m of await db.getCustomModels()) await db.deleteCustomModel({ providerAlias: m.providerAlias, id: m.id, type: m.type || "llm" });
   await db.clearRemovedModels(ALIAS, null);
   await db.setSuspects(ALIAS, {});
+  await db.setReviewEntries(ALIAS, []);
   await db.enableModels(ALIAS, null);
   h.liveModels = [];
 });
@@ -200,7 +201,7 @@ describe("daily suspects", () => {
     expect(r1.status).toBe("applied");
     expect(r1.removed).toEqual([]);
     expect(r1.suspects).toEqual([expect.objectContaining({ id: "d1", verdict: "remove" })]);
-    expect(await db.getSuspects(ALIAS)).toMatchObject({ d1: { verdict: "remove", source: "sweep" } });
+    expect(await db.getSuspects(ALIAS)).toMatchObject({ "d1\u0000llm": { verdict: "remove", source: "sweep" } });
     expect(await db.getDisabledByProvider(ALIAS)).not.toContain("d1");
 
     const d1b = makeDeps({ models: day1Models(), probeImpl });
@@ -219,7 +220,7 @@ describe("daily suspects", () => {
   it("day 2 ok → suspect cleared, nothing applied", async () => {
     const d1 = makeDeps({ models: day1Models(), probeImpl: (a) => (a.modelId === "d1" ? verdictRemove() : verdictOk()) });
     await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps: d1.deps });
-    expect(Object.keys(await db.getSuspects(ALIAS))).toEqual(["d1"]);
+    expect(Object.keys(await db.getSuspects(ALIAS))).toEqual(["d1\u0000llm"]);
 
     const d2 = makeDeps({ models: day1Models(), probeImpl: () => verdictOk() });
     d2.state.nowMs = new Date(2026, 11, 17, 10, 0, 0).getTime();
@@ -374,7 +375,7 @@ describe("audit round: suspect merge, source separation, generation binding", ()
     expect(suspects["imp-1"]).toMatchObject({ source: "import" });
     expect(suspects["gone-1"]).toMatchObject({ source: "sweep" });
     expect(suspects.d1).toBeUndefined();
-    expect(suspects.d2).toMatchObject({ verdict: "remove", source: "sweep" });
+    expect(suspects["d2\u0000llm"]).toMatchObject({ verdict: "remove", source: "sweep" });
   });
 
   it("daily generation binding: suspect from an older generation does not confirm", async () => {
@@ -401,7 +402,7 @@ describe("audit round: suspect merge, source separation, generation binding", ()
     });
     const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps });
     expect(result.removed).toEqual([]);
-    expect(await db.getSuspects(ALIAS).then((s) => s.d1)).toMatchObject({ source: "sweep" });
+    expect(await db.getSuspects(ALIAS).then((s) => s["d1\u0000llm"])).toMatchObject({ source: "sweep" });
   });
 
   it("manual success clears stale suspects for tested models", async () => {
@@ -432,7 +433,7 @@ describe("stale-suspect invalidation on abort paths", () => {
       probeImpl: (a) => (a.modelId === "d1" ? verdictRemove() : verdictOk()),
     });
     await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps: d1run.deps });
-    expect(Object.keys(await db.getSuspects(ALIAS))).toEqual(["d1"]);
+    expect(Object.keys(await db.getSuspects(ALIAS))).toEqual(["d1\u0000llm"]);
 
     const d2run = makeDeps({
       models: manualModels(["d1", "a1", "a2", "a3"]),
@@ -486,12 +487,14 @@ describe("deny-by-default e2e: audit repros through two passes never reach apply
     "repro-quota": { status: 400, code: "model_not_found", type: "insufficient_quota", message: "Model repro-quota not found" },
     "repro-access": { status: 403, code: "model_not_found", message: "You do not have access to model repro-access" },
     "repro-capacity": { status: 404, message: "Capacity exhausted. The model repro-capacity does not exist." },
-    "genuine-gone": { status: 404, message: "The model genuine-gone does not exist" },
+    // Genuine retirement PROVEN by an allowlisted signature (openai
+    // 404 + structured code) — the only shape allowed to remove.
+    "genuine-gone": { status: 404, code: "model_not_found", message: "The model genuine-gone does not exist" },
   };
   const probeImpl = (args) => {
     if (args.modelId === "warm-ok") return verdictOk();
     const err = reproErrors[args.modelId];
-    const c = classifyProbeFailure({ providerId: PROVIDER, modelId: args.modelId, ...err });
+    const c = classifyProbeFailure({ providerId: args.modelId === "genuine-gone" ? "openai" : PROVIDER, modelId: args.modelId, ...err });
     if (c.category === "discontinued") return { verdict: "remove", reasonCode: c.reasonCode, status: err.status, accounts: [{ connectionId: "a1", ok: false, reasonCode: c.reasonCode, status: err.status }] };
     if (c.category === "not_in_plan") return { verdict: "disable", reasonCode: c.reasonCode, status: err.status, accounts: [{ connectionId: "a1", ok: false, reasonCode: c.reasonCode, status: err.status }] };
     const vetoedBy = c.category === "account" ? "account" : c.category === "transient" ? "transient" : "inconclusive";
@@ -548,5 +551,102 @@ describe("listModelsToTest", () => {
       expect(entry.shadowedSources || []).not.toContain("custom");
     }
     expect(dual.find((m) => m.type === "embedding").kind).toBe("embedding");
+  });
+});
+
+describe("review verdicts, (id,type) conflicts, stale evidence on throw, abort-in-apply", () => {
+  const verdictReview = (reasonCode = "possibly_discontinued") => ({ verdict: "review", reasonCode, status: 404, accounts: [{ connectionId: "a1", ok: false, reasonCode, status: 404 }] });
+  const verdictDisable = () => ({ verdict: "disable", reasonCode: "not_in_plan", status: 403, accounts: [{ connectionId: "a1", ok: false, reasonCode: "not_in_plan", status: 403 }] });
+
+  it("review verdict → recorded + persisted, apply receives no actions", async () => {
+    const { state, deps } = makeDeps({
+      models: manualModels(["m1", "m2"]),
+      probeImpl: (args) => (args.modelId === "m1" ? verdictReview() : verdictOk()),
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
+    expect(result.status).toBe("applied");
+    expect(result.review).toMatchObject([{ id: "m1", type: "llm", reasonCode: "possibly_discontinued", status: 404 }]);
+    expect(state.applyCalls).toHaveLength(1);
+    expect(state.applyCalls[0].actions).toEqual([]);
+    expect(await db.getReviewEntries(ALIAS)).toMatchObject([{ id: "m1", type: "llm", reasonCode: "possibly_discontinued" }]);
+  });
+
+  it("same id, conflicting verdicts across types → no action on either", async () => {
+    const models = [
+      { id: "dual", type: "llm", kind: "llm", source: "builtin" },
+      { id: "dual", type: "embedding", kind: "embedding", source: "builtin" },
+    ];
+    const { state, deps } = makeDeps({
+      models,
+      probeImpl: (args) => (args.kind === "llm" ? verdictRemove() : verdictDisable()),
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
+    expect(result.status).toBe("applied");
+    expect(state.applyCalls[0].actions).toEqual([]);
+    expect(result.removed).toEqual([]);
+    expect(result.disabled).toEqual([]);
+    expect(result.inconclusive.map((e) => e.id)).toEqual(["dual", "dual"]);
+    expect(await db.getDisabledByProvider(ALIAS)).toEqual([]);
+  });
+
+  it("same id, same verdict across types → both confirmed and applied", async () => {
+    const models = [
+      { id: "dual", type: "llm", kind: "llm", source: "builtin" },
+      { id: "dual", type: "embedding", kind: "embedding", source: "builtin" },
+    ];
+    const { deps } = makeDeps({ models, probeImpl: () => verdictRemove() });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
+    expect(result.removed.map((r) => r.id)).toEqual(["dual", "dual"]);
+  });
+
+  it("thrown probe invalidates the stale suspect recorded earlier in the run", async () => {
+    await db.setSuspects(ALIAS, {
+      [`m1\u0000llm`]: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: new Date(2026, 11, 15, 10).toISOString(), source: "sweep", generation: 0 },
+    });
+    let n = 0;
+    const { deps } = makeDeps({
+      models: manualModels(["m1", "m2"]),
+      probeImpl: () => {
+        n += 1;
+        if (n === 2) throw new Error("boom");
+        return verdictOk();
+      },
+    });
+    await expect(runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps })).rejects.toThrow("boom");
+    expect(await db.getSuspects(ALIAS)).toEqual({});
+  });
+
+  it("abort inside the applying callback (real apply) → cancelled, nothing applied", async () => {
+    const controller = new AbortController();
+    const { deps } = makeDeps({
+      models: manualModels(["m1"]),
+      probeImpl: () => verdictRemove(),
+      applyImpl: async (args) => {
+        controller.abort();
+        return realApplySweepActions(args);
+      },
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", signal: controller.signal, deps });
+    expect(result.status).toBe("cancelled");
+    expect(result.removed).toEqual([]);
+    expect(await db.getDisabledByProvider(ALIAS)).toEqual([]);
+    expect(await db.getRemovedModels(ALIAS)).toEqual([]);
+  });
+
+  it("daily review verdicts are recorded but never applied, even on day two", async () => {
+    const { state, deps } = makeDeps({
+      models: manualModels(["m1"]),
+      probeImpl: () => verdictReview("possibly_not_in_plan"),
+    });
+    const day1 = await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps });
+    expect(day1.status).toBe("applied");
+    expect(day1.review).toHaveLength(1);
+    state.nowMs += 24 * 60 * 60 * 1000;
+    const day2 = await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps });
+    expect(day2.status).toBe("applied");
+    expect(day2.removed).toEqual([]);
+    expect(day2.disabled).toEqual([]);
+    expect(await db.getReviewEntries(ALIAS)).toMatchObject([{ id: "m1", reasonCode: "possibly_not_in_plan" }]);
+    expect(await db.getSuspects(ALIAS)).toEqual({});
   });
 });

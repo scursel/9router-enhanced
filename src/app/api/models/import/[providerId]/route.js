@@ -138,7 +138,10 @@ export async function POST(request, { params }) {
               if (!isLeaseHeldTx(adapter, providerId, leaseOwner)) return;
               clearRemovedModelsTx(adapter, storageAlias, importedIds);
               const suspects = getSuspectsTx(adapter, storageAlias);
-              const remaining = Object.fromEntries(Object.entries(suspects).filter(([id]) => !importedIds.includes(id)));
+              const remaining = Object.fromEntries(Object.entries(suspects).filter(([k]) => {
+                const sep = k.indexOf("\u0000");
+                return !importedIds.includes(sep >= 0 ? k.slice(0, sep) : k);
+              }));
               if (Object.keys(remaining).length !== Object.keys(suspects).length) {
                 setSuspectsTx(adapter, storageAlias, remaining);
               }

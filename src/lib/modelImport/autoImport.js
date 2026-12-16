@@ -156,13 +156,24 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
         const suspects = { ...getSuspectsTx(adapter, storageAlias) };
         const tombstones = [];
         const disabledNow = new Set(getDisabledTx(adapter, storageAlias));
+        // Suspects are keyed by (id, type) — same scheme as the sweep.
+        const sKey = (id, type) => `${id}\u0000${type || "llm"}`;
+        const deleteSuspect = (id, type) => {
+          delete suspects[sKey(id, type)];
+          const prefix = `${id}\u0000`;
+          if (!Object.keys(suspects).some((k) => k.startsWith(prefix))) delete suspects[id];
+        };
         const removedNow = new Set(
-          (getRemovedModelsTx(adapter, storageAlias) || []).map((e) => e?.id).filter(Boolean),
+          (getRemovedModelsTx(adapter, storageAlias) || [])
+            .filter((e) => e?.id)
+            .map((e) => sKey(e.id, e.type)),
         );
         for (const f of result.failed || []) {
+          const fType = kindById.get(f.id) || f.type || f.kind || "llm";
+          const fKey = sKey(f.id, fType);
           if (f.verdict === "remove" || f.verdict === "disable") {
             if (suspicious) continue;
-            const existing = suspects[f.id];
+            const existing = suspects[fKey] ?? suspects[f.id];
             // Confirmation binds to the same source and the generation
             // snapshotted BEFORE probing. A generation move (or the model
             // becoming present/disabled/tombstoned) during probing means
@@ -170,9 +181,9 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
             const liveGeneration = getModelGenerationTx(adapter, storageAlias, f.id);
             const generation = snapshotOk ? (snapshotGenerations[f.id] ?? 0) : liveGeneration;
             const presentNow = hasAnyCustomModelTx(adapter, storageAlias, f.id)
-              || disabledNow.has(f.id) || removedNow.has(f.id);
+              || disabledNow.has(f.id) || removedNow.has(fKey);
             if (liveGeneration !== generation || presentNow) {
-              delete suspects[f.id];
+              deleteSuspect(f.id, fType);
               continue;
             }
             const confirmed = existing
@@ -183,14 +194,15 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
             if (confirmed) {
               tombstones.push({
                 id: f.id,
-                type: kindById.get(f.id) || "llm",
+                type: fType,
                 reason: f.verdict === "remove" ? "discontinued" : "not_in_plan",
               });
-              delete suspects[f.id];
+              deleteSuspect(f.id, fType);
             } else {
               const sameChain = existing?.verdict === f.verdict && existing?.source === "import"
                 && existing?.generation === generation && existing.firstSeenAt;
-              suspects[f.id] = {
+              if (suspects[f.id] !== undefined && suspects[fKey] === undefined) delete suspects[f.id];
+              suspects[fKey] = {
                 verdict: f.verdict,
                 reasonCode: f.reasonCode,
                 firstSeenAt: sameChain ? existing.firstSeenAt : new Date(nowMs).toISOString(),
@@ -199,10 +211,14 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
               };
             }
           } else {
-            delete suspects[f.id];
+            deleteSuspect(f.id, fType);
           }
         }
-        for (const id of result.imported || []) delete suspects[id];
+        for (const id of result.imported || []) {
+          for (const k of Object.keys(suspects)) {
+            if (k === id || k.startsWith(`${id}\u0000`)) delete suspects[k];
+          }
+        }
         if (tombstones.length > 0) addRemovedModelsTx(adapter, storageAlias, tombstones);
         setSuspectsTx(adapter, storageAlias, suspects);
       });

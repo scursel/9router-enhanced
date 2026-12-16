@@ -35,5 +35,6 @@ export const REASON_CODES = Object.freeze([
   "possibly_discontinued",
   "possibly_not_in_plan",
   "unknown",
+  "conflicting_verdicts",
   "lease_lost",
 ]);

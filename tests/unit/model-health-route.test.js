@@ -335,7 +335,7 @@ describe("/api/models/health/auto", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.providers).toEqual([
-      { providerId: "cline", status: "applied", removed: 1, disabled: 0, suspects: ["m2"], inconclusive: 1 },
+      { providerId: "cline", status: "applied", removed: 1, disabled: 0, suspects: ["m2"], review: 0, reviewPending: 0, inconclusive: 1 },
     ]);
     expect(h.sweepArgs).toMatchObject({ providerId: "cline", mode: "daily" });
     expect(h.saveSettingsCalls.at(-1).lastResult.providers).toEqual(body.providers);

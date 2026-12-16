@@ -109,6 +109,32 @@ describe("runAllHealthSweeps", () => {
     return { deps, saved, released };
   }
 
+it("request abort is passed to each sweep and never advances lastRunAt", async () => {
+    const seen = [];
+    const { deps, saved } = makeDeps({
+      runModelHealthSweep: async (args) => { seen.push(args); return { ...appliedResult(args.providerId), status: "cancelled" }; },
+    });
+    const controller = new AbortController();
+    const result = await runAllHealthSweeps(deps, { signal: controller.signal });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].signal).toBe(controller.signal);
+    expect(result.providers[0].status).toBe("cancelled");
+    expect(saved.at(-1).lastRunAt).toBe("2020-01-01T00:00:00.000Z");
+  });
+
+  it("already-aborted signal sweeps nothing and keeps lastRunAt", async () => {
+    let calls = 0;
+    const { deps, saved } = makeDeps({
+      runModelHealthSweep: async () => { calls += 1; return appliedResult("cline"); },
+    });
+    const controller = new AbortController();
+    controller.abort();
+    const result = await runAllHealthSweeps(deps, { signal: controller.signal });
+    expect(calls).toBe(0);
+    expect(result.providers).toEqual([]);
+    expect(saved.at(-1).lastRunAt).toBe("2020-01-01T00:00:00.000Z");
+  });
+
   it("sweeps each enabled rule sequentially with a health-daily lease, released in finally", async () => {
     const order = [];
     const { deps, saved, released } = makeDeps({
@@ -122,7 +148,7 @@ describe("runAllHealthSweeps", () => {
     expect(result.busy).toBeUndefined();
     expect(order).toEqual(["cline"]);
     expect(result.providers).toEqual([
-      { providerId: "cline", status: "applied", removed: 1, disabled: 1, suspects: ["m3"], inconclusive: 1 },
+      { providerId: "cline", status: "applied", removed: 1, disabled: 1, suspects: ["m3"], review: 0, reviewPending: 0, inconclusive: 1 },
     ]);
     expect(released).toHaveLength(1);
     expect(released[0].providerId).toBe("cline");
