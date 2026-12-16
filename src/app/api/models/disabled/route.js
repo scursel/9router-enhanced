@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDisabledModels, disableModels, enableModels } from "@/lib/disabledModelsDb";
+import { clearRemovedModels } from "@/lib/db/index.js";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +25,8 @@ export async function POST(request) {
     if (!providerAlias || !Array.isArray(ids)) {
       return NextResponse.json({ error: "providerAlias and ids[] required" }, { status: 400 });
     }
+    // Manual action = user intent overrides the sweep: clear tombstones first.
+    await clearRemovedModels(providerAlias, ids);
     await disableModels(providerAlias, ids);
     return NextResponse.json({ success: true });
   } catch (error) {
@@ -41,6 +44,7 @@ export async function DELETE(request) {
     if (!providerAlias) {
       return NextResponse.json({ error: "providerAlias required" }, { status: 400 });
     }
+    await clearRemovedModels(providerAlias, id ? [id] : null);
     await enableModels(providerAlias, id ? [id] : []);
     return NextResponse.json({ success: true });
   } catch (error) {

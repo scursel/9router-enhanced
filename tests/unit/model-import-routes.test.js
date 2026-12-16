@@ -12,6 +12,11 @@ const deleteImportRule = vi.fn();
 const listImportRules = vi.fn();
 const runAllAutoImports = vi.fn();
 const getSettings = vi.fn();
+const acquireProviderLease = vi.fn(async () => true);
+const releaseProviderLease = vi.fn(async () => {});
+const clearRemovedModels = vi.fn(async () => []);
+const getSuspects = vi.fn(async () => ({}));
+const setSuspects = vi.fn(async (alias, map) => map);
 
 vi.mock("@/lib/modelImport/candidates.js", () => ({
   listImportCandidates: (...args) => listImportCandidates(...args),
@@ -31,6 +36,11 @@ vi.mock("@/lib/modelImport/autoImport.js", () => ({
 }));
 vi.mock("@/lib/db/index.js", () => ({
   getSettings: (...args) => getSettings(...args),
+  acquireProviderLease: (...args) => acquireProviderLease(...args),
+  releaseProviderLease: (...args) => releaseProviderLease(...args),
+  clearRemovedModels: (...args) => clearRemovedModels(...args),
+  getSuspects: (...args) => getSuspects(...args),
+  setSuspects: (...args) => setSuspects(...args),
 }));
 
 const { GET: candidatesGET, POST: candidatesPOST } = await import(
@@ -62,6 +72,8 @@ async function readNdjson(res) {
 beforeEach(() => {
   vi.clearAllMocks();
   resolveStorageAlias.mockImplementation((providerId) => `alias-${providerId}`);
+  acquireProviderLease.mockResolvedValue(true);
+  getSuspects.mockResolvedValue({});
 });
 
 // ---------------------------------------------------------------------------
@@ -288,7 +300,56 @@ describe("POST [providerId]", () => {
     expect(res.status).toBe(200);
     const events = await readNdjson(res);
     expect(events[0]).toEqual({ type: "start", total: 1, testFirst: false });
-    expect(events[events.length - 1]).toEqual({ type: "error", error: "boom" });
+    expect(events[events.length - 1]).toEqual({ type: "error", error: "import_failed" });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// POST lease + tombstone/suspect clearing (Task 13)
+// ---------------------------------------------------------------------------
+describe("POST lease and resurrection clearing", () => {
+  function postReq2(providerId, body) {
+    return new Request(`http://localhost/api/models/import/${providerId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  beforeEach(() => {
+    runImport.mockImplementation(async ({ onEvent }) => {
+      onEvent({ type: "done", imported: 0, failed: 0 });
+      return { imported: [], failed: [] };
+    });
+  });
+
+  it("lease busy → 409 {error:'busy'}, runImport not called", async () => {
+    acquireProviderLease.mockResolvedValue(false);
+    const res = await candidatesPOST(postReq2(KNOWN_PROVIDER, { models: [{ id: "m1" }] }), paramsFor(KNOWN_PROVIDER));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "busy" });
+    expect(runImport).not.toHaveBeenCalled();
+    expect(releaseProviderLease).not.toHaveBeenCalled();
+  });
+
+  it("acquires health-manual lease, clears tombstones + suspects for imported ids, releases at stream end", async () => {
+    getSuspects.mockResolvedValue({
+      m1: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
+      keep: { verdict: "disable", reasonCode: "not_in_plan", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
+    });
+    const res = await candidatesPOST(
+      postReq2(KNOWN_PROVIDER, { models: [{ id: "m1" }, { id: "m2" }] }),
+      paramsFor(KNOWN_PROVIDER),
+    );
+    expect(res.status).toBe(200);
+    await readNdjson(res);
+    expect(acquireProviderLease).toHaveBeenCalledWith(KNOWN_PROVIDER, expect.stringMatching(/^health-manual:/), expect.any(Number));
+    expect(clearRemovedModels).toHaveBeenCalledWith("alias-openrouter", ["m1", "m2"]);
+    expect(setSuspects).toHaveBeenCalledWith("alias-openrouter", {
+      keep: { verdict: "disable", reasonCode: "not_in_plan", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
+    });
+    const owner = acquireProviderLease.mock.calls[0][1];
+    expect(releaseProviderLease).toHaveBeenCalledWith(KNOWN_PROVIDER, owner);
   });
 });
 

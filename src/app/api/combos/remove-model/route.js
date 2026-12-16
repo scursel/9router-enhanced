@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { removeModelFromCombos } from "@/lib/localDb";
+import { clearRemovedModels } from "@/lib/db/index.js";
 import { resetComboRotation } from "open-sse/services/combo.js";
 
 export const dynamic = "force-dynamic";
@@ -20,6 +21,21 @@ export async function POST(request) {
         { error: "candidates must be a non-empty array of strings" },
         { status: 400 }
       );
+    }
+
+    // Manual resurrection: clear sweep tombstones for each alias/id
+    // candidate (alias = text before the first "/", id = the rest).
+    const tombstoneGroups = new Map();
+    for (const candidate of candidates) {
+      const slash = candidate.indexOf("/");
+      if (slash <= 0 || slash === candidate.length - 1) continue;
+      const alias = candidate.slice(0, slash);
+      const id = candidate.slice(slash + 1);
+      if (!tombstoneGroups.has(alias)) tombstoneGroups.set(alias, []);
+      tombstoneGroups.get(alias).push(id);
+    }
+    for (const [alias, ids] of tombstoneGroups) {
+      await clearRemovedModels(alias, ids);
     }
 
     const combos = await removeModelFromCombos(candidates);

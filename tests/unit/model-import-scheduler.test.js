@@ -1,5 +1,7 @@
-// Task 4 — daily auto-import runner + scheduler. Covers
-// src/lib/modelImport/{autoImport,scheduler}.js.
+// Task 13 — daily sweep wiring: autoImport.js now runs the Task 9 sweep in
+// daily mode under the persisted provider lease (health rules/settings),
+// keeping runAllAutoImports' { busy } single-flight semantics. The old
+// import-only auto-import (onlyNew/live-first/orphan reaping) is gone.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   isAutoImportDue,
@@ -8,7 +10,7 @@ import {
 } from "../../src/lib/modelImport/autoImport.js";
 
 // ---------------------------------------------------------------------------
-// isAutoImportDue — pure predicate
+// isAutoImportDue — pure predicate (unchanged)
 // ---------------------------------------------------------------------------
 describe("isAutoImportDue", () => {
   it("is false when the rule is disabled", () => {
@@ -47,286 +49,134 @@ describe("isAutoImportDue", () => {
 });
 
 // ---------------------------------------------------------------------------
-// runAutoImportForProvider
+// runAutoImportForProvider — daily sweep under lease
 // ---------------------------------------------------------------------------
-describe("runAutoImportForProvider", () => {
-  it("forces onlyNew regardless of the rule's own filter, and passes rule.testFirst through", async () => {
-    const candidates = [
-      { id: "a", name: "A", kind: "llm", tier: "free", alreadyImported: false },
-      { id: "b", name: "B", kind: "llm", tier: "free", alreadyImported: true },
-    ];
-    const listImportCandidates = vi.fn(async () => ({ storageAlias: "oc", candidates }));
-    const runImport = vi.fn(async () => ({ imported: ["a"], failed: [] }));
+describe("runAutoImportForProvider (daily sweep)", () => {
+  const sweepResult = (over = {}) => ({
+    status: "applied", removed: [{ id: "m1" }], disabled: [], suspects: [{ id: "m2" }], ...over,
+  });
 
-    // The saved rule explicitly asks for onlyNew: false — the auto sweep must
-    // still exclude "b" (already imported).
-    const rule = { filters: { onlyNew: false }, testFirst: true };
-    const result = await runAutoImportForProvider("opencode", rule, { listImportCandidates, runImport });
-
-    expect(listImportCandidates).toHaveBeenCalledWith("opencode", {});
-    expect(runImport).toHaveBeenCalledWith({
-      storageAlias: "oc",
-      models: [{ id: "a", kind: "llm", name: "A" }],
-      testFirst: true,
+  it("acquires a health-daily lease, runs the sweep in daily mode, releases", async () => {
+    const acquireProviderLease = vi.fn(async () => true);
+    const releaseProviderLease = vi.fn(async () => {});
+    const runModelHealthSweep = vi.fn(async () => sweepResult());
+    const result = await runAutoImportForProvider("cline", { enabled: true }, {
+      acquireProviderLease, releaseProviderLease, runModelHealthSweep,
     });
-    expect(result).toEqual({ providerId: "opencode", imported: 1, failed: 0 });
+    expect(acquireProviderLease).toHaveBeenCalledWith("cline", expect.stringMatching(/^health-daily:/), expect.any(Number));
+    const owner = acquireProviderLease.mock.calls[0][1];
+    expect(runModelHealthSweep).toHaveBeenCalledWith({ providerId: "cline", mode: "daily", leaseOwner: owner });
+    expect(releaseProviderLease).toHaveBeenCalledWith("cline", owner);
+    expect(result).toEqual({ providerId: "cline", status: "applied", removed: 1, disabled: 0, suspects: 1 });
   });
 
-  it("skips runImport and reports zero when nothing survives filtering", async () => {
-    const listImportCandidates = vi.fn(async () => ({
-      storageAlias: "oc",
-      candidates: [{ id: "a", name: "A", kind: "llm", tier: "free", alreadyImported: true }],
-    }));
-    const runImport = vi.fn();
-
-    const result = await runAutoImportForProvider(
-      "opencode",
-      { filters: {}, testFirst: false },
-      { listImportCandidates, runImport },
-    );
-
-    expect(runImport).not.toHaveBeenCalled();
-    expect(result).toEqual({ providerId: "opencode", imported: 0, failed: 0 });
-  });
-
-  it("reports imported/failed counts from runImport", async () => {
-    const listImportCandidates = vi.fn(async () => ({
-      storageAlias: "oc",
-      candidates: [
-        { id: "a", name: "A", kind: "llm", tier: "free", alreadyImported: false },
-        { id: "b", name: "B", kind: "llm", tier: "free", alreadyImported: false },
-      ],
-    }));
-    const runImport = vi.fn(async () => ({ imported: ["a"], failed: [{ id: "b", error: "nope" }] }));
-
-    const result = await runAutoImportForProvider(
-      "opencode",
-      { filters: {}, testFirst: false },
-      { listImportCandidates, runImport },
-    );
-
-    expect(result).toEqual({ providerId: "opencode", imported: 1, failed: 1 });
-  });
-
-  it("passes forceKind:'llm' to runImport for an openai-compatible-* provider", async () => {
-    const listImportCandidates = vi.fn(async () => ({
-      storageAlias: "openai-compatible-my-node",
-      candidates: [{ id: "a", name: "A", kind: "embedding", tier: "free", alreadyImported: false }],
-    }));
-    const runImport = vi.fn(async () => ({ imported: ["a"], failed: [] }));
-
-    await runAutoImportForProvider(
-      "openai-compatible-my-node",
-      { filters: {}, testFirst: false },
-      { listImportCandidates, runImport },
-    );
-
-    expect(runImport).toHaveBeenCalledWith(
-      expect.objectContaining({ forceKind: "llm" }),
-    );
-  });
-
-  it("does not pass forceKind for a regular registry provider", async () => {
-    const listImportCandidates = vi.fn(async () => ({
-      storageAlias: "oc",
-      candidates: [{ id: "a", name: "A", kind: "llm", tier: "free", alreadyImported: false }],
-    }));
-    const runImport = vi.fn(async () => ({ imported: ["a"], failed: [] }));
-
-    await runAutoImportForProvider(
-      "opencode",
-      { filters: {}, testFirst: false },
-      { listImportCandidates, runImport },
-    );
-
-    expect(runImport).toHaveBeenCalledWith({
-      storageAlias: "oc",
-      models: [{ id: "a", kind: "llm", name: "A" }],
-      testFirst: false,
+  it("lease busy → status busy, sweep not called", async () => {
+    const runModelHealthSweep = vi.fn();
+    const result = await runAutoImportForProvider("cline", { enabled: true }, {
+      acquireProviderLease: async () => false,
+      releaseProviderLease: async () => {},
+      runModelHealthSweep,
     });
+    expect(result).toEqual({ providerId: "cline", status: "busy" });
+    expect(runModelHealthSweep).not.toHaveBeenCalled();
   });
 
-  it("captures a thrown error on the result instead of throwing (candidate lookup fails)", async () => {
-    const listImportCandidates = vi.fn(async () => {
-      throw new Error("connection down");
+  it("sweep throw → status error with no raw message in the result", async () => {
+    const result = await runAutoImportForProvider("cline", { enabled: true }, {
+      acquireProviderLease: async () => true,
+      releaseProviderLease: async () => {},
+      runModelHealthSweep: async () => { throw new Error("db exploded SECRET_RAW"); },
     });
-
-    const result = await runAutoImportForProvider(
-      "opencode",
-      { filters: {}, testFirst: false },
-      { listImportCandidates },
-    );
-
-    expect(result).toEqual({ providerId: "opencode", imported: 0, failed: 0, error: "connection down" });
-  });
-
-  it("captures a thrown error on the result instead of throwing (runImport fails)", async () => {
-    const listImportCandidates = vi.fn(async () => ({
-      storageAlias: "oc",
-      candidates: [{ id: "a", name: "A", kind: "llm", tier: "free", alreadyImported: false }],
-    }));
-    const runImport = vi.fn(async () => {
-      throw new Error("db write failed");
-    });
-
-    const result = await runAutoImportForProvider(
-      "opencode",
-      { filters: {}, testFirst: false },
-      { listImportCandidates, runImport },
-    );
-
-    expect(result).toEqual({ providerId: "opencode", imported: 0, failed: 0, error: "db write failed" });
+    expect(result).toEqual({ providerId: "cline", status: "error" });
+    expect(JSON.stringify(result)).not.toContain("SECRET_RAW");
   });
 });
 
 // ---------------------------------------------------------------------------
 // runAllAutoImports
 // ---------------------------------------------------------------------------
-describe("runAllAutoImports", () => {
-  it("runs every rule, captures a per-provider error without stopping the sweep, and persists lastRunAt/lastResult", async () => {
-    const rules = {
-      good: { filters: {}, testFirst: false },
-      bad: { filters: {}, testFirst: false },
-    };
-    const listImportRules = vi.fn(async () => rules);
-    const listImportCandidates = vi.fn(async (providerId) => {
-      if (providerId === "bad") throw new Error("connection down");
-      return {
-        storageAlias: providerId,
-        candidates: [{ id: "m1", name: "M1", kind: "llm", tier: "free", alreadyImported: false }],
-      };
-    });
-    const runImport = vi.fn(async () => ({ imported: ["m1"], failed: [] }));
-
-    let stored = { autoModelImport: { enabled: true, hour: 4, lastRunAt: null, lastResult: null } };
-    const getSettings = vi.fn(async () => ({ ...stored }));
-    const updateSettings = vi.fn(async (patch) => {
-      stored = { ...stored, ...patch };
-      return stored;
-    });
-
-    const result = await runAllAutoImports({
-      listImportRules,
-      listImportCandidates,
-      runImport,
-      getSettings,
-      updateSettings,
-    });
-
-    expect(result.busy).toBe(false);
-    expect(result.providers).toEqual([
-      { providerId: "good", imported: 1, failed: 0 },
-      { providerId: "bad", imported: 0, failed: 0, error: "connection down" },
-    ]);
-    expect(updateSettings).toHaveBeenCalledTimes(1);
-    expect(typeof result.at).toBe("string");
-    expect(stored.autoModelImport.lastRunAt).toBe(result.at);
-    expect(stored.autoModelImport.lastResult).toEqual({ at: result.at, providers: result.providers });
-    // Never removes models: the sweep only reports imported/failed counts.
-    expect(result.providers.every((p) => !("removed" in p))).toBe(true);
-  });
-
-  it("does not stamp lastRunAt when every provider result errored, but still persists lastResult", async () => {
-    const rules = {
-      bad1: { filters: {}, testFirst: false },
-      bad2: { filters: {}, testFirst: false },
-    };
-    const listImportRules = vi.fn(async () => rules);
-    const listImportCandidates = vi.fn(async () => {
-      throw new Error("connection down");
-    });
-
-    let stored = {
-      autoModelImport: { enabled: true, hour: 4, lastRunAt: "2020-01-01T00:00:00.000Z", lastResult: null },
-    };
-    const getSettings = vi.fn(async () => ({ ...stored }));
-    const updateSettings = vi.fn(async (patch) => {
-      stored = { ...stored, ...patch };
-      return stored;
-    });
-
-    const result = await runAllAutoImports({
-      listImportRules,
-      listImportCandidates,
-      getSettings,
-      updateSettings,
-    });
-
-    expect(result.busy).toBe(false);
-    expect(result.providers.every((p) => Boolean(p.error))).toBe(true);
-    // lastRunAt stays untouched so the next 15-minute tick retries today.
-    expect(stored.autoModelImport.lastRunAt).toBe("2020-01-01T00:00:00.000Z");
-    // lastResult is still persisted so the settings card can show the errors.
-    expect(stored.autoModelImport.lastResult).toEqual({ at: result.at, providers: result.providers });
-  });
-
-  it("does stamp lastRunAt when at least one provider succeeds", async () => {
-    const rules = { good: { filters: {}, testFirst: false }, bad: { filters: {}, testFirst: false } };
-    const listImportRules = vi.fn(async () => rules);
-    const listImportCandidates = vi.fn(async (providerId) => {
-      if (providerId === "bad") throw new Error("connection down");
-      return { storageAlias: providerId, candidates: [] };
-    });
-
-    let stored = { autoModelImport: { enabled: true, hour: 4, lastRunAt: null, lastResult: null } };
-    const getSettings = vi.fn(async () => ({ ...stored }));
-    const updateSettings = vi.fn(async (patch) => {
-      stored = { ...stored, ...patch };
-      return stored;
-    });
-
-    const result = await runAllAutoImports({ listImportRules, listImportCandidates, getSettings, updateSettings });
-    expect(stored.autoModelImport.lastRunAt).toBe(result.at);
-  });
-
-  it("single-flight: a call made while a sweep is in progress returns {busy: true} and does not touch settings", async () => {
-    let releaseFirst;
-    const gate = new Promise((resolve) => {
-      releaseFirst = resolve;
-    });
-    const listImportRules = vi.fn(async () => {
-      await gate;
-      return {};
-    });
-    const getSettings = vi.fn(async () => ({
-      autoModelImport: { enabled: true, hour: 4, lastRunAt: null, lastResult: null },
+describe("runAllAutoImports (daily health sweep)", () => {
+  it("runs enabled health rules only and persists lastRunAt/lastResult via health settings", async () => {
+    const saved = [];
+    const runModelHealthSweep = vi.fn(async (args) => ({
+      status: "applied", removed: [], disabled: [], suspects: [],
+      providerId: args.providerId,
     }));
-    const updateSettings = vi.fn(async () => {});
+    const result = await runAllAutoImports({
+      listHealthRules: async () => ({ good: { enabled: true }, off: { enabled: false } }),
+      getHealthSettings: async () => ({ enabled: true, lastRunAt: null, lastResult: null }),
+      saveHealthSettings: async (patch) => { saved.push(patch); return patch; },
+      runModelHealthSweep,
+      acquireProviderLease: async () => true,
+      releaseProviderLease: async () => {},
+    });
+    expect(result.busy).toBe(false);
+    expect(runModelHealthSweep).toHaveBeenCalledTimes(1);
+    expect(result.providers).toEqual([
+      { providerId: "good", status: "applied", removed: 0, disabled: 0, suspects: 0 },
+    ]);
+    expect(saved).toHaveLength(1);
+    expect(saved[0].lastRunAt).toBe(result.at);
+    expect(saved[0].lastResult).toEqual({ at: result.at, providers: result.providers });
+  });
 
-    const first = runAllAutoImports({ listImportRules, getSettings, updateSettings });
-    const second = runAllAutoImports({ listImportRules, getSettings, updateSettings });
+  it("global health settings disabled → nothing runs", async () => {
+    const runModelHealthSweep = vi.fn();
+    const result = await runAllAutoImports({
+      listHealthRules: async () => ({ good: { enabled: true } }),
+      getHealthSettings: async () => ({ enabled: false, lastRunAt: null, lastResult: null }),
+      saveHealthSettings: async (patch) => patch,
+      runModelHealthSweep,
+      acquireProviderLease: async () => true,
+      releaseProviderLease: async () => {},
+    });
+    expect(result.providers).toEqual([]);
+    expect(runModelHealthSweep).not.toHaveBeenCalled();
+  });
 
+  it("all providers errored → lastRunAt unchanged, lastResult still persisted", async () => {
+    const saved = [];
+    const result = await runAllAutoImports({
+      listHealthRules: async () => ({ bad: { enabled: true } }),
+      getHealthSettings: async () => ({ enabled: true, lastRunAt: "2020-01-01T00:00:00.000Z", lastResult: null }),
+      saveHealthSettings: async (patch) => { saved.push(patch); return patch; },
+      runModelHealthSweep: async () => { throw new Error("down SECRET"); },
+      acquireProviderLease: async () => true,
+      releaseProviderLease: async () => {},
+    });
+    expect(result.providers).toEqual([{ providerId: "bad", status: "error" }]);
+    expect(saved[0].lastRunAt).toBe("2020-01-01T00:00:00.000Z");
+    expect(JSON.stringify(saved)).not.toContain("SECRET");
+  });
+
+  it("single-flight: a call made while a sweep is in progress returns {busy: true}", async () => {
+    let releaseFirst;
+    const gate = new Promise((resolve) => { releaseFirst = resolve; });
+    const deps = {
+      listHealthRules: async () => { await gate; return {}; },
+      getHealthSettings: async () => ({ enabled: true, lastRunAt: null, lastResult: null }),
+      saveHealthSettings: async (patch) => patch,
+    };
+    const first = runAllAutoImports(deps);
+    const second = runAllAutoImports(deps);
     await expect(second).resolves.toEqual({ busy: true });
-
     releaseFirst();
-    const firstResult = await first;
-    expect(firstResult.busy).toBe(false);
-    expect(updateSettings).toHaveBeenCalledTimes(1);
-
-    // The lock releases after completion — a subsequent call runs normally.
-    const third = await runAllAutoImports({ listImportRules: vi.fn(async () => ({})), getSettings, updateSettings });
+    expect((await first).busy).toBe(false);
+    const third = await runAllAutoImports({ ...deps, listHealthRules: async () => ({}) });
     expect(third.busy).toBe(false);
   });
 
-  it("releases the single-flight lock even when a collaborator throws", async () => {
-    const listImportRules = vi.fn(async () => {
-      throw new Error("db unreachable");
+  it("collaborator throw → { busy: false, error: 'sweep_failed' } with no raw text, lock released", async () => {
+    const first = await runAllAutoImports({
+      listHealthRules: async () => { throw new Error("db unreachable SECRET"); },
+      getHealthSettings: async () => ({ enabled: true, lastRunAt: null, lastResult: null }),
+      saveHealthSettings: async (patch) => patch,
     });
-    const getSettings = vi.fn(async () => ({
-      autoModelImport: { enabled: true, hour: 4, lastRunAt: null, lastResult: null },
-    }));
-    const updateSettings = vi.fn(async () => {});
-
-    // First call with failing listImportRules returns a fail-open result.
-    const first = await runAllAutoImports({ listImportRules, getSettings, updateSettings });
-    expect(first.busy).toBe(false);
-    expect(updateSettings).not.toHaveBeenCalled();
-
-    // The lock is released, so the second call runs normally (not {busy: true}).
+    expect(first).toEqual({ busy: false, error: "sweep_failed" });
     const second = await runAllAutoImports({
-      listImportRules: vi.fn(async () => ({})),
-      getSettings,
-      updateSettings,
+      listHealthRules: async () => ({}),
+      getHealthSettings: async () => ({ enabled: true, lastRunAt: null, lastResult: null }),
+      saveHealthSettings: async (patch) => patch,
     });
     expect(second.busy).toBe(false);
   });
@@ -336,22 +186,20 @@ describe("runAllAutoImports", () => {
 // scheduler.js — startAutoModelImport / stopAutoModelImport
 // ---------------------------------------------------------------------------
 describe("startAutoModelImport / stopAutoModelImport", () => {
-  const dbModulePath = "../../src/lib/db/index.js";
+  const rulesModulePath = "../../src/lib/modelHealth/rules.js";
   const autoImportModulePath = "../../src/lib/modelImport/autoImport.js";
 
-  let getSettingsMock;
+  let getHealthSettingsMock;
   let isAutoImportDueMock;
   let runAllAutoImportsMock;
 
   beforeEach(() => {
     vi.useFakeTimers();
-    getSettingsMock = vi.fn(async () => ({
-      autoModelImport: { enabled: true, hour: 4, lastRunAt: null, lastResult: null },
-    }));
+    getHealthSettingsMock = vi.fn(async () => ({ enabled: true, lastRunAt: null, lastResult: null }));
     isAutoImportDueMock = vi.fn(() => true);
     runAllAutoImportsMock = vi.fn(async () => ({ busy: false, at: "2026-01-01T00:00:00.000Z", providers: [] }));
 
-    vi.doMock(dbModulePath, () => ({ getSettings: getSettingsMock }));
+    vi.doMock(rulesModulePath, () => ({ getHealthSettings: getHealthSettingsMock }));
     vi.doMock(autoImportModulePath, () => ({
       isAutoImportDue: isAutoImportDueMock,
       runAllAutoImports: runAllAutoImportsMock,
@@ -360,7 +208,7 @@ describe("startAutoModelImport / stopAutoModelImport", () => {
 
   afterEach(() => {
     vi.useRealTimers();
-    vi.doUnmock(dbModulePath);
+    vi.doUnmock(rulesModulePath);
     vi.doUnmock(autoImportModulePath);
     vi.resetModules();
   });
@@ -373,23 +221,18 @@ describe("startAutoModelImport / stopAutoModelImport", () => {
   it("does nothing before the startup delay elapses", async () => {
     const mod = await fresh();
     mod.startAutoModelImport({ tickMs: 10_000, startupDelayMs: 500 });
-
     await vi.advanceTimersByTimeAsync(100);
-    expect(getSettingsMock).not.toHaveBeenCalled();
-
+    expect(getHealthSettingsMock).not.toHaveBeenCalled();
     mod.stopAutoModelImport();
   });
 
   it("runs a sweep after the startup delay when due", async () => {
     const mod = await fresh();
     mod.startAutoModelImport({ tickMs: 60_000, startupDelayMs: 500 });
-
     await vi.advanceTimersByTimeAsync(500);
-
-    expect(getSettingsMock).toHaveBeenCalledTimes(1);
+    expect(getHealthSettingsMock).toHaveBeenCalledTimes(1);
     expect(isAutoImportDueMock).toHaveBeenCalledTimes(1);
     expect(runAllAutoImportsMock).toHaveBeenCalledTimes(1);
-
     mod.stopAutoModelImport();
   });
 
@@ -397,25 +240,18 @@ describe("startAutoModelImport / stopAutoModelImport", () => {
     isAutoImportDueMock.mockReturnValue(false);
     const mod = await fresh();
     mod.startAutoModelImport({ tickMs: 60_000, startupDelayMs: 500 });
-
     await vi.advanceTimersByTimeAsync(500);
-
-    expect(getSettingsMock).toHaveBeenCalledTimes(1);
+    expect(getHealthSettingsMock).toHaveBeenCalledTimes(1);
     expect(runAllAutoImportsMock).not.toHaveBeenCalled();
-
     mod.stopAutoModelImport();
   });
 
-  it("never throws out of a tick even when getSettings rejects", async () => {
-    getSettingsMock.mockRejectedValue(new Error("db down"));
+  it("never throws out of a tick even when getHealthSettings rejects", async () => {
+    getHealthSettingsMock.mockRejectedValue(new Error("db down"));
     const mod = await fresh();
     mod.startAutoModelImport({ tickMs: 60_000, startupDelayMs: 500 });
-
-    // The tick's own try/catch must swallow the rejection — advancing timers
-    // must not itself throw or leave an unhandled rejection.
     await vi.advanceTimersByTimeAsync(500);
     expect(runAllAutoImportsMock).not.toHaveBeenCalled();
-
     mod.stopAutoModelImport();
   });
 
@@ -423,11 +259,9 @@ describe("startAutoModelImport / stopAutoModelImport", () => {
     const mod = await fresh();
     expect(mod.startAutoModelImport({ tickMs: 60_000, startupDelayMs: 500 })).toBe(true);
     expect(mod.startAutoModelImport({ tickMs: 60_000, startupDelayMs: 500 })).toBe(false);
-    expect(vi.getTimerCount()).toBe(2); // startup timeout + interval
-
+    expect(vi.getTimerCount()).toBe(2);
     mod.stopAutoModelImport();
     expect(vi.getTimerCount()).toBe(0);
-
     expect(mod.startAutoModelImport({ tickMs: 60_000, startupDelayMs: 500 })).toBe(true);
     mod.stopAutoModelImport();
   });

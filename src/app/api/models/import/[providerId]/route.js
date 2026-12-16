@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
+import { randomUUID } from "node:crypto";
 import { listImportCandidates, resolveStorageAlias } from "@/lib/modelImport/candidates.js";
+import {
+  acquireProviderLease, releaseProviderLease,
+  clearRemovedModels, getSuspects, setSuspects,
+} from "@/lib/db/index.js";
+import { LEASE_TTL_MS } from "@/lib/modelHealth/constants.js";
 import { runImport } from "@/lib/modelImport/runImport.js";
 import { getImportRule } from "@/lib/modelImport/rules.js";
 import { IMPORT_KINDS } from "@/shared/utils/importProviderModels.js";
@@ -71,6 +77,28 @@ export async function POST(request, { params }) {
 
   const testFirst = body?.testFirst === true;
   const storageAlias = resolveStorageAlias(providerId);
+
+  // Manual import holds the provider lease (shared with the health sweep):
+  // a sweep applies nothing while an import is writing, and vice versa.
+  const leaseOwner = `health-manual:${randomUUID()}`;
+  const acquired = await acquireProviderLease(providerId, leaseOwner, LEASE_TTL_MS);
+  if (!acquired) {
+    return NextResponse.json({ error: "busy" }, { status: 409 });
+  }
+  // Manual resurrection: imported ids lose their tombstone and any pending
+  // health suspect before the write lands.
+  try {
+    const importedIds = models.map((m) => m.id);
+    await clearRemovedModels(storageAlias, importedIds);
+    const suspects = await getSuspects(storageAlias);
+    const remaining = Object.fromEntries(Object.entries(suspects).filter(([id]) => !importedIds.includes(id)));
+    if (Object.keys(remaining).length !== Object.keys(suspects).length) {
+      await setSuspects(storageAlias, remaining);
+    }
+  } catch {
+    await releaseProviderLease(providerId, leaseOwner).catch(() => {});
+    return NextResponse.json({ error: "import_failed" }, { status: 500 });
+  }
   const forceKind =
     isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId) ? "llm" : null;
   const encoder = new TextEncoder();
@@ -97,9 +125,10 @@ export async function POST(request, { params }) {
 
       try {
         await runImport({ storageAlias, models, testFirst, forceKind, signal: request.signal, onEvent: emit });
-      } catch (error) {
-        emit({ type: "error", error: error?.message || String(error) });
+      } catch {
+        emit({ type: "error", error: "import_failed" });
       } finally {
+        await releaseProviderLease(providerId, leaseOwner).catch(() => {});
         request.signal.removeEventListener("abort", onAbort);
         if (!closed) {
           closed = true;

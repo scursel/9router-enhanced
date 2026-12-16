@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCustomModels, addCustomModel, deleteCustomModel } from "@/models";
+import { clearRemovedModels } from "@/lib/db/index.js";
 import { CAPACITY_META, isSttTransport } from "@/shared/constants/models";
 
 export const dynamic = "force-dynamic";
@@ -56,6 +57,8 @@ export async function POST(request) {
     const cleanCaps = sanitizeCaps(caps);
     const cleanTransport = sanitizeTransport(transport, type || "llm");
     const cleanUpstreamModelId = sanitizeUpstreamModelId(upstreamModelId);
+    // Manual resurrection clears the sweep tombstone (never blocked by it).
+    await clearRemovedModels(providerAlias, [id]);
     const added = await addCustomModel({
       providerAlias,
       id,
@@ -82,6 +85,7 @@ export async function DELETE(request) {
     if (!providerAlias || !id) {
       return NextResponse.json({ error: "providerAlias and id required" }, { status: 400 });
     }
+    await clearRemovedModels(providerAlias, [id]);
     await deleteCustomModel({ providerAlias, id, type });
     return NextResponse.json({ success: true });
   } catch (error) {
