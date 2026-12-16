@@ -43,6 +43,9 @@ const { AntigravityExecutor } = await import("../../open-sse/executors/antigravi
 const { translateSessionId, stableSessionId, forgetOpencodeSession } = await import("../../open-sse/executors/opencode.js");
 const { DeepSeekWebExecutor, tokenCache, sessionCache } = await import("../../open-sse/executors/deepseek-web.js");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
+const { GithubExecutor } = await import("../../open-sse/executors/github.js");
+const { createErrorResponse } = await import("../../open-sse/executors/cursor.js");
+const sessionManager = await import("../../open-sse/utils/sessionManager.js");
 
 const jsonResponse = (status, body) =>
   new Response(typeof body === "string" ? body : JSON.stringify(body), {
@@ -664,3 +667,98 @@ describe("deepseek-web execute in probe mode: production token/session caches by
     }
   });
 });
+
+describe("executor probe isolation (github reroute, cursor errors, sessions)", () => {
+  it("github: probe mode never reroutes 400→/responses and never caches the route", async () => {
+    const body = JSON.stringify({ error: { message: "The requested model is not supported by this endpoint" } });
+    fetchMock.mockImplementation(async () => new Response(body, { status: 400, headers: { "content-type": "application/json" } }));
+    const ex = new GithubExecutor();
+    const opts = {
+      model: "gpt-9", body: { messages: [{ role: "user", content: "hi" }] }, stream: false,
+      credentials: { accessToken: "AT" }, log: silentLogForTests(),
+    };
+    const { value } = await runInProbeContext(() => ex.execute(opts));
+    expect(value.response.status).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(ex.knownCodexModels.has("gpt-9")).toBe(false);
+  });
+
+  it("github: non-probe reroute still works (control)", async () => {
+    const body = JSON.stringify({ error: { message: "The requested model is not supported by this endpoint" } });
+    fetchMock.mockImplementation(async () => new Response(body, { status: 400, headers: { "content-type": "application/json" } }));
+    const ex = new GithubExecutor();
+    const opts = {
+      model: "gpt-9", body: { messages: [{ role: "user", content: "hi" }] }, stream: false,
+      credentials: { accessToken: "AT" }, log: silentLogForTests(),
+    };
+    await ex.execute(opts);
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
+    expect(ex.knownCodexModels.has("gpt-9")).toBe(true);
+  });
+
+  it("cursor: probe mode preserves the original error code/details next to the mapped code", async () => {
+    const jsonError = {
+      error: {
+        code: "permission_denied",
+        message: "denied",
+        details: [{ debug: { error: "MODEL_NOT_FOUND", details: { title: "Model missing" } } }],
+      },
+    };
+    const { value } = await runInProbeContext(async () => {
+      const res = createErrorResponse(jsonError);
+      return res.text();
+    });
+    expect(value).toContain("MODEL_NOT_FOUND");
+    expect(value).toContain("permission_denied");
+  });
+
+  it("cursor: non-probe error response shape is unchanged (control)", async () => {
+    const jsonError = {
+      error: {
+        code: "permission_denied",
+        message: "denied",
+        details: [{ debug: { error: "MODEL_NOT_FOUND", details: { title: "Model missing" } } }],
+      },
+    };
+    const text = await createErrorResponse(jsonError).text();
+    expect(text).not.toContain("permission_denied");
+  });
+
+  it("sessions: probe derives never store or evict real sessions", async () => {
+    sessionManager.clearSessionStore();
+    const seed = sessionManager.deriveSessionId("seed-conn");
+    expect(sessionManager.deriveSessionId("seed-conn")).toBe(seed);
+    await runInProbeContext(async () => {
+      const a = sessionManager.deriveSessionId("seed-conn");
+      const b = sessionManager.deriveSessionId("seed-conn");
+      expect(a).not.toBe(seed);
+      expect(b).not.toBe(a);
+      for (let i = 0; i < 1005; i++) sessionManager.deriveSessionId(`probe-${i}`);
+      const identity = sessionManager.resolveSessionIdentity({ connectionId: "seed-conn", scope: "openai" });
+      expect(identity.ephemeral).toBe(true);
+    });
+    expect(sessionManager.deriveSessionId("seed-conn")).toBe(seed);
+  });
+});
+
+it("cursor: CURSOR_STREAM_DEBUG output is suppressed inside a probe context", async () => {
+  process.env.CURSOR_STREAM_DEBUG = "1";
+  vi.resetModules();
+  const freshProbe = await import("../../open-sse/utils/probeContext.js");
+  const freshCursor = await import("../../open-sse/executors/cursor.js");
+  const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    freshCursor.debugLog("SENTINEL_DEBUG_OUT");
+    await freshProbe.runInProbeContext(async () => freshCursor.debugLog("SENTINEL_DEBUG_IN"));
+    const printed = spy.mock.calls.map((c) => String(c[0] ?? "")).join(" ");
+    expect(printed).toContain("SENTINEL_DEBUG_OUT");
+    expect(printed).not.toContain("SENTINEL_DEBUG_IN");
+  } finally {
+    spy.mockRestore();
+    delete process.env.CURSOR_STREAM_DEBUG;
+  }
+});
+
+function silentLogForTests() {
+  return { debug() {}, info() {}, warn() {}, error() {} };
+}

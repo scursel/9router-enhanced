@@ -25,6 +25,7 @@ import { chatChunkSse, sseChunk } from "../utils/sse.js";
 import { FORMATS } from "../translator/formats.js";
 import { ROLE, OPENAI_BLOCK } from "../translator/schema/index.js";
 import { proxyAwareFetch, resolveConnectionProxyUrl } from "../utils/proxyFetch.js";
+import { isProbeContext } from "../utils/probeContext.js";
 import http from "http";
 import tls from "tls";
 import zlib from "zlib";
@@ -383,8 +384,10 @@ function connectTlsThroughHttpProxy(targetHost, proxyUrl, signal, tlsOptions = n
 }
 
 const CURSOR_STREAM_DEBUG = process.env.CURSOR_STREAM_DEBUG === "1";
-const debugLog = (...args) => {
-  if (CURSOR_STREAM_DEBUG) console.log(...args);
+// Raw stream debug output must never print inside a probe (it would leak
+// upstream payloads to the server log from a diagnostic context).
+export const debugLog = (...args) => {
+  if (CURSOR_STREAM_DEBUG && !isProbeContext()) console.log(...args);
 };
 
 function isComposerModel(model) {
@@ -470,20 +473,30 @@ function readCursorFrame(buffer, offset, frameNum, tag) {
   return { status: "ok", payload, offset: newOffset };
 }
 
-function createErrorResponse(jsonError) {
+export function createErrorResponse(jsonError) {
   const errorMsg = jsonError?.error?.details?.[0]?.debug?.details?.title
     || jsonError?.error?.details?.[0]?.debug?.details?.detail
     || jsonError?.error?.message
     || "API Error";
   
   const isRateLimit = jsonError?.error?.code === "resource_exhausted";
-  
+
+  const errorBody = {
+    message: errorMsg,
+    type: isRateLimit ? "rate_limit_error" : "api_error",
+    code: jsonError?.error?.details?.[0]?.debug?.error || "unknown"
+  };
+  // Probe mode: the mapped code above can hide the real failure (e.g. a
+  // permission_denied / quota detail rewritten as MODEL_NOT_FOUND). Keep
+  // the ORIGINAL structured error alongside it — in memory only, for the
+  // whole-body veto — instead of discarding it.
+  if (isProbeContext() && jsonError?.error && typeof jsonError.error === "object") {
+    errorBody.originalCode = typeof jsonError.error.code === "string" ? jsonError.error.code : null;
+    errorBody.details = jsonError.error.details ?? null;
+  }
+
   return new Response(JSON.stringify({
-    error: {
-      message: errorMsg,
-      type: isRateLimit ? "rate_limit_error" : "api_error",
-      code: jsonError?.error?.details?.[0]?.debug?.error || "unknown"
-    }
+    error: errorBody
   }), {
     status: isRateLimit ? HTTP_STATUS.RATE_LIMITED : HTTP_STATUS.BAD_REQUEST,
     headers: { "Content-Type": "application/json" }

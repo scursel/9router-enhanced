@@ -10,6 +10,7 @@
 
 import crypto from "crypto";
 import { MEMORY_CONFIG } from "../config/runtimeConfig.js";
+import { isProbeContext } from "./probeContext.js";
 
 // Runtime storage: Key = connectionId, Value = { sessionId, lastUsed }
 const runtimeSessionStore = new Map();
@@ -43,6 +44,12 @@ if (cleanupInterval.unref) cleanupInterval.unref();
  * @returns {string} A stable session ID string matching binary format
  */
 export function deriveSessionId(connectionId) {
+    // Probe mode: ephemeral ids only — never store, touch lastUsed, or
+    // evict real production sessions (a probe sweep must not perturb
+    // live routing state).
+    if (isProbeContext()) {
+        return generateBinaryStyleId();
+    }
     if (!connectionId) {
         return generateBinaryStyleId();
     }
@@ -210,6 +217,9 @@ function assistantTextSessionId(scope, body) {
  * @returns {{sessionId: string, ephemeral: boolean}} A session id plus whether it is one-shot
  */
 export function resolveSessionIdentity({ headers, body, connectionId, workspaceId, scope = "" } = {}) {
+    if (isProbeContext()) {
+        return { sessionId: generateBinaryStyleId(), ephemeral: true };
+    }
     const client = extractClientSessionId(headers, body, scope);
     if (client) return { sessionId: client, ephemeral: false };
     const fromAssistant = scope === "kiro" ? null : assistantTextSessionId(`${scope}:${connectionId || ""}`, body);
@@ -225,7 +235,7 @@ export function resolveSessionId(opts = {}) {
 }
 
 export function resolveContinuationId({ sessionId, connectionId, scope = "", ephemeral = false } = {}) {
-    if (ephemeral) return crypto.randomUUID();
+    if (ephemeral || isProbeContext()) return crypto.randomUUID();
     const key = `${scope}:${connectionId || ""}:${sessionId || ""}`;
     const existing = continuationStore.get(key);
     if (existing) {
