@@ -1,3 +1,7 @@
+# v0.6.3-enhanced.3 (2026-12-16)
+
+- O 9Router agora encaminha chamadas de Chat Completions para `muse/muse-ember-1.1` pela API Responses da Meta, como já faz com o Muse Spark. Isso corrige o erro 403 observado com o Ember ([PR #6171](https://github.com/decolua/9router/pull/6171)).
+
 # v0.6.3-enhanced.2 (2026-12-15)
 
 - **Tradução Chat → Responses (`tool_choice` e `response_format`)**: preservados `tool_choice` (`none`/`auto`/`required`/função nomeada), `parallel_tool_calls` e `response_format` (`text`/`json_object`/`json_schema` mapeado para `text.format`) na conversão de OpenAI Chat Completions para OpenAI Responses (PR upstream `decolua/9router#6130`).
