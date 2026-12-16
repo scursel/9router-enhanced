@@ -16,6 +16,8 @@ const h = vi.hoisted(() => ({
   healthSettings: { enabled: false, lastRunAt: null, lastResult: null },
   saveRuleCalls: [],
   saveSettingsCalls: [],
+  removed: [],
+  suspectsMap: {},
 }));
 
 vi.mock("@/lib/auth/dashboardSession.js", () => ({
@@ -30,10 +32,11 @@ vi.mock("@/lib/db/index.js", () => ({
   releaseProviderLease: async (providerId, owner) => {
     h.released.push({ providerId, owner });
   },
-  getRemovedModels: async () => [],
-  getSuspects: async () => ({}),
+  getRemovedModels: async () => h.removed,
+  getSuspects: async () => h.suspectsMap,
 }));
 vi.mock("@/lib/modelHealth/rules.js", () => ({
+  listHealthRules: async () => ({ ...h.rules }),
   getHealthRule: async (providerId) => h.rules[providerId] ?? null,
   saveHealthRule: async (providerId, { enabled }) => {
     h.saveRuleCalls.push({ providerId, enabled });
@@ -44,7 +47,8 @@ vi.mock("@/lib/modelHealth/rules.js", () => ({
   getHealthSettings: async () => ({ ...h.healthSettings }),
   saveHealthSettings: async (patch) => {
     h.saveSettingsCalls.push(patch);
-    return { ...h.healthSettings, ...patch };
+    Object.assign(h.healthSettings, patch);
+    return { ...h.healthSettings };
   },
 }));
 vi.mock("@/lib/modelHealth/sweep.js", () => ({
@@ -55,7 +59,9 @@ vi.mock("@/lib/modelHealth/sweep.js", () => ({
 }));
 
 const { requireDashboardAdmin } = await import("@/lib/auth/requireDashboardAdmin.js");
-const health = await import("@/app/api/providers/[providerId]/health/route.js");
+const health = await import("@/app/api/models/health/[providerId]/route.js");
+const healthRule = await import("@/app/api/models/health/[providerId]/rule/route.js");
+const healthAuto = await import("@/app/api/models/health/auto/route.js");
 
 const ADMIN = { cookie: "auth_token=valid-admin-token" };
 const LOCAL = { "x-9r-peer-token": "peer-secret", "x-9r-real-ip": "127.0.0.1" };
@@ -83,6 +89,8 @@ beforeEach(() => {
   h.healthSettings = { enabled: false, lastRunAt: null, lastResult: null };
   h.saveRuleCalls = [];
   h.saveSettingsCalls = [];
+  h.removed = [];
+  h.suspectsMap = {};
   process.env.NINEROUTER_PEER_TOKEN = "peer-secret";
   vi.unstubAllEnvs();
   h.sweepImpl = async (args) => {
@@ -217,5 +225,84 @@ describe("legacy mutation routes without admin → 403", () => {
       body: JSON.stringify({ filters: {} }),
     }), params("cline"));
     expect(res.status).toBe(403);
+  });
+});
+
+describe("GET /api/models/health/[providerId] + PUT rule", () => {
+  it("GET returns { rule, removed, suspects } for admin; 403 without", async () => {
+    h.rules.cline = { enabled: true, updatedAt: "2026-12-16T00:00:00.000Z" };
+    h.removed = [{ id: "m9", type: "llm", reason: "discontinued", at: "2026-12-16T00:00:00.000Z" }];
+    h.suspectsMap = { m7: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: "2026-12-16T00:00:00.000Z", source: "sweep" } };
+    const okRes = await health.GET(req(ADMIN, "http://localhost/api/models/health/cline", "GET"), params("cline"));
+    expect(okRes.status).toBe(200);
+    const body = await okRes.json();
+    expect(body.rule).toMatchObject({ enabled: true });
+    expect(body.removed).toHaveLength(1);
+    expect(body.suspects).toEqual([{ id: "m7", verdict: "remove", reasonCode: "model_not_found" }]);
+    const denied = await health.GET(req({}, "http://localhost/api/models/health/cline", "GET"), params("cline"));
+    expect(denied.status).toBe(403);
+  });
+
+  it("PUT rule validates boolean and requires admin", async () => {
+    const put = (headers, body) => healthRule.PUT(new Request("http://localhost/api/models/health/cline/rule", {
+      method: "PUT", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body),
+    }), params("cline"));
+    const ok = await put(ADMIN, { enabled: true });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ rule: { enabled: true } });
+    expect(h.saveRuleCalls).toEqual([{ providerId: "cline", enabled: true }]);
+    expect((await put(ADMIN, { enabled: "yes" })).status).toBe(400);
+    expect((await put({}, { enabled: true })).status).toBe(403);
+  });
+});
+
+describe("/api/models/health/auto", () => {
+  it("GET returns settings + rules; PUT toggles global enabled", async () => {
+    h.rules.cline = { enabled: true, updatedAt: "2026-12-16T00:00:00.000Z" };
+    const getRes = await healthAuto.GET(req(ADMIN, "http://localhost/api/models/health/auto", "GET"));
+    expect(getRes.status).toBe(200);
+    const body = await getRes.json();
+    expect(body.settings).toMatchObject({ enabled: false });
+    expect(body.rules.cline).toMatchObject({ enabled: true });
+    const putRes = await healthAuto.PUT(new Request("http://localhost/api/models/health/auto", {
+      method: "PUT", headers: { "content-type": "application/json", ...ADMIN }, body: JSON.stringify({ enabled: true }),
+    }));
+    expect(putRes.status).toBe(200);
+    expect(await putRes.json()).toMatchObject({ settings: { enabled: true } });
+    const denied = await healthAuto.GET(req({}, "http://localhost/api/models/health/auto", "GET"));
+    expect(denied.status).toBe(403);
+  });
+
+  it("POST run-now sweeps enabled rules daily, persists codes/counts only", async () => {
+    h.rules = { cline: { enabled: true }, off: { enabled: false } };
+    h.sweepImpl = async () => ({
+      providerId: "cline", storageAlias: "cline", status: "applied",
+      ok: ["m0"], removed: [{ id: "m1", reasonCode: "model_not_found", status: 404 }],
+      disabled: [], suspects: [{ id: "m2", verdict: "disable", reasonCode: "not_in_plan" }],
+      inconclusive: [{ id: "m3", reasonCode: "unknown" }], untestable: [],
+      combosChanged: [], combosSkipped: [], aliasesRemoved: [],
+    });
+    const res = await healthAuto.POST(req(ADMIN, "http://localhost/api/models/health/auto"));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.providers).toEqual([
+      { providerId: "cline", status: "applied", removed: 1, disabled: 0, suspects: ["m2"], inconclusive: 1 },
+    ]);
+    expect(h.sweepArgs).toMatchObject({ providerId: "cline", mode: "daily" });
+    expect(h.saveSettingsCalls.at(-1).lastResult.providers).toEqual(body.providers);
+    expect(JSON.stringify(h.saveSettingsCalls)).not.toContain("does not exist");
+  });
+
+  it("POST while a run is in progress → 409 before sweeping again", async () => {
+    h.rules = { cline: { enabled: true } };
+    let releaseGate;
+    const gate = new Promise((resolve) => { releaseGate = resolve; });
+    h.sweepImpl = async () => { await gate; return { status: "applied", removed: [], disabled: [], suspects: [], inconclusive: [] }; };
+    const first = healthAuto.POST(req(ADMIN, "http://localhost/api/models/health/auto"));
+    const second = await healthAuto.POST(req(ADMIN, "http://localhost/api/models/health/auto"));
+    expect(second.status).toBe(409);
+    releaseGate();
+    const firstRes = await first;
+    expect(firstRes.status).toBe(200);
   });
 });

@@ -6,8 +6,8 @@ import { listTtsVoices } from "@/lib/ttsVoices.js";
 
 const CLI_TOKEN_SALT = "9r-cli-auth";
 
-// Same internal-credentials pattern as src/app/api/providers/[id]/test-models/route.js:
-// self-fetches hit /api/* which is deny-by-default once requireLogin=true.
+// Self-fetches hit /api/* which is deny-by-default once requireLogin=true,
+// so they carry internal credentials (API key if configured + CLI token).
 async function getInternalHeaders() {
   let apiKey = null;
   try {

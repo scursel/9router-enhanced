@@ -13,8 +13,7 @@ const mocks = vi.hoisted(() => ({
   initTranslators: vi.fn(),
 }));
 
-// Internal-credential sources used by the voices route (same pattern as
-// src/app/api/providers/[id]/test-models/route.js:13-22).
+// Internal-credential sources used by the voices route.
 vi.mock("@/lib/localDb", () => ({ getApiKeys: mocks.getApiKeys }));
 vi.mock("@/shared/utils/machineId", () => ({ getConsistentMachineId: mocks.getConsistentMachineId }));
 // Keep the compact route test off the real chat pipeline / translator registry.

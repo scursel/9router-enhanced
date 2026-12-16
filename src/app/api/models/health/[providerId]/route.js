@@ -2,12 +2,14 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import {
   getHealthRule,
-  saveHealthRule,
-  getHealthSettings,
   saveHealthSettings,
 } from "@/lib/modelHealth/rules.js";
 import { runModelHealthSweep } from "@/lib/modelHealth/sweep.js";
-import { acquireProviderLease, releaseProviderLease } from "@/lib/db/index.js";
+import {
+  acquireProviderLease, releaseProviderLease,
+  getRemovedModels, getSuspects,
+} from "@/lib/db/index.js";
+import { resolveStorageAlias } from "@/lib/modelImport/candidates.js";
 import { LEASE_TTL_MS } from "@/lib/modelHealth/constants.js";
 import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
 import { isKnownProvider } from "@/app/api/models/import/isKnownProvider.js";
@@ -21,37 +23,26 @@ export const dynamic = "force-dynamic";
 // also let ordinary API keys / the CLI token through — not acceptable for
 // routes that trigger sweeps.
 
-// GET /api/providers/[providerId]/health - saved daily-sweep rule + global settings
+// GET /api/models/health/[providerId] - saved daily-sweep rule, tombstones,
+// and pending suspects (ids + verdict/reasonCode only).
 export async function GET(request, { params }) {
   if (!(await requireDashboardAdmin(request))) return forbidden();
   const { providerId } = await params;
-  const [rule, settings] = await Promise.all([
+  const storageAlias = resolveStorageAlias(providerId);
+  const [rule, removed, suspectsMap] = await Promise.all([
     getHealthRule(providerId),
-    getHealthSettings(),
+    getRemovedModels(storageAlias),
+    getSuspects(storageAlias),
   ]);
-  return NextResponse.json({ rule, settings });
+  const suspects = Object.entries(suspectsMap || {}).map(([id, s]) => ({
+    id, verdict: s.verdict, reasonCode: s.reasonCode,
+  }));
+  return NextResponse.json({ rule, removed, suspects });
 }
 
-// PUT /api/providers/[providerId]/health - enable/disable the daily sweep rule
-export async function PUT(request, { params }) {
-  if (!(await requireDashboardAdmin(request))) return forbidden();
-  const { providerId } = await params;
-  let body;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
-  if (typeof body?.enabled !== "boolean") {
-    return NextResponse.json({ error: "enabled must be a boolean" }, { status: 400 });
-  }
-  const rule = await saveHealthRule(providerId, { enabled: body.enabled });
-  return NextResponse.json({ rule });
-}
-
-// POST /api/providers/[providerId]/health - run a manual sweep, NDJSON events.
-// Acquires the provider lease BEFORE anything else (409 when held) and
-// releases it when the stream finishes.
+// POST /api/models/health/[providerId] - run a manual sweep, NDJSON events.
+// Acquires the provider lease BEFORE creating the stream (409 when held)
+// and releases it in the stream's finally path.
 export async function POST(request, { params }) {
   const { providerId } = await params;
   if (!isKnownProvider(providerId)) {
