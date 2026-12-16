@@ -75,6 +75,176 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
   return selectProviderCredentials(provider, excludeConnectionIds, model, options);
 }
 
+/**
+ * Would routing consider this connection for (providerId, model)?
+ * Structural ineligibility (excluded, Azure deployment/pool not owning the
+ * model, Codex enabledModels not containing the requested model) is checked
+ * first; blocked state (model lock, Antigravity quota, local balance,
+ * circuit breaker) second. Pure apart from the Antigravity quota log line
+ * the routing filter has always emitted.
+ */
+export function evaluateConnectionEligibility(connection, ctx = {}) {
+  const {
+    providerId, model, requestedModel = model, excludeSet,
+    antigravityQuotaCache, azurePoolOwnsModel, localBalanceLiveRate,
+  } = ctx;
+
+  if (excludeSet?.has(connection.id)) {
+    return { eligible: false, kind: "structural", reasonCode: "excluded" };
+  }
+
+  // Structural: Azure deployment/pool ownership.
+  if (providerId === "azure" && model) {
+    const data = connection.providerSpecificData;
+    if (data?.deploymentMode === "pool" && !getAzureDeploymentPool(data).includes(model)) {
+      return { eligible: false, kind: "structural", reasonCode: "deployment" };
+    }
+    if (data?.deploymentMode !== "pool" && azurePoolOwnsModel && data?.deployment !== model) {
+      return { eligible: false, kind: "structural", reasonCode: "deployment" };
+    }
+  }
+  // Structural: Codex enabledModels gates on the requested (unresolved) id.
+  const enabled = connection.providerSpecificData?.enabledModels;
+  if (providerId === "codex" && Array.isArray(enabled) && enabled.length && requestedModel && !enabled.includes(requestedModel)) {
+    return { eligible: false, kind: "structural", reasonCode: "model_not_enabled" };
+  }
+
+  // Blocked: per-model lock.
+  if (isModelLockActive(connection, model)) {
+    return { eligible: false, kind: "blocked", reasonCode: "cooldown" };
+  }
+  // Blocked: Antigravity live quota exhausted for this model.
+  if (providerId === "antigravity" && model && antigravityQuotaCache) {
+    const connQuotas = antigravityQuotaCache.get(connection.id);
+    const quota = getAntigravityModelQuota(connQuotas, model) || connQuotas?.[model];
+    if (quota && quota.remainingPercentage <= 0 && quota.resetAt && new Date(quota.resetAt).getTime() > Date.now()) {
+      const account = connection.id?.slice(0, 8) || "unknown";
+      log.info("AG_QUOTA", `${account} | CACHE_BLOCK ${model} — skip upstream until ${quota.resetAt}`);
+      return { eligible: false, kind: "blocked", reasonCode: "quota" };
+    }
+  }
+  // Blocked: local balance soft guard (summary kept for the all-blocked reply).
+  const budgetState = isConnectionLocalBalanceExhaustedSync(connection, localBalanceLiveRate);
+  if (budgetState.exhausted) {
+    return { eligible: false, kind: "blocked", reasonCode: "billing", summary: budgetState.summary };
+  }
+  // Blocked: per-model circuit breaker.
+  if (model) {
+    const breakerName = buildAccountBreakerName({ provider: providerId, connectionId: connection.id, model });
+    if (isBlocked(breakerName)) {
+      return { eligible: false, kind: "blocked", reasonCode: "cooldown" };
+    }
+  }
+  return { eligible: true };
+}
+
+/** Build the routing credentials object for one connection (proxy fields resolved). */
+export async function buildCredentialsFromConnection(connection, { availableAccountCount } = {}) {
+  const resolvedProxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
+  return {
+    authType: connection.authType,
+    apiKey: connection.apiKey,
+    accessToken: connection.accessToken,
+    refreshToken: connection.refreshToken,
+    idToken: connection.idToken,
+    expiresAt: connection.expiresAt,
+    expiresIn: connection.expiresIn,
+    lastRefreshAt: connection.lastRefreshAt,
+    projectId: connection.projectId,
+    connectionName: connection.displayName || connection.name || connection.email || connection.id,
+    copilotToken: connection.providerSpecificData?.copilotToken,
+    providerSpecificData: {
+      ...(connection.providerSpecificData || {}),
+      connectionProxyEnabled: resolvedProxy.connectionProxyEnabled,
+      connectionProxyUrl: resolvedProxy.connectionProxyUrl,
+      connectionNoProxy: resolvedProxy.connectionNoProxy,
+      connectionProxyPoolId: resolvedProxy.proxyPoolId || null,
+      vercelRelayUrl: resolvedProxy.vercelRelayUrl || "",
+      strictProxy: resolvedProxy.strictProxy === true,
+    },
+    connectionId: connection.id,
+    // Eligible accounts left for this request. Executors use it to tell whether an
+    // in-stream overload can still fail over to another account.
+    availableAccountCount,
+    // Include current status for optimization check
+    testStatus: connection.testStatus,
+    lastError: connection.lastError,
+    // Pass full connection for clearAccountError to read modelLock_* keys
+    _connection: connection,
+  };
+}
+
+/**
+ * Accounts a model-health probe may test: every active connection routing
+ * would consider for this model. Structural-ineligible connections are
+ * dropped; blocked ones (and credential-less ones) become vetoes. No
+ * selection mutex, sticky writes or rate-limit recovery — probes are
+ * read-only apart from token refresh persistence.
+ */
+export async function listProbeAccounts(providerId, model, { requestedModel } = {}) {
+  const resolved = resolveProviderId(providerId);
+
+  if (FREE_PROVIDERS[resolved]?.noAuth) {
+    const settings = await getSettings();
+    const override = (settings.providerStrategies || {})[resolved] || {};
+    const synthetic = {
+      id: "noauth",
+      provider: resolved,
+      isActive: true,
+      authType: "none",
+      accessToken: "public",
+      displayName: "Public",
+      providerSpecificData: { proxyPoolId: override.proxyPoolId || null },
+    };
+    const credentials = await buildCredentialsFromConnection(synthetic, { availableAccountCount: 1 });
+    return { accounts: [{ connection: synthetic, credentials }], vetoes: [], noAuth: true };
+  }
+
+  const connections = await getProviderConnections({ provider: resolved, isActive: true });
+  const { liveRate } = await preloadLocalBalanceGuard(resolved);
+  const ctx = {
+    providerId: resolved,
+    model,
+    requestedModel: requestedModel ?? model,
+    excludeSet: new Set(),
+    antigravityQuotaCache: resolved === "antigravity" && model ? getAntigravityQuotaCache() : null,
+    azurePoolOwnsModel: resolved === "azure" && model
+      ? connections.some((c) => getAzureDeploymentPool(c.providerSpecificData).includes(model))
+      : false,
+    localBalanceLiveRate: liveRate,
+  };
+
+  const vetoes = [];
+  const eligible = [];
+  for (const connection of connections) {
+    const result = evaluateConnectionEligibility(connection, ctx);
+    if (!result.eligible) {
+      if (result.kind === "blocked") vetoes.push({ connectionId: connection.id, reasonCode: result.reasonCode });
+      continue;
+    }
+    if (!connection.apiKey && !connection.accessToken && !connection.refreshToken) {
+      vetoes.push({ connectionId: connection.id, reasonCode: "auth" });
+      continue;
+    }
+    eligible.push(connection);
+  }
+
+  const accounts = [];
+  for (const connection of eligible) {
+    const credentials = await buildCredentialsFromConnection(connection, { availableAccountCount: eligible.length });
+    accounts.push({ connection, credentials });
+  }
+  return { accounts, vetoes, noAuth: false };
+}
+
+/** Any account a probe/import could use: noAuth provider, or ≥1 active connection. */
+export async function hasUsableAccount(providerId) {
+  const resolved = resolveProviderId(providerId);
+  if (FREE_PROVIDERS[resolved]?.noAuth) return true;
+  const connections = await getProviderConnections({ provider: resolved, isActive: true });
+  return connections.length > 0;
+}
+
 async function selectProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
   // Normalize to Set for consistent handling
   const excludeSet = excludeConnectionIds instanceof Set
@@ -149,41 +319,19 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
 
     // Filter out model-locked, excluded, Antigravity quota-exhausted, local-budget-exhausted, and circuit-open connections.
     const budgetBlocked = [];
-    const availableConnections = connections.filter(c => {
-      if (excludeSet.has(c.id)) return false;
-      if (isModelLockActive(c, model)) return false;
-      if (isAzureDeployment) {
-        const data = c.providerSpecificData;
-        if (data?.deploymentMode === "pool" && !getAzureDeploymentPool(data).includes(model)) return false;
-        if (data?.deploymentMode !== "pool" && azurePoolOwnsModel && data?.deployment !== model) return false;
+    const eligibilityCtx = {
+      providerId, model, requestedModel, excludeSet,
+      antigravityQuotaCache, azurePoolOwnsModel, localBalanceLiveRate,
+    };
+    const availableConnections = [];
+    for (const c of connections) {
+      const result = evaluateConnectionEligibility(c, eligibilityCtx);
+      if (result.eligible) {
+        availableConnections.push(c);
+      } else if (result.reasonCode === "billing") {
+        budgetBlocked.push({ conn: c, summary: result.summary });
       }
-      const enabled = c.providerSpecificData?.enabledModels;
-      if (providerId === "codex" && Array.isArray(enabled) && enabled.length && requestedModel && !enabled.includes(requestedModel)) return false;
-      // Antigravity: skip if live quota exhausted for this model
-      if (isAntigravity && model && antigravityQuotaCache) {
-        const connQuotas = antigravityQuotaCache.get(c.id);
-        const quota = getAntigravityModelQuota(connQuotas, model) || connQuotas?.[model];
-        if (quota && quota.remainingPercentage <= 0 && quota.resetAt && new Date(quota.resetAt).getTime() > Date.now()) {
-          const account = c.id?.slice(0, 8) || "unknown";
-          log.info("AG_QUOTA", `${account} | CACHE_BLOCK ${model} — skip upstream until ${quota.resetAt}`);
-          return false;
-        }
-      }
-      // Local balance soft guard (sync, uses preloaded spend cache)
-      const budgetState = isConnectionLocalBalanceExhaustedSync(c, localBalanceLiveRate);
-      if (budgetState.exhausted) {
-        budgetBlocked.push({ conn: c, summary: budgetState.summary });
-        return false;
-      }
-      // Per-model breaker. Without a model there is nothing account-wide to
-      // consult, so the account stays eligible rather than being hidden by a
-      // breaker that another model tripped.
-      if (model) {
-        const breakerName = buildAccountBreakerName({ provider: providerId, connectionId: c.id, model });
-        if (isBlocked(breakerName)) return false;
-      }
-      return true;
-    });
+    }
 
     log.debug("AUTH", `${provider} | available: ${availableConnections.length}/${connections.length}`);
     connections.forEach(c => {
@@ -302,39 +450,7 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
       connection = availableConnections[0];
     }
 
-    const resolvedProxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
-
-    return {
-      authType: connection.authType,
-      apiKey: connection.apiKey,
-      accessToken: connection.accessToken,
-      refreshToken: connection.refreshToken,
-      idToken: connection.idToken,
-      expiresAt: connection.expiresAt,
-      expiresIn: connection.expiresIn,
-      lastRefreshAt: connection.lastRefreshAt,
-      projectId: connection.projectId,
-      connectionName: connection.displayName || connection.name || connection.email || connection.id,
-      copilotToken: connection.providerSpecificData?.copilotToken,
-      providerSpecificData: {
-        ...(connection.providerSpecificData || {}),
-        connectionProxyEnabled: resolvedProxy.connectionProxyEnabled,
-        connectionProxyUrl: resolvedProxy.connectionProxyUrl,
-        connectionNoProxy: resolvedProxy.connectionNoProxy,
-        connectionProxyPoolId: resolvedProxy.proxyPoolId || null,
-        vercelRelayUrl: resolvedProxy.vercelRelayUrl || "",
-        strictProxy: resolvedProxy.strictProxy === true,
-      },
-      connectionId: connection.id,
-      // Eligible accounts left for this request. Executors use it to tell whether an
-      // in-stream overload can still fail over to another account.
-      availableAccountCount: availableConnections.length,
-      // Include current status for optimization check
-      testStatus: connection.testStatus,
-      lastError: connection.lastError,
-      // Pass full connection for clearAccountError to read modelLock_* keys
-      _connection: connection
-    };
+    return buildCredentialsFromConnection(connection, { availableAccountCount: availableConnections.length });
   } finally {
     if (resolveMutex) resolveMutex();
   }
