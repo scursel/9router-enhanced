@@ -60,17 +60,21 @@ function parseKey(key) {
     : { id: key, type: "llm" };
 }
 
-// Delete the (id,type) suspect; also delete a legacy bare-id key when no
-// composite key for that id remains (legacy entries are type-agnostic).
+// Delete the (id,type) suspect and any legacy bare-id key for the id:
+// bare entries are type-agnostic leftovers and must never confirm (or
+// linger) once the id has been tested under the (id,type) scheme.
 function deleteSuspect(map, id, type) {
   delete map[keyOf(id, type)];
-  const prefix = `${id}\u0000`;
-  if (!Object.keys(map).some((k) => k.startsWith(prefix))) delete map[id];
+  delete map[id];
 }
 
+// Legacy bare-id entries are reported (`legacy: true`) but NEVER
+// returned as confirmable evidence: a bare chain recorded for one type
+// must not confirm an action on another (audit round 4).
 function findSuspect(map, id, type) {
   const composite = map[keyOf(id, type)];
-  return composite !== undefined ? { entry: composite, legacy: false } : { entry: map[id], legacy: map[id] !== undefined };
+  const legacy = composite === undefined && map[id] !== undefined;
+  return { entry: composite, legacy };
 }
 
 function isEarlierLocalDay(iso, nowMs) {
@@ -153,6 +157,14 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
   // is left untouched (and never added on partial runs).
   const evidence = new Map();
   const probedKeys = new Set();
+  // Evidence kind for an observation, recorded IMMEDIATELY when a probe
+  // resolves — before abort checks, emits, or lease renewals that may
+  // throw and would otherwise lose today's evidence (audit round 4).
+  const evidenceKindFor = (verdict, model) => {
+    if (verdict === "ok") return "ok";
+    if (verdict === "remove" && model?.source !== "custom") return "candidate";
+    return "inconclusive";
+  };
   const invalidateStaleSuspects = async () => {
     const staleKeys = [...evidence.entries()]
       .filter(([, kind]) => kind !== "candidate")
@@ -238,10 +250,12 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
         evidence.set(key, "inconclusive");
         throw e;
       }
-      // An abort that landed during the probe cancels the whole run:
-      // nothing from this sweep may be applied afterwards.
-      if (signal?.aborted) return abortFinish("cancelled");
+      // Record the observation immediately (before abort/renewal paths
+      // that may throw), then: an abort that landed during the probe
+      // cancels the whole run — nothing may be applied afterwards.
       probedKeys.add(key);
+      evidence.set(key, evidenceKindFor(probeResult.verdict, model));
+      if (signal?.aborted) return abortFinish("cancelled");
       tested += 1;
       pass1End = now();
       emit({
@@ -443,8 +457,11 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
           evidence.set(key, "inconclusive");
           throw e;
         }
-        // Cancellation during the final pass-2 probe must not commit
-        // confirmations gathered earlier in pass 2.
+        // Record immediately (see pass 1), then: cancellation during
+        // the final pass-2 probe must not commit confirmations
+        // gathered earlier in pass 2.
+        probedKeys.add(key);
+        evidence.set(key, evidenceKindFor(probeResult.verdict, c.model));
         if (signal?.aborted) return abortFinish("cancelled");
         pass2Probed += 1;
         if (probeResult.vetoedBy === "account") pass2AccountStreak += 1;

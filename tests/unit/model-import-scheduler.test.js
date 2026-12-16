@@ -179,7 +179,7 @@ describe("runAutoImportForProvider (import flow)", () => {
     const alias = `auto-confirm-${Date.now()}`;
     const yesterday = new Date(Date.now() - 24 * 3600_000).toISOString();
     await db.setSuspects(alias, {
-      "bad-1": { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday, source: "import", generation: 0 },
+      "bad-1\u0000llm": { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday, source: "import", generation: 0 },
     });
     await runAutoImportForProvider("opencode", rule, baseDeps({
       listImportCandidates: async () => ({

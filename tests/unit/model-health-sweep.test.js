@@ -718,6 +718,39 @@ describe("catalog-absence rule: origin, sanity, both passes, plan verdicts", () 
     expect(result.review).toMatchObject([{ id: "alpha", reasonCode: "possibly_discontinued" }]);
   });
 
+  it("legacy bare-id suspect never confirms (discarded, fresh (id,type) chain starts)", async () => {
+    const yesterday = () => new Date(new Date(2026, 11, 16, 10, 0, 0).getTime() - 24 * 3600_000).toISOString();
+    await db.setSuspects(ALIAS, {
+      solo: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday(), source: "sweep", generation: 0 },
+    });
+    const { state, deps } = makeDeps({
+      models: manualModels(["solo"]),
+      probeImpl: () => verdictRemove(),
+    });
+    const day1 = await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps });
+    expect(day1.removed).toEqual([]);
+    const after1 = await db.getSuspects(ALIAS);
+    expect(after1.solo).toBeUndefined();
+    expect(after1["solo\u0000llm"]).toMatchObject({ verdict: "remove", source: "sweep" });
+    state.nowMs += 24 * 60 * 60 * 1000;
+    const day2 = await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps });
+    expect(day2.removed.map((r) => r.id)).toEqual(["solo"]);
+  });
+
+  it("observation recorded before lease renewal: renew throw still invalidates the stale suspect", async () => {
+    const yesterday = () => new Date(new Date(2026, 11, 16, 10, 0, 0).getTime() - 24 * 3600_000).toISOString();
+    await db.setSuspects(ALIAS, {
+      "m1\u0000llm": { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday(), source: "sweep", generation: 0 },
+    });
+    const { deps } = makeDeps({
+      models: manualModels(["m1"]),
+      probeImpl: () => verdictOk(),
+      extraDeps: { renewProviderLease: async () => { throw new Error("lease backend down"); } },
+    });
+    await expect(runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps })).rejects.toThrow();
+    expect(await db.getSuspects(ALIAS)).toEqual({});
+  });
+
   it("a probe 'disable' verdict is recorded as review, never applied", async () => {
     const { state, deps } = makeDeps({
       models: manualModels(["warm-ok", "alpha"]),

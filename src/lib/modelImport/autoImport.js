@@ -160,8 +160,9 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
         const sKey = (id, type) => `${id}\u0000${type || "llm"}`;
         const deleteSuspect = (id, type) => {
           delete suspects[sKey(id, type)];
-          const prefix = `${id}\u0000`;
-          if (!Object.keys(suspects).some((k) => k.startsWith(prefix))) delete suspects[id];
+          // Legacy bare-id entries never confirm and never linger for
+          // ids tested under the (id, type) scheme (audit round 4).
+          delete suspects[id];
         };
         const removedNow = new Set(
           (getRemovedModelsTx(adapter, storageAlias) || [])
@@ -173,7 +174,9 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
           const fKey = sKey(f.id, fType);
           if (f.verdict === "remove" || f.verdict === "disable") {
             if (suspicious) continue;
-            const existing = suspects[fKey] ?? suspects[f.id];
+            // Composite (id, type) only: a legacy bare-id chain must
+            // never confirm another type's failure (audit round 4).
+            const existing = suspects[fKey];
             // Confirmation binds to the same source and the generation
             // snapshotted BEFORE probing. A generation move (or the model
             // becoming present/disabled/tombstoned) during probing means
