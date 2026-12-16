@@ -130,6 +130,21 @@ describe("buildImportCandidates, normalizeImportFilters, matchesIdPattern, apply
   });
 
   describe("buildImportCandidates", () => {
+    it("marks removed:true for tombstoned ids (removedIds set or array)", () => {
+      const fromSet = buildImportCandidates({
+        models: [{ id: "gone-1" }, { id: "alive-1" }],
+        removedIds: new Set(["gone-1"]),
+      });
+      expect(fromSet.map((c) => c.removed)).toEqual([true, false]);
+      const fromArray = buildImportCandidates({
+        models: [{ id: "alive-1" }],
+        removedIds: ["alive-1"],
+      });
+      expect(fromArray[0].removed).toBe(true);
+      const none = buildImportCandidates({ models: [{ id: "alive-1" }] });
+      expect(none[0].removed).toBe(false);
+    });
+
     it("builds candidate objects with required fields", () => {
       const candidates = buildImportCandidates({
         models: [{ id: "gpt-4", name: "GPT-4", kind: "llm", tier: "paid" }],
@@ -448,6 +463,15 @@ describe("buildImportCandidates, normalizeImportFilters, matchesIdPattern, apply
         alreadyImported: false,
       },
     ];
+
+    it("onlyNew excludes removed candidates (kept when onlyNew is false)", () => {
+      const withRemoved = [
+        { id: "gone-1", name: "Gone", kind: "llm", tier: "free", contextLength: null, alreadyImported: false, removed: true },
+        { id: "alive-1", name: "Alive", kind: "llm", tier: "free", contextLength: null, alreadyImported: false, removed: false },
+      ];
+      expect(applyImportFilters(withRemoved, { onlyNew: true }).map((c) => c.id)).toEqual(["alive-1"]);
+      expect(applyImportFilters(withRemoved, { onlyNew: false }).map((c) => c.id)).toEqual(["gone-1", "alive-1"]);
+    });
 
     it("normalizes filters first", () => {
       const result = applyImportFilters(sampleCandidates, {

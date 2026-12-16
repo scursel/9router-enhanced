@@ -55,7 +55,9 @@ export function buildImportCandidates({
   existingIds = new Set(),
   prefixes = [],
   providerId = null,
+  removedIds = new Set(),
 } = {}) {
+  const removedSet = removedIds instanceof Set ? removedIds : new Set(removedIds || []);
   const out = [];
   const seen = new Set();
 
@@ -117,6 +119,7 @@ export function buildImportCandidates({
       reasoning: detectReasoning(model),
       pricing,
       alreadyImported,
+      removed: removedSet.has(id),
     });
   }
 
@@ -224,9 +227,10 @@ export function applyImportFilters(candidates = [], filters = {}) {
     result = result.filter((c) => normalizedFilters.kinds.includes(c.kind));
   }
 
-  // Filter by onlyNew
+  // Filter by onlyNew (tombstoned models stay excluded until the user
+  // resurrects them manually, which clears the tombstone)
   if (normalizedFilters.onlyNew) {
-    result = result.filter((c) => !c.alreadyImported);
+    result = result.filter((c) => !c.alreadyImported && !c.removed);
   }
 
   // Filter by minContext

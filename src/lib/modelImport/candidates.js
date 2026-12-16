@@ -6,6 +6,7 @@ import {
   getProviderConnections,
   getCustomModels,
   getModelAliases,
+  getRemovedModels,
 } from "@/lib/db/index.js";
 import {
   AI_PROVIDERS,
@@ -151,7 +152,9 @@ export async function listImportCandidates(providerId, { fetchImpl = fetch } = {
     }
   }
 
-  const candidates = buildImportCandidates({ models, existingIds, prefixes, providerId });
+  const removedIds = new Set((await getRemovedModels(storageAlias)).map((r) => r.id));
+
+  const candidates = buildImportCandidates({ models, existingIds, prefixes, providerId, removedIds });
 
   return { providerId, storageAlias, source, connectionId, candidates, ...(warningCode ? { warningCode } : {}) };
 }

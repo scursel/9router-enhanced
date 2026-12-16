@@ -560,6 +560,11 @@ export default function ImportModelsModal({ isOpen, onClose, providerId, onImpor
                       {translate("Imported")}
                     </Badge>
                   )}
+                  {c.removed && (
+                    <Badge variant="warning" size="sm">
+                      {translate("Removed")}
+                    </Badge>
+                  )}
                 </label>
               );
             })}
