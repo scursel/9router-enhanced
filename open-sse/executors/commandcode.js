@@ -12,7 +12,7 @@ import {
   webSearchUrl,
 } from "../providers/commandcodeWebSearch.js";
 import { SSE_DONE } from "../utils/sseConstants.js";
-import { isProbeContext } from "../utils/probeContext.js";
+import { isProbeContext, recordProbeUpstreamError } from "../utils/probeContext.js";
 
 /**
  * CommandCodeExecutor — talks to https://api.commandcode.ai/alpha/generate
@@ -174,6 +174,7 @@ export function parseCommandCodeError(event) {
   let message = "";
   let statusCode = null;
   let type = "server_error";
+  let code = null;
 
   if (typeof errVal === "object" && errVal !== null) {
     message = errVal.message || errVal.error || JSON.stringify(errVal);
@@ -183,6 +184,13 @@ export function parseCommandCodeError(event) {
       statusCode = Number(errVal.status);
     }
     if (errVal.type) type = errVal.type;
+    // Preserve the structured code verbatim: erasing it here turned a
+    // quota stream error into a clean "model_not_found" downstream.
+    if (typeof errVal.code === "string" && errVal.code !== "") {
+      code = errVal.code;
+    } else if (statusCode === null && Number.isInteger(Number(errVal.code))) {
+      statusCode = Number(errVal.code);
+    }
   } else if (typeof errVal === "string") {
     message = errVal;
   } else {
@@ -191,6 +199,24 @@ export function parseCommandCodeError(event) {
 
   if (event.statusCode && Number.isInteger(Number(event.statusCode))) {
     statusCode = Number(event.statusCode);
+  }
+
+  if (!statusCode || statusCode < 400 || statusCode > 599) {
+    const CODE_STATUS = {
+      model_not_found: 404,
+      model_deprecated: 400,
+      insufficient_quota: 429,
+      rate_limit_exceeded: 429,
+      rate_limited: 429,
+      invalid_api_key: 401,
+      unauthorized: 401,
+      authentication_error: 401,
+      payment_required: 402,
+      insufficient_balance: 402,
+      permission_denied: 403,
+      forbidden: 403,
+    };
+    if (code && CODE_STATUS[code]) statusCode = CODE_STATUS[code];
   }
 
   if (!statusCode || statusCode < 400 || statusCode > 599) {
@@ -218,7 +244,9 @@ export function parseCommandCodeError(event) {
     }
   }
 
-  return { statusCode, message, type };
+  // `code` carries the ORIGINAL structured code (e.g. insufficient_quota,
+  // model_deprecated) so downstream parsing/vetoes never lose it.
+  return { statusCode, message, type, code };
 }
 
 export async function inspectAndWrapCommandCodeResponse(originalResponse, model) {
@@ -297,13 +325,27 @@ export async function inspectAndWrapCommandCodeResponse(originalResponse, model)
 
   if (detectedError) {
     try { await reader.cancel(); } catch { /* ignore */ }
-    const { statusCode, message, type } = parseCommandCodeError(detectedError);
+    const { statusCode, message, type, code } = parseCommandCodeError(detectedError);
+    // Probe mode: record the ORIGINAL stream error event (full body) so
+    // account evidence (quota codes, nested fields) survives this
+    // rewrite-schema conversion. In memory only, cleared on probe exit.
+    if (isProbeContext()) {
+      recordProbeUpstreamError({
+        status: statusCode,
+        code: typeof code === "string" ? code : null,
+        type,
+        message,
+        rawBody: JSON.stringify(detectedError),
+      });
+    }
     return new Response(
       JSON.stringify({
         error: {
           message: `[CommandCode error: ${message}]`,
           type,
-          code: statusCode,
+          // Original structured code when the upstream sent one (e.g.
+          // insufficient_quota, model_deprecated); numeric status else.
+          code: code ?? statusCode,
         },
       }),
       {

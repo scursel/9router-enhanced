@@ -22,6 +22,11 @@ export function isProbeContext() {
   return probeStorage.getStore() !== undefined;
 }
 
+/** Current probe store (or null outside a context). For tests/diagnostics. */
+export function getProbeStore() {
+  return probeStorage.getStore() ?? null;
+}
+
 /**
  * Run `fn` inside a fresh probe context.
  * @template T
@@ -30,8 +35,15 @@ export function isProbeContext() {
  */
 export async function runInProbeContext(fn) {
   const store = { upstreamError: null };
-  const value = await probeStorage.run(store, fn);
-  return { value, upstreamError: store.upstreamError };
+  try {
+    const value = await probeStorage.run(store, fn);
+    return { value, upstreamError: store.upstreamError };
+  } finally {
+    // Clear on exit: async resources created inside the probe (timers,
+    // detached promises) inherit this store object and would otherwise
+    // keep the raw upstream body alive past the probe that captured it.
+    store.upstreamError = null;
+  }
 }
 
 /**
@@ -43,10 +55,11 @@ export async function runInProbeContext(fn) {
  *   executor-synthesized status, which arrives as `parsedStatus`;
  * - `statuses` collects every distinct status seen (raw + parsed), so the
  *   classifier can veto on either;
- * - `rawBody` (the entire upstream body text) is kept from the first
- *   non-empty capture; later records without one never erase it;
- * - reasons accumulate (union), code/type/statusField/message take the
- *   latest non-empty value.
+ * - `rawBody` and `message` ACCUMULATE: distinct captures concatenate
+ *   (bounded), so an executor-synthesized rewrite recorded later never
+ *   erases the original upstream evidence;
+ * - reasons accumulate (union), code/type/statusField take the latest
+ *   non-empty value.
  */
 export function recordProbeUpstreamError({ status, parsedStatus, code, type, statusField, reasons, message, rawBody, local } = {}) {
   const store = probeStorage.getStore();
@@ -64,6 +77,21 @@ export function recordProbeUpstreamError({ status, parsedStatus, code, type, sta
   for (const s of [num(status), num(parsedStatus)]) {
     if (s !== null && !statuses.includes(s)) statuses.push(s);
   }
+  // Messages and raw bodies ACCUMULATE across records: an executor
+  // rewrite (synthesized status/body) recorded after the original must
+  // never erase the original evidence the veto scans. Distinct values
+  // are concatenated (bounded); identical repeats stay single.
+  const nextMessage = typeof message === "string" && message !== "" ? message : null;
+  const prevMessage = prev.message || "";
+  const mergedMessage = !nextMessage ? prevMessage
+    : !prevMessage ? nextMessage
+    : (prevMessage === nextMessage || prevMessage.trim() === nextMessage)
+      ? prevMessage
+      : `${prevMessage.trim()} ${nextMessage}`.slice(0, 8192);
+  const nextRawBody = typeof rawBody === "string" && rawBody !== "" ? rawBody : null;
+  const mergedRawBody = nextRawBody && prev.rawBody && nextRawBody !== prev.rawBody
+    ? `${prev.rawBody}\n${nextRawBody}`.slice(0, 131072)
+    : (nextRawBody || prev.rawBody);
   const entry = {
     status: num(status) ?? prev.status,
     parsedStatus: num(parsedStatus) ?? prev.parsedStatus,
@@ -73,8 +101,8 @@ export function recordProbeUpstreamError({ status, parsedStatus, code, type, sta
     type: str(type) ?? prev.type,
     statusField: str(statusField) ?? prev.statusField,
     reasons: [...new Set([...prev.reasons, ...nextReasons])],
-    message: typeof message === "string" && message !== "" ? message : prev.message,
-    rawBody: typeof rawBody === "string" && rawBody !== "" ? rawBody : prev.rawBody,
+    message: mergedMessage,
+    rawBody: mergedRawBody,
   };
   if (local === true || prev.local === true) entry.local = true;
   store.upstreamError = entry;

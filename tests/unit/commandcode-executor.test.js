@@ -45,6 +45,24 @@ describe("parseCommandCodeError", () => {
     expect(parsed.message).toBe("Rate limit exceeded. Please wait 30s.");
   });
 
+  it("preserves the structured code (insufficient_quota) instead of erasing it", () => {
+    const event = {
+      type: "error",
+      error: { statusCode: 400, code: "insufficient_quota", type: "model_not_found", message: "Model alpha not found" },
+    };
+    const parsed = parseCommandCodeError(event);
+    expect(parsed.code).toBe("insufficient_quota");
+    expect(parsed.type).toBe("model_not_found");
+    expect(parsed.statusCode).toBe(400);
+  });
+
+  it("preserves model_deprecated code and maps it to 400 (never a bare 503)", () => {
+    const event = { type: "error", error: { code: "model_deprecated", message: "Model alpha is deprecated" } };
+    const parsed = parseCommandCodeError(event);
+    expect(parsed.code).toBe("model_deprecated");
+    expect(parsed.statusCode).toBe(400);
+  });
+
   it("handles plain error string in error property", () => {
     const event = {
       type: "error",
@@ -110,6 +128,21 @@ describe("inspectAndWrapCommandCodeResponse", () => {
 
     const body = await result.json();
     expect(body.error.message).toContain("Service temporarily unavailable");
+  });
+
+  it("wrapped stream error keeps the original structured code in the body", async () => {
+    const ndjsonBody = createNdjsonStream([
+      JSON.stringify({
+        type: "error",
+        error: { statusCode: 400, code: "insufficient_quota", type: "model_not_found", message: "Model alpha not found" },
+      }) + "\n",
+    ]);
+    const fakeResponse = new Response(ndjsonBody, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    const result = await inspectAndWrapCommandCodeResponse(fakeResponse, "alpha");
+    expect(result.status).toBe(400);
+    const body = await result.json();
+    expect(body.error.code).toBe("insufficient_quota");
+    expect(body.error.type).toBe("model_not_found");
   });
 
   it("streams successful responses when content is emitted", async () => {

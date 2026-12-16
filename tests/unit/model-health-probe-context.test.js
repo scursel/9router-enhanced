@@ -33,7 +33,7 @@ vi.mock("@/lib/modelSync/reactive.js", () => ({
   triggerReactiveModelSync: (...args) => triggerMock(...args),
 }));
 
-const { runInProbeContext, isProbeContext, recordProbeUpstreamError } =
+const { runInProbeContext, isProbeContext, recordProbeUpstreamError, getProbeStore } =
   await import("../../open-sse/utils/probeContext.js");
 const { parseUpstreamError } = await import("../../open-sse/utils/error.js");
 const { BaseExecutor } = await import("../../open-sse/executors/base.js");
@@ -100,10 +100,39 @@ describe("probe context basics", () => {
       recordProbeUpstreamError({ status: 404, code: "model_not_found", message: "m1" });
       recordProbeUpstreamError({ status: 400, code: "other", message: "m2" });
     });
-    expect(upstreamError).toMatchObject({ status: 400, rawStatus: 404, code: "other", type: null, statusField: null, reasons: [], message: "m2" });
+    // Latest structured fields win, but distinct messages are BOTH kept
+    // (evidence preservation: a later synthesized message must not erase
+    // the original upstream wording the veto scans).
+    expect(upstreamError).toMatchObject({ status: 400, rawStatus: 404, code: "other", type: null, statusField: null, reasons: [] });
+    expect(upstreamError.message).toContain("m1");
+    expect(upstreamError.message).toContain("m2");
     expect(upstreamError.statuses).toEqual(expect.arrayContaining([404, 400]));
     const clean = await runInProbeContext(async () => "ok");
     expect(clean.upstreamError).toBeNull();
+  });
+
+  it("store is cleared on exit so inherited async resources never retain the raw body", async () => {
+    let storeRef = null;
+    let lateSeen = "unset";
+    await runInProbeContext(async () => {
+      recordProbeUpstreamError({ status: 400, code: "x", message: "secret-ish", rawBody: "RAW_SECRET_BODY" });
+      storeRef = getProbeStore();
+      expect(storeRef.upstreamError?.rawBody).toBe("RAW_SECRET_BODY");
+      // Async resource created inside the context: inherits the store.
+      setTimeout(() => { lateSeen = getProbeStore()?.upstreamError ?? null; }, 20);
+    });
+    expect(storeRef.upstreamError).toBeNull();
+    await new Promise((r) => setTimeout(r, 60));
+    expect(lateSeen).toBeNull();
+  });
+
+  it("distinct raw bodies accumulate (original stream evidence survives a synthesized rewrite)", async () => {
+    const { upstreamError } = await runInProbeContext(async () => {
+      recordProbeUpstreamError({ status: 200, rawBody: '{"error":{"code":"insufficient_quota"}}' });
+      recordProbeUpstreamError({ status: 400, rawBody: '{"error":{"code":400,"type":"model_not_found"}}' });
+    });
+    expect(upstreamError.rawBody).toContain("insufficient_quota");
+    expect(upstreamError.rawBody).toContain("model_not_found");
   });
 });
 
@@ -208,6 +237,19 @@ describe("parseUpstreamError raw capture", () => {
     expect(upstreamError.code).toBe("429");
     expect(upstreamError.type).toBe("model_not_found");
     expect(upstreamError.rawBody).toContain("429");
+  });
+
+  it("executor parser-only quota message survives when the JSON also has a message", async () => {
+    const executor = { parseError: () => ({ status: 429, message: "quota exceeded for alpha, retry later" }) };
+    const { upstreamError } = await runInProbeContext(async () => {
+      await parseUpstreamError(
+        jsonResponse(400, { error: { code: "model_not_found", message: "Model alpha not found" } }),
+        executor,
+      );
+    });
+    expect(upstreamError.message).toContain("Model alpha not found");
+    expect(upstreamError.message).toContain("quota exceeded");
+    expect(upstreamError.parsedStatus).toBe(429);
   });
 
   it("malformed upstream body with a sentinel never reaches console.* in probe mode", async () => {
@@ -710,6 +752,18 @@ describe("executor probe isolation (github reroute, cursor errors, sessions)", (
     });
     expect(value).toContain("MODEL_NOT_FOUND");
     expect(value).toContain("permission_denied");
+  });
+
+  it("cursor: original error message wins over the debug title", async () => {
+    const jsonError = {
+      error: {
+        code: "permission_denied",
+        message: "You do not have access to this model",
+        details: [{ debug: { error: "MODEL_NOT_FOUND", details: { title: "Model alpha missing" } } }],
+      },
+    };
+    const parsed = JSON.parse(await createErrorResponse(jsonError).text());
+    expect(parsed.error.message).toBe("You do not have access to this model");
   });
 
   it("cursor: non-probe error response shape is unchanged (control)", async () => {

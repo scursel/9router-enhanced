@@ -139,9 +139,12 @@ export async function parseUpstreamError(response, executor = null) {
             type: typeof parsed.type === "string" ? parsed.type : null,
             statusField: typeof parsed.statusField === "string" ? parsed.statusField : null,
             reasons: Array.isArray(parsed.reasons) ? parsed.reasons : [],
-            // Prefer the message extracted from the raw JSON: some parsers
-            // fall back to the whole body text, which must not replace it.
-            message: jsonMessage ?? (typeof parsed.message === "string" ? parsed.message : ""),
+            // Keep the parser's message TOO: a parser-only quota/limit
+            // wording must survive alongside the JSON message (probe
+            // capture accumulates distinct messages; identical repeats
+            // stay single). A whole-body fallback message adds nothing
+            // (the raw body itself is already captured) — skip it.
+            message: typeof parsed.message === "string" && parsed.message !== bodyText ? parsed.message : "",
           });
         }
         const msg = parsed.message || DEFAULT_ERROR_MESSAGES[response.status] || `Upstream error: ${response.status}`;

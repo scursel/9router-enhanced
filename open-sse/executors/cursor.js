@@ -474,9 +474,12 @@ function readCursorFrame(buffer, offset, frameNum, tag) {
 }
 
 export function createErrorResponse(jsonError) {
-  const errorMsg = jsonError?.error?.details?.[0]?.debug?.details?.title
+  // Keep the ORIGINAL upstream message first: the debug title/detail can
+  // reword an account failure (e.g. permission_denied) as a model
+  // problem ("Model alpha missing"), which must never win.
+  const errorMsg = jsonError?.error?.message
+    || jsonError?.error?.details?.[0]?.debug?.details?.title
     || jsonError?.error?.details?.[0]?.debug?.details?.detail
-    || jsonError?.error?.message
     || "API Error";
   
   const isRateLimit = jsonError?.error?.code === "resource_exhausted";
