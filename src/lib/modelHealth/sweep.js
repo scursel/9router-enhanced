@@ -91,17 +91,25 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
   try {
     if (!(await hasUsable(providerId))) return finish("no_accounts");
 
-    const { storageAlias, models } = await listModels(providerId);
+    const listing = await listModels(providerId);
+    const { storageAlias, models } = listing;
     result.storageAlias = storageAlias;
 
-    // Generation snapshot per model (revalidated at apply time).
-    const adapter = await getAdapter();
+    // Generation snapshot per model (revalidated at apply time). The
+    // listing snapshots generations BEFORE slow live discovery; injected
+    // listings without one fall back to reading right now.
     const generations = new Map();
-    for (const m of models) generations.set(m.id, getModelGenerationTx(adapter, storageAlias, m.id));
+    if (listing.generations && typeof listing.generations === "object") {
+      for (const m of models) generations.set(m.id, listing.generations[m.id] ?? 0);
+    } else {
+      const adapter = await getAdapter();
+      for (const m of models) generations.set(m.id, getModelGenerationTx(adapter, storageAlias, m.id));
+    }
 
     emit({ type: "start", total: models.length });
 
-    const candidates = []; // { model, verdict, reasonCode, status }
+    const candidates = []; // { model, verdict, reasonCode, status, accounts }
+    const probedIds = new Set();
     let tested = 0;
     let firstProbed = true;
     let accountStreak = 0;
@@ -123,6 +131,10 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
       if (signal?.aborted) return finish("cancelled");
 
       const probeResult = await probe({ providerId, modelId: model.id, kind: model.kind, signal });
+      // An abort that landed during the probe cancels the whole run:
+      // nothing from this sweep may be applied afterwards.
+      if (signal?.aborted) return finish("cancelled");
+      probedIds.add(model.id);
       tested += 1;
       pass1End = now();
       emit({
@@ -137,7 +149,7 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
         result.ok.push(model.id);
         accountStreak = 0;
       } else if (probeResult.verdict === "remove" || probeResult.verdict === "disable") {
-        candidates.push({ model, verdict: probeResult.verdict, reasonCode: probeResult.reasonCode, status: probeResult.status ?? null });
+        candidates.push({ model, verdict: probeResult.verdict, reasonCode: probeResult.reasonCode, status: probeResult.status ?? null, accounts: probeResult.accounts || [] });
         accountStreak = 0;
       } else {
         result.inconclusive.push({
@@ -149,6 +161,7 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
         const warmUpAbort = firstProbed
           && (probeResult.vetoedBy === "account" || probeResult.vetoedBy === "transient" || probeResult.vetoedBy === "blocked");
         if (warmUpAbort || accountStreak >= ACCOUNT_STREAK_ABORT) {
+          emit({ type: "aborted", reasonCode: probeResult.reasonCode, id: model.id });
           return finish("aborted", { abortReason: probeResult.reasonCode });
         }
       }
@@ -156,60 +169,87 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
     }
 
     if (tested >= SUSPICIOUS_MIN_TESTED && candidates.length / Math.max(tested, 1) > SUSPICIOUS_RATIO) {
+      emit({ type: "aborted", reasonCode: "suspicious" });
       return finish("suspicious");
     }
 
     let confirmed = [];
     let suspectsPayload;
-    let newSuspects = {};
 
     if (mode === "daily") {
       const loaded = await loadSuspects(storageAlias);
-      const candidateIds = new Set(candidates.map((c) => c.model.id));
+      // Merge, don't replace: suspects for models NOT tested today (e.g.
+      // import-only candidates) survive. Tested models are rewritten from
+      // today's evidence; confirmation requires the same source ("sweep")
+      // and the same model generation as when first suspected.
+      const merged = { ...(loaded || {}) };
+      const reported = [];
       for (const c of candidates) {
-        const suspect = loaded[c.model.id];
-        const isConfirmed = suspect
+        const id = c.model.id;
+        const generation = generations.get(id) ?? 0;
+        const suspect = merged[id];
+        const sameChain = suspect
           && suspect.verdict === c.verdict
-          && isEarlierLocalDay(suspect.firstSeenAt, now());
+          && suspect.source === "sweep"
+          && suspect.generation === generation;
+        const isConfirmed = sameChain && isEarlierLocalDay(suspect.firstSeenAt, now());
         if (isConfirmed) {
           confirmed.push(c);
+          delete merged[id];
         } else {
-          newSuspects[c.model.id] = {
+          merged[id] = {
             verdict: c.verdict,
             reasonCode: c.reasonCode,
-            firstSeenAt: suspect?.verdict === c.verdict && suspect.firstSeenAt ? suspect.firstSeenAt : new Date(now()).toISOString(),
+            firstSeenAt: sameChain && suspect.firstSeenAt ? suspect.firstSeenAt : new Date(now()).toISOString(),
             source: "sweep",
+            generation,
           };
+          reported.push({ id, verdict: c.verdict, reasonCode: c.reasonCode });
         }
       }
-      // Suspects not re-confirmed today (model ok/none/untestable/gone) drop out.
-      suspectsPayload = { alias: storageAlias, map: newSuspects };
-      result.suspects = Object.entries(newSuspects).map(([id, s]) => ({ id, verdict: s.verdict, reasonCode: s.reasonCode }));
+      // Tested but not a candidate (ok/inconclusive today): stale evidence.
+      for (const id of result.ok) delete merged[id];
+      for (const entry of result.inconclusive) delete merged[entry.id];
+      suspectsPayload = { alias: storageAlias, map: merged };
+      result.suspects = reported;
     } else {
       // Manual: wait out the confirmation gap, renewing while waiting.
-      const waitUntil = pass1End + CONFIRM_MIN_GAP_MS;
-      let remaining = waitUntil - now();
-      while (remaining > 0) {
-        if (signal?.aborted) return finish("cancelled");
-        await sleep(Math.min(remaining, 30000));
-        if (!(await renew())) return finish("lease_lost");
-        remaining = waitUntil - now();
+      // No candidates → nothing to confirm → no pointless 60s wait.
+      if (candidates.length > 0) {
+        const waitUntil = pass1End + CONFIRM_MIN_GAP_MS;
+        let remaining = waitUntil - now();
+        while (remaining > 0) {
+          if (signal?.aborted) return finish("cancelled");
+          await sleep(Math.min(remaining, 30000));
+          if (!(await renew())) return finish("lease_lost");
+          remaining = waitUntil - now();
+        }
       }
 
       let pass2Probed = 0;
+      let pass2AccountStreak = 0;
       for (const c of candidates) {
         if (signal?.aborted) return finish("cancelled");
         emit({ type: "testing", id: c.model.id, pass: 2 });
         if (pass2Probed > 0) await sleep(PROBE_DELAY_MS);
         if (signal?.aborted) return finish("cancelled");
         const probeResult = await probe({ providerId, modelId: c.model.id, kind: c.model.kind, signal });
+        // Cancellation during the final pass-2 probe must not commit
+        // confirmations gathered earlier in pass 2.
+        if (signal?.aborted) return finish("cancelled");
         pass2Probed += 1;
+        if (probeResult.vetoedBy === "account") pass2AccountStreak += 1;
+        else pass2AccountStreak = 0;
         emit({
           type: "tested", id: c.model.id, pass: 2,
           verdict: probeResult.verdict, reasonCode: probeResult.reasonCode,
           status: probeResult.status ?? null, accounts: probeResult.accounts || [],
         });
         if (!(await renew())) return finish("lease_lost");
+        if (pass2AccountStreak >= ACCOUNT_STREAK_ABORT) {
+          emit({ type: "aborted", reasonCode: probeResult.reasonCode, id: c.model.id });
+          return finish("aborted", { abortReason: probeResult.reasonCode });
+        }
         if (probeResult.verdict === c.verdict) {
           confirmed.push(c);
         } else if (probeResult.verdict === "ok") {
@@ -223,14 +263,32 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
       }
     }
 
+    if (mode === "manual") {
+      // Manual evidence supersedes stale suspects for probed models: ok /
+      // inconclusive today (or applied) clears the entry; untested models
+      // keep theirs. Best-effort — a load failure leaves suspects untouched.
+      try {
+        const loaded = await loadSuspects(storageAlias);
+        const pruned = { ...(loaded || {}) };
+        for (const id of probedIds) delete pruned[id];
+        suspectsPayload = { alias: storageAlias, map: pruned };
+      } catch { /* suspects untouched */ }
+    }
+
+    // Final cancellation gate: an abort landing after the last probe but
+    // before apply still cancels — nothing from this sweep is committed.
+    if (signal?.aborted) return finish("cancelled");
+
     emit({ type: "applying" });
     const actions = confirmed.map((c) => ({
       id: c.model.id,
       type: c.model.type,
       source: c.model.source,
+      shadowedSources: c.model.shadowedSources || [],
       action: c.verdict === "remove" ? "remove" : "disable",
       reasonCode: c.reasonCode,
       status: c.status,
+      accounts: c.accounts || [],
       generation: generations.get(c.model.id) ?? 0,
     }));
 
@@ -245,8 +303,8 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
     if (applyResult.status === "lease_lost") return finish("lease_lost");
 
     return finish("applied", {
-      removed: (applyResult.removed || []).map((a) => ({ id: a.id, reasonCode: a.reasonCode, status: a.status ?? null })),
-      disabled: (applyResult.disabled || []).map((a) => ({ id: a.id, reasonCode: a.reasonCode, status: a.status ?? null })),
+      removed: (applyResult.removed || []).map((a) => ({ id: a.id, reasonCode: a.reasonCode, status: a.status ?? null, accounts: a.accounts || [] })),
+      disabled: (applyResult.disabled || []).map((a) => ({ id: a.id, reasonCode: a.reasonCode, status: a.status ?? null, accounts: a.accounts || [] })),
       combosChanged: applyResult.combosChanged || [],
       combosSkipped: applyResult.combosSkipped || [],
       aliasesRemoved: applyResult.aliasesRemoved || [],

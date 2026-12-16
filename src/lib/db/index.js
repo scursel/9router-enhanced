@@ -62,7 +62,7 @@ export {
   acquireProviderLease, renewProviderLease, releaseProviderLease, isLeaseHeldTx,
 } from "./repos/providerLeaseRepo.js";
 export {
-  getModelGenerationTx, bumpModelGenerationTx,
+  getModelGenerationTx, bumpModelGenerationTx, getAllModelGenerationsTx,
 } from "./repos/modelGenerationsRepo.js";
 
 // Measured model facts (context window, reasoning) per provider+model

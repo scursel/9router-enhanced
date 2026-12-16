@@ -24,3 +24,16 @@ export function bumpModelGenerationTx(db, alias, id) {
   kvSetTx(db, SCOPE, generationKey(alias, id), next);
   return next;
 }
+
+/** Snapshot every generation for an alias as { [modelId]: generation }. */
+export function getAllModelGenerationsTx(db, alias) {
+  const prefix = `${alias}/`;
+  const rows = db.all(`SELECT key, value FROM kv WHERE scope = ? AND key LIKE ?`, [SCOPE, `${prefix}%`]);
+  const out = {};
+  for (const r of rows) {
+    if (!r.key.startsWith(prefix)) continue;
+    const v = parseJson(r.value, 0);
+    out[r.key.slice(prefix.length)] = Number.isInteger(v) && v >= 0 ? v : 0;
+  }
+  return out;
+}

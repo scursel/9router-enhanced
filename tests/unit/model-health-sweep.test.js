@@ -285,6 +285,140 @@ describe("lease loss, cancellation, untestable kinds", () => {
   });
 });
 
+describe("audit round: cancellation, pass-2 breakers, minors", () => {
+  it("cancel during the final pass-2 probe → cancelled, earlier confirmations NOT applied", async () => {
+    const controller = new AbortController();
+    let m1Calls = 0;
+    const { state, deps } = makeDeps({
+      models: manualModels(["m1", "m2"]),
+      probeImpl: (args) => {
+        if (args.modelId === "m2") return verdictOk();
+        m1Calls += 1;
+        if (m1Calls === 1) return verdictRemove();
+        controller.abort(); // abort lands while the final probe is in flight
+        return verdictRemove();
+      },
+    });
+    const result = await runModelHealthSweep({
+      providerId: PROVIDER, mode: "manual", deps, signal: controller.signal,
+    });
+    expect(result.status).toBe("cancelled");
+    expect(state.applyCalls).toHaveLength(0);
+    expect(await db.getDisabledByProvider(ALIAS)).not.toContain("m1");
+  });
+
+  it("three consecutive account vetoes in pass 2 → aborted, nothing applied", async () => {
+    let counts = {};
+    const { state, deps } = makeDeps({
+      models: manualModels(["m1", "c2", "c3", "c4"]),
+      probeImpl: (args) => {
+        counts[args.modelId] = (counts[args.modelId] || 0) + 1;
+        if (args.modelId === "m1") return verdictOk();
+        return counts[args.modelId] === 1 ? verdictRemove() : verdictNoneAccount();
+      },
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
+    expect(result.status).toBe("aborted");
+    expect(state.applyCalls).toHaveLength(0);
+  });
+
+  it("no candidates → confirmation wait skipped (no ≥60s sleep)", async () => {
+    const { state, deps } = makeDeps({
+      models: manualModels(["m1", "m2", "m3"]),
+      probeImpl: () => verdictOk(),
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
+    expect(result.status).toBe("applied");
+    expect(state.sleeps.every((s) => s <= 3000)).toBe(true);
+  });
+
+  it("breaker abort emits an aborted event; applied removals carry per-account detail", async () => {
+    const events = [];
+    const abortRun = makeDeps({
+      models: manualModels(["m1"]),
+      probeImpl: () => verdictNoneAccount(),
+    });
+    await runModelHealthSweep({
+      providerId: PROVIDER, mode: "manual", deps: abortRun.deps, onEvent: (e) => events.push(e),
+    });
+    expect(events.some((e) => e.type === "aborted" && e.reasonCode === "quota")).toBe(true);
+
+    const okRun = makeDeps({
+      models: manualModels(["m1"]),
+      probeImpl: () => verdictRemove(),
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps: okRun.deps });
+    expect(result.removed[0]).toMatchObject({ id: "m1", reasonCode: "model_not_found", status: 404 });
+    expect(result.removed[0].accounts).toEqual([
+      { connectionId: "a1", ok: false, reasonCode: "model_not_found", status: 404 },
+    ]);
+  });
+});
+
+describe("audit round: suspect merge, source separation, generation binding", () => {
+  const yesterday = () => new Date(new Date(2026, 11, 16, 10, 0, 0).getTime() - 24 * 3600_000).toISOString();
+
+  it("daily merge: untested suspects preserved, tested-ok suspect cleared", async () => {
+    await db.setSuspects(ALIAS, {
+      "imp-1": { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday(), source: "import", generation: 0 },
+      "gone-1": { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday(), source: "sweep", generation: 0 },
+      d1: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday(), source: "sweep", generation: 0 },
+    });
+    const { deps } = makeDeps({
+      models: manualModels(["d1", "d2"]),
+      probeImpl: (a) => (a.modelId === "d2" ? verdictRemove() : verdictOk()),
+    });
+    await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps });
+    const suspects = await db.getSuspects(ALIAS);
+    expect(suspects["imp-1"]).toMatchObject({ source: "import" });
+    expect(suspects["gone-1"]).toMatchObject({ source: "sweep" });
+    expect(suspects.d1).toBeUndefined();
+    expect(suspects.d2).toMatchObject({ verdict: "remove", source: "sweep" });
+  });
+
+  it("daily generation binding: suspect from an older generation does not confirm", async () => {
+    await db.setSuspects(ALIAS, {
+      d1: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday(), source: "sweep", generation: 5 },
+      d2: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday(), source: "sweep", generation: 0 },
+    });
+    const { deps } = makeDeps({
+      models: manualModels(["d1", "d2"]),
+      probeImpl: (a) => (a.modelId === "d1" ? verdictRemove() : verdictOk()),
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps });
+    expect(result.removed).toEqual([]);
+    expect(await db.getDisabledByProvider(ALIAS)).not.toContain("d1");
+  });
+
+  it("daily source separation: an import suspect does not confirm via sweep evidence", async () => {
+    await db.setSuspects(ALIAS, {
+      d1: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday(), source: "import", generation: 0 },
+    });
+    const { deps } = makeDeps({
+      models: manualModels(["d1", "d2"]),
+      probeImpl: (a) => (a.modelId === "d1" ? verdictRemove() : verdictOk()),
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps });
+    expect(result.removed).toEqual([]);
+    expect(await db.getSuspects(ALIAS).then((s) => s.d1)).toMatchObject({ source: "sweep" });
+  });
+
+  it("manual success clears stale suspects for tested models", async () => {
+    await db.setSuspects(ALIAS, {
+      m1: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday(), source: "sweep", generation: 0 },
+      keep: { verdict: "disable", reasonCode: "not_in_plan", firstSeenAt: yesterday(), source: "sweep", generation: 0 },
+    });
+    const { deps } = makeDeps({
+      models: manualModels(["m1", "m2"]),
+      probeImpl: () => verdictOk(),
+    });
+    await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
+    const suspects = await db.getSuspects(ALIAS);
+    expect(suspects.m1).toBeUndefined();
+    expect(suspects.keep).toBeDefined();
+  });
+});
+
 describe("listModelsToTest", () => {
   it("live-only model gets source live; disabled excluded; custom wins over live", async () => {
     h.liveModels = [{ id: "live-only-1" }, { id: "custom-wins-1" }];

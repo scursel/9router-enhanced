@@ -1,9 +1,16 @@
 // Which models a sweep tests for a provider: built-ins + custom records +
 // (for live-catalog and compatible providers) the live /models list, minus
 // disabled models. Deduped by id — custom wins over live, builtin wins
-// over live (a live-only id keeps source "live").
+// over live (a live-only id keeps source "live"); dropped duplicate
+// sources are recorded as shadowedSources so applying a removal can
+// suppress the remaining catalog copies too.
+//
+// The generation snapshot is taken BEFORE the slow live fetch: a model
+// re-added during discovery must not be mistaken for the original.
 import { getModelsByProviderId } from "open-sse/config/providerModels.js";
-import { getCustomModels, getDisabledByProvider } from "@/lib/db/index.js";
+import {
+  getCustomModels, getDisabledByProvider, getAdapter, getAllModelGenerationsTx,
+} from "@/lib/db/index.js";
 import { fetchLiveModels, resolveStorageAlias } from "@/lib/modelImport/candidates.js";
 import { LIVE_CATALOG_PROVIDERS } from "@/shared/utils/importProviderModels.js";
 import {
@@ -21,10 +28,25 @@ export async function listModelsToTest(providerId) {
   const storageAlias = resolveStorageAlias(providerId);
   const disabled = new Set(await getDisabledByProvider(storageAlias));
 
+  // Generation snapshot together with the disabled set, BEFORE any slow
+  // discovery. Keys are model ids; absent id = generation 0.
+  let generations = {};
+  try {
+    const adapter = await getAdapter();
+    generations = getAllModelGenerationsTx(adapter, storageAlias);
+  } catch { /* snapshot best-effort: sweep falls back to per-model reads */ }
+
   const byId = new Map();
   const add = (model, source) => {
     const id = model?.id;
-    if (!id || disabled.has(id) || byId.has(id)) return;
+    if (!id || disabled.has(id)) return;
+    const existing = byId.get(id);
+    if (existing) {
+      if (!existing.shadowedSources?.includes(source)) {
+        existing.shadowedSources = [...(existing.shadowedSources || []), source];
+      }
+      return;
+    }
     byId.set(id, { id, type: model.type || model.kind || "llm", kind: kindOf(model), source });
   };
 
@@ -47,5 +69,5 @@ export async function listModelsToTest(providerId) {
     }
   }
 
-  return { storageAlias, models: [...byId.values()] };
+  return { storageAlias, models: [...byId.values()], generations };
 }
