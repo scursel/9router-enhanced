@@ -90,6 +90,21 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
       }
     }
 
+    // Id-wide effects (disabled registry, alias deletion, combo
+    // pruning) are only safe when every sibling type of the id is
+    // confirmed for the same action. Sweep/review actions carry an
+    // explicit idWideConfirmed flag (computed from the full listing);
+    // without one, fall back to DB-visible sibling custom records.
+    const wideById = new Map();
+    for (const action of applied) {
+      let wide;
+      if (action.idWideConfirmed === false) wide = false;
+      else if (action.idWideConfirmed === true) wide = true;
+      else wide = !hasCustomModelOfOtherTypeTx(db, storageAlias, action.id, action.type || "llm");
+      const prev = wideById.get(action.id);
+      wideById.set(action.id, prev === undefined ? wide : (prev && wide));
+    }
+
     const aliasesMap = getModelAliasesTx(db);
     // Compatible nodes are referenced in combos by their configured prefix
     // (dashboard page resolves the same way) — include it before pruning.
@@ -117,23 +132,32 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
     const aliasNamesToDelete = new Set();
 
     for (const action of applied) {
+      const wide = wideById.get(action.id) === true;
       if (action.action === "remove" && action.source === "custom") {
+        // Per-type effect: deleting this (id, type) record (and its
+        // type-scoped tombstone below) is always safe.
         deleteCustomModelTx(db, { providerAlias: storageAlias, id: action.id, type: action.type || "llm" });
         removed.push(action);
         // A same-id builtin/live catalog copy shadowed by the custom
         // record would become visible again once the record is gone —
-        // disable the id so the catalog copy stays suppressed. A second
-        // CUSTOM type with the same id keeps its own identity: never
-        // suppress it for another type's removal.
+        // disable the id so the catalog copy stays suppressed. That
+        // disable is id-wide: only when every sibling type is
+        // confirmed, and never while another custom type remains.
         const shadowsCatalog = (action.shadowedSources || []).some(
           (s) => s === "builtin" || s === "live",
         );
         const otherTypeRemains = hasCustomModelOfOtherTypeTx(
           db, storageAlias, action.id, action.type || "llm",
         );
-        if (shadowsCatalog && !otherTypeRemains) {
+        if (wide && shadowsCatalog && !otherTypeRemains) {
           disableIds.push(action.id);
         }
+      } else if (!wide) {
+        // Builtin/live remove and disable act through the id-wide
+        // disabled registry — without sibling confirmation, drop and
+        // report instead of disabling the other types too.
+        revalidationDropped.push(action.id);
+        continue;
       } else {
         // remove on builtin/live (no record to delete) and disable both
         // land in the disabled-models registry.
@@ -146,7 +170,7 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
         type: action.type || "llm",
         reason: action.action === "remove" ? "discontinued" : "not_in_plan",
       });
-      if (action.action === "remove") {
+      if (action.action === "remove" && wide) {
         const candidates = new Set(candidatesFor(action));
         for (const [name, value] of Object.entries(aliasesMap)) {
           if (candidates.has(value)) aliasNamesToDelete.add(name);
@@ -161,8 +185,11 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
       deleteModelAliasesTx(db, aliasesRemoved);
     }
 
-    if (applied.length > 0) {
-      const allCandidates = [...new Set(applied.flatMap((a) => candidatesFor(a)))];
+    // Combo pruning is id-wide (combos reference provider/model
+    // strings): only ids confirmed across every sibling type prune.
+    const wideApplied = applied.filter((a) => wideById.get(a.id) === true);
+    if (wideApplied.length > 0) {
+      const allCandidates = [...new Set(wideApplied.flatMap((a) => candidatesFor(a)))];
       const result = removeModelFromCombosTx(db, allCandidates, { skipIfEmptied: true });
       combosChanged = result.combos;
       combosSkipped = result.skipped;

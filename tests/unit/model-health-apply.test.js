@@ -351,6 +351,47 @@ describe("applySweepActions: cancellation, review payload, (id,type) tombstones"
     await db.releaseProviderLease(PROVIDER, OWNER);
   });
 
+  it("idWideConfirmed:false custom remove → per-type delete only (no disable, no alias/combo effects)", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "wide-1", type: "llm", name: "Wide" });
+    await db.addCustomModel({ providerAlias: ALIAS, id: "wide-1", type: "embedding", name: "Wide" });
+    await db.setModelAlias("wide-alias", `${ALIAS}/wide-1`);
+    await db.createCombo({ name: "wide-combo", models: [`${ALIAS}/wide-1`, "other/keep"] });
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "wide-1", type: "llm", source: "custom", shadowedSources: ["builtin"], action: "remove",
+        reasonCode: "model_not_found", status: 404, generation: await gen("wide-1"), idWideConfirmed: false,
+      }],
+    });
+    expect(out.status).toBe("applied");
+    expect((await db.getCustomModels()).map((m) => `${m.id}:${m.type}`)).toEqual(["wide-1:embedding"]);
+    expect(await db.getDisabledByProvider(ALIAS)).not.toContain("wide-1");
+    expect(await db.getModelAliases()).toMatchObject({ "wide-alias": `${ALIAS}/wide-1` });
+    expect((await db.getComboByName("wide-combo")).models).toContain(`${ALIAS}/wide-1`);
+    expect(out.combosChanged).toEqual([]);
+    expect(await db.getRemovedModels(ALIAS)).toMatchObject([{ id: "wide-1", type: "llm", reason: "discontinued" }]);
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
+  it("idWideConfirmed:false builtin remove/disable → dropped and reported, nothing written for the id", async () => {
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [
+        { id: "narrow-1", type: "llm", source: "builtin", action: "remove", reasonCode: "model_not_found", status: 404, generation: await gen("narrow-1"), idWideConfirmed: false },
+        { id: "narrow-2", type: "llm", source: "builtin", action: "disable", reasonCode: "not_in_plan", status: 403, generation: await gen("narrow-2"), idWideConfirmed: false },
+      ],
+    });
+    expect(out.status).toBe("applied");
+    expect(out.revalidationDropped).toEqual(expect.arrayContaining(["narrow-1", "narrow-2"]));
+    expect(out.removed).toEqual([]);
+    expect(out.disabled).toEqual([]);
+    expect(await db.getDisabledByProvider(ALIAS)).toEqual([]);
+    expect(await db.getRemovedModels(ALIAS)).toEqual([]);
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
   it("tombstone for the SAME (id,type) blocks the action", async () => {
     await db.addCustomModel({ providerAlias: ALIAS, id: "dual-2", type: "llm", name: "Dual2" });
     await db.addRemovedModels(ALIAS, [{ id: "dual-2", type: "llm", reason: "discontinued" }]);

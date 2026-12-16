@@ -531,8 +531,9 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
     // Type isolation (sweep side): id-wide effects (the disabled
     // registry, alias deletion, combo pruning) are only safe when
     // EVERY type of the id in the listing is confirmed for the same
-    // action. A sibling that passed, was inconclusive, or was
-    // untestable declines the whole id this run.
+    // action. Annotate each confirmed candidate; apply.js then keeps
+    // per-type effects only (custom record delete + type tombstone)
+    // and drops/reports id-wide ones for incomplete ids.
     {
       const typesById = new Map();
       for (const m of models) {
@@ -547,18 +548,16 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
         entry.verdicts.add(c.verdict);
         confirmedById.set(c.model.id, entry);
       }
-      const kept = [];
       for (const c of confirmed) {
         const allTypes = typesById.get(c.model.id);
         const entry = confirmedById.get(c.model.id);
-        const complete = allTypes && [...allTypes].every((t) => entry.types.has(t)) && entry.verdicts.size === 1;
-        if (complete) kept.push(c);
-        else {
+        const complete = !!(allTypes && [...allTypes].every((t) => entry.types.has(t)) && entry.verdicts.size === 1);
+        c.idWideConfirmed = complete;
+        if (!complete && c.model.source !== "custom") {
           result.inconclusive.push({ id: c.model.id, type: c.model.type || "llm", reasonCode: "conflicting_verdicts", status: c.status ?? null, accounts: c.accounts || [] });
           evidence.set(keyOf(c.model.id, c.model.type), "inconclusive");
         }
       }
-      confirmed = kept;
     }
 
     emit({ type: "applying" });
@@ -572,6 +571,7 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
       status: c.status,
       accounts: c.accounts || [],
       generation: generations.get(keyOf(c.model.id, c.model.type)) ?? 0,
+      idWideConfirmed: c.idWideConfirmed === true,
     }));
 
     const applyResult = await apply({

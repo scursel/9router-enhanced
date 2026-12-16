@@ -584,7 +584,10 @@ describe("review verdicts, (id,type) conflicts, stale evidence on throw, abort-i
     });
     const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
     expect(result.status).toBe("applied");
-    expect(state.applyCalls[0].actions).toEqual([]);
+    // The llm remove reaches apply flagged not-id-wide (sibling never
+    // confirmed) and apply drops/reports it — nothing is written.
+    expect(state.applyCalls[0].actions).toMatchObject([{ id: "dual", type: "llm", idWideConfirmed: false }]);
+    expect(result.revalidationDropped).toContain("dual");
     expect(result.removed).toEqual([]);
     expect(result.disabled).toEqual([]);
     // llm remove declines (sibling not confirmed); embedding disable
