@@ -7,6 +7,7 @@ import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { unwrapClineEnvelope } from "open-sse/shared/clineEnvelope.js";
 import { UPDATER_CONFIG } from "@/shared/constants/config";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
+import { CAPABILITY_MISMATCH_PATTERN } from "@/lib/modelHealth/patterns.js";
 
 const CLI_TOKEN_SALT = "9r-cli-auth";
 const PROBE_TIMEOUT_MS = 15000;
@@ -51,11 +52,11 @@ export function resolveKindChain(kind) {
   return candidates.length > 0 ? candidates : ["llm"];
 }
 
-// Capability/route mismatch wording. Only these failures justify spending
-// another upstream call on the next kind — auth, quota and server errors would
-// fail identically on every route, and retrying them just multiplies the noise.
-const CAPABILITY_MISMATCH_PATTERN =
-  /does not support|not supported|unsupported|no such (?:endpoint|route|api)|unknown (?:endpoint|route)|method not allowed/i;
+// Capability/route mismatch wording lives in
+// src/lib/modelHealth/patterns.js (CAPABILITY_MISMATCH_PATTERN, imported
+// above). Only these failures justify spending another upstream call on the
+// next kind — auth, quota and server errors would fail identically on every
+// route, and retrying them just multiplies the noise.
 
 /**
  * True when a failed probe means "wrong route for this model" rather than
