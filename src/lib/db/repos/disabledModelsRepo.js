@@ -1,5 +1,6 @@
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
+import { bumpModelGenerationTx } from "./modelGenerationsRepo.js";
 
 const SCOPE = "disabledModels";
 
@@ -17,31 +18,40 @@ export async function getDisabledByProvider(providerAlias) {
   return row ? (parseJson(row.value, []) || []) : [];
 }
 
+export function getDisabledTx(db, alias) {
+  const row = db.get(`SELECT value FROM kv WHERE scope = ? AND key = ?`, [SCOPE, alias]);
+  return row ? (parseJson(row.value, []) || []) : [];
+}
+
+export function disableModelsTx(db, alias, ids) {
+  if (!alias || !Array.isArray(ids) || ids.length === 0) return getDisabledTx(db, alias);
+  const current = getDisabledTx(db, alias);
+  const merged = [...new Set([...current, ...ids])];
+  db.run(
+    `INSERT INTO kv(scope, key, value) VALUES(?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`,
+    [SCOPE, alias, stringifyJson(merged)],
+  );
+  for (const id of ids) bumpModelGenerationTx(db, alias, id);
+  return merged;
+}
+
 // Atomic read-merge-write inside a transaction (no JS yield mid-transaction).
 export async function disableModels(providerAlias, ids) {
   if (!providerAlias || !Array.isArray(ids)) return;
   const db = await getAdapter();
-  db.transaction(() => {
-    const row = db.get(`SELECT value FROM kv WHERE scope = ? AND key = ?`, [SCOPE, providerAlias]);
-    const current = row ? (parseJson(row.value, []) || []) : [];
-    const merged = [...new Set([...current, ...ids])];
-    db.run(
-      `INSERT INTO kv(scope, key, value) VALUES(?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`,
-      [SCOPE, providerAlias, stringifyJson(merged)]
-    );
-  });
+  db.transaction(() => { disableModelsTx(db, providerAlias, ids); });
 }
 
 export async function enableModels(providerAlias, ids) {
   if (!providerAlias) return;
   const db = await getAdapter();
   db.transaction(() => {
+    const current = getDisabledTx(db, providerAlias);
     if (!Array.isArray(ids) || ids.length === 0) {
       db.run(`DELETE FROM kv WHERE scope = ? AND key = ?`, [SCOPE, providerAlias]);
+      for (const id of current) bumpModelGenerationTx(db, providerAlias, id);
       return;
     }
-    const row = db.get(`SELECT value FROM kv WHERE scope = ? AND key = ?`, [SCOPE, providerAlias]);
-    const current = row ? (parseJson(row.value, []) || []) : [];
     const removeSet = new Set(ids);
     const next = current.filter((id) => !removeSet.has(id));
     if (next.length === 0) {
@@ -49,8 +59,9 @@ export async function enableModels(providerAlias, ids) {
     } else {
       db.run(
         `INSERT INTO kv(scope, key, value) VALUES(?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`,
-        [SCOPE, providerAlias, stringifyJson(next)]
+        [SCOPE, providerAlias, stringifyJson(next)],
       );
     }
+    for (const id of ids) bumpModelGenerationTx(db, providerAlias, id);
   });
 }

@@ -1,6 +1,7 @@
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
-import { makeKv } from "../helpers/kvStore.js";
+import { makeKv, kvGetTx, kvListTx, kvDeleteTx } from "../helpers/kvStore.js";
+import { bumpModelGenerationTx } from "./modelGenerationsRepo.js";
 
 const aliasKv = makeKv("modelAliases");
 const customKv = makeKv("customModels");
@@ -33,6 +34,25 @@ export function getCustomModel(providerAlias, id, type = "llm") {
   return customKv.get(customKey(providerAlias, id, type));
 }
 
+export function getCustomModelTx(db, providerAlias, id, type = "llm") {
+  return kvGetTx(db, "customModels", customKey(providerAlias, id, type));
+}
+
+export function deleteCustomModelTx(db, { providerAlias, id, type = "llm" }) {
+  kvDeleteTx(db, "customModels", customKey(providerAlias, id, type));
+  bumpModelGenerationTx(db, providerAlias, id);
+}
+
+export function getModelAliasesTx(db) {
+  return kvListTx(db, "modelAliases");
+}
+
+export function deleteModelAliasesTx(db, names) {
+  for (const name of names || []) {
+    kvDeleteTx(db, "modelAliases", name);
+  }
+}
+
 // Atomic upsert inside transaction to prevent duplicate races.
 // Re-adding an existing model updates caps/name/transport without resetting omitted fields.
 export async function addCustomModel({ providerAlias, id, type = "llm", name, caps, transport, upstreamModelId }) {
@@ -43,6 +63,9 @@ export async function addCustomModel({ providerAlias, id, type = "llm", name, ca
     : null;
   let added = false;
   db.transaction(() => {
+    // Every presence mutation bumps the generation — including an identical
+    // same-id re-import, which the sweep's revalidation relies on.
+    bumpModelGenerationTx(db, providerAlias, id);
     const row = db.get(`SELECT value FROM kv WHERE scope = 'customModels' AND key = ?`, [k]);
     if (row) {
       const prev = parseJson(row.value) || {};
@@ -72,7 +95,8 @@ export async function addCustomModel({ providerAlias, id, type = "llm", name, ca
 }
 
 export async function deleteCustomModel({ providerAlias, id, type = "llm" }) {
-  await customKv.remove(customKey(providerAlias, id, type));
+  const db = await getAdapter();
+  db.transaction(() => { deleteCustomModelTx(db, { providerAlias, id, type }); });
 }
 
 // mitmAlias: key=toolName, value=mappings object

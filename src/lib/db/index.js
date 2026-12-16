@@ -39,7 +39,7 @@ export {
 // Combos
 export {
   getCombos, getComboById, getComboByName,
-  createCombo, updateCombo, deleteCombo, removeModelFromCombos,
+  createCombo, updateCombo, deleteCombo, removeModelFromCombos, removeModelFromCombosTx,
 } from "./repos/combosRepo.js";
 
 // Aliases (model + custom + mitm)
@@ -47,7 +47,23 @@ export {
   getModelAliases, setModelAlias, deleteModelAlias,
   getCustomModels, addCustomModel, deleteCustomModel,
   getMitmAlias, setMitmAliasAll,
+  getCustomModelTx, deleteCustomModelTx, getModelAliasesTx, deleteModelAliasesTx,
 } from "./repos/aliasRepo.js";
+
+// Removed-model tombstones, health suspects, provider leases, generations
+export {
+  getRemovedModels, addRemovedModels, clearRemovedModels,
+  addRemovedModelsTx, getRemovedModelsTx, clearRemovedModelsTx,
+} from "./repos/removedModelsRepo.js";
+export {
+  getSuspects, setSuspects, getSuspectsTx, setSuspectsTx,
+} from "./repos/modelHealthSuspectsRepo.js";
+export {
+  acquireProviderLease, renewProviderLease, releaseProviderLease, isLeaseHeldTx,
+} from "./repos/providerLeaseRepo.js";
+export {
+  getModelGenerationTx, bumpModelGenerationTx,
+} from "./repos/modelGenerationsRepo.js";
 
 // Measured model facts (context window, reasoning) per provider+model
 export { getModelMeta, getModelMetaFor, setModelMeta } from "./repos/modelMetaRepo.js";
@@ -60,6 +76,7 @@ export {
 // Disabled models
 export {
   getDisabledModels, getDisabledByProvider, disableModels, enableModels,
+  disableModelsTx, getDisabledTx,
 } from "./repos/disabledModelsRepo.js";
 
 // Usage
@@ -101,6 +118,7 @@ export async function exportDb() {
     mitmAlias: {},
     pricing: {},
     disabledModels: {},
+    removedModels: {},
   };
 
   for (const r of db.all(`SELECT key, value FROM kv WHERE scope = 'modelAliases'`)) out.modelAliases[r.key] = parseJson(r.value);
@@ -108,6 +126,7 @@ export async function exportDb() {
   for (const r of db.all(`SELECT key, value FROM kv WHERE scope = 'mitmAlias'`)) out.mitmAlias[r.key] = parseJson(r.value);
   for (const r of db.all(`SELECT key, value FROM kv WHERE scope = 'pricing'`)) out.pricing[r.key] = parseJson(r.value);
   for (const r of db.all(`SELECT key, value FROM kv WHERE scope = 'disabledModels'`)) out.disabledModels[r.key] = parseJson(r.value, []);
+  for (const r of db.all(`SELECT key, value FROM kv WHERE scope = 'removedModels'`)) out.removedModels[r.key] = parseJson(r.value, []);
 
   return out;
 }
@@ -128,7 +147,7 @@ export async function importDb(payload) {
     db.run(`DELETE FROM proxyPools`);
     db.run(`DELETE FROM apiKeys`);
     db.run(`DELETE FROM combos`);
-    db.run(`DELETE FROM kv WHERE scope IN ('modelAliases', 'customModels', 'mitmAlias', 'pricing', 'disabledModels')`);
+    db.run(`DELETE FROM kv WHERE scope IN ('modelAliases', 'customModels', 'mitmAlias', 'pricing', 'disabledModels', 'removedModels', 'modelHealthSuspects', 'providerLeases', 'modelGenerations')`);
 
     // Settings
     if (payload.settings) {
@@ -201,6 +220,11 @@ export async function importDb(payload) {
     // restored (the wipe above still replaced scope semantics consistently).
     for (const [providerAlias, ids] of Object.entries(payload.disabledModels || {})) {
       db.run(`INSERT OR REPLACE INTO kv(scope, key, value) VALUES('disabledModels', ?, ?)`, [providerAlias, stringifyJson(Array.isArray(ids) ? ids : [])]);
+    }
+    // Removed-model tombstones travel with backups; suspects/leases/
+    // generations are wiped above and never exported.
+    for (const [providerAlias, entries] of Object.entries(payload.removedModels || {})) {
+      db.run(`INSERT OR REPLACE INTO kv(scope, key, value) VALUES('removedModels', ?, ?)`, [providerAlias, stringifyJson(Array.isArray(entries) ? entries : [])]);
     }
   });
 

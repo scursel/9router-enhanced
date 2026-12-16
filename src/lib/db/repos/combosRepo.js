@@ -213,68 +213,86 @@ export async function deleteCombo(id) {
  * @param {string[]} candidates - every name form the model may be stored under
  * @returns {Promise<Array<{id, name, removed, remainingCount, judgeCleared}>>}
  */
-export async function removeModelFromCombos(candidates) {
+/**
+ * Transaction-body variant: prune candidates from combos (and clear fusion
+ * judges naming them) on an already-open adapter/transaction. With
+ * `skipIfEmptied`, a combo that would become empty is left untouched and
+ * reported in `skipped` instead — the model-health sweep must never empty
+ * a combo. Returns `{ combos: <summary shape of removeModelFromCombos>, skipped: [{id, name}] }`.
+ */
+export function removeModelFromCombosTx(db, candidates, { skipIfEmptied = false } = {}) {
   const set = new Set((candidates || []).filter(Boolean));
-  if (set.size === 0) return [];
+  if (set.size === 0) return { combos: [], skipped: [] };
 
-  const db = await getAdapter();
   const summary = [];
+  const skipped = [];
 
-  db.transaction(() => {
-    const rows = db.all(`SELECT * FROM combos ORDER BY createdAt ASC`);
-    const now = new Date().toISOString();
-    const byName = new Map();
+  const rows = db.all(`SELECT * FROM combos ORDER BY createdAt ASC`);
+  const now = new Date().toISOString();
+  const byName = new Map();
 
-    for (const row of rows) {
-      const combo = rowToCombo(row);
-      byName.set(combo.name, combo);
-      const { kept, removed } = pruneMembers(combo.models, set);
-      if (removed.length === 0) continue;
-      db.run(
-        `UPDATE combos SET models = ?, updatedAt = ? WHERE id = ?`,
-        [stringifyJson(kept), now, combo.id]
-      );
+  for (const row of rows) {
+    const combo = rowToCombo(row);
+    byName.set(combo.name, combo);
+    const { kept, removed } = pruneMembers(combo.models, set);
+    if (removed.length === 0) continue;
+    if (skipIfEmptied && kept.length === 0) {
+      skipped.push({ id: combo.id, name: combo.name });
+      continue;
+    }
+    db.run(
+      `UPDATE combos SET models = ?, updatedAt = ? WHERE id = ?`,
+      [stringifyJson(kept), now, combo.id]
+    );
+    summary.push({
+      id: combo.id,
+      name: combo.name,
+      removed,
+      remainingCount: kept.length,
+      judgeCleared: false,
+    });
+  }
+
+  const settingsRow = db.get(`SELECT data FROM settings WHERE id = 1`);
+  const settings = settingsRow ? parseJson(settingsRow.data, {}) : {};
+  const strategies = settings.comboStrategies;
+  if (!strategies || typeof strategies !== "object") return { combos: summary, skipped };
+
+  let strategiesChanged = false;
+  for (const [comboName, config] of Object.entries(strategies)) {
+    if (!config || !set.has(config.judgeModel)) continue;
+    strategies[comboName] = { ...config, judgeModel: null };
+    strategiesChanged = true;
+    const existing = summary.find((entry) => entry.name === comboName);
+    if (existing) {
+      existing.judgeCleared = true;
+    } else {
+      const combo = byName.get(comboName);
       summary.push({
-        id: combo.id,
-        name: combo.name,
-        removed,
-        remainingCount: kept.length,
-        judgeCleared: false,
+        id: combo?.id ?? null,
+        name: comboName,
+        removed: [],
+        remainingCount: combo ? combo.models.length : null,
+        judgeCleared: true,
       });
     }
+  }
 
-    const settingsRow = db.get(`SELECT data FROM settings WHERE id = 1`);
-    const settings = settingsRow ? parseJson(settingsRow.data, {}) : {};
-    const strategies = settings.comboStrategies;
-    if (!strategies || typeof strategies !== "object") return;
+  if (strategiesChanged) {
+    db.run(
+      `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+      [stringifyJson({ ...settings, comboStrategies: strategies })]
+    );
+  }
 
-    let strategiesChanged = false;
-    for (const [comboName, config] of Object.entries(strategies)) {
-      if (!config || !set.has(config.judgeModel)) continue;
-      strategies[comboName] = { ...config, judgeModel: null };
-      strategiesChanged = true;
-      const existing = summary.find((entry) => entry.name === comboName);
-      if (existing) {
-        existing.judgeCleared = true;
-      } else {
-        const combo = byName.get(comboName);
-        summary.push({
-          id: combo?.id ?? null,
-          name: comboName,
-          removed: [],
-          remainingCount: combo ? combo.models.length : null,
-          judgeCleared: true,
-        });
-      }
-    }
+  return { combos: summary, skipped };
+}
 
-    if (strategiesChanged) {
-      db.run(
-        `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
-        [stringifyJson({ ...settings, comboStrategies: strategies })]
-      );
-    }
+export async function removeModelFromCombos(candidates) {
+  const db = await getAdapter();
+  let summary = [];
+  db.transaction(() => {
+    summary = removeModelFromCombosTx(db, candidates, { skipIfEmptied: false }).combos;
   });
-
   return summary;
 }

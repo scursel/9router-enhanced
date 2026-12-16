@@ -84,6 +84,24 @@ describe("exportDb/importDb include disabledModels (M-4)", () => {
     expect(typeof out.settings).toBe("object");
   });
 
+  it("export/import round-trips removedModels tombstones (Task 6)", async () => {
+    const d = await db();
+    await d.addRemovedModels("openrouter", [
+      { id: "gone/model", type: "llm", reason: "discontinued", at: "2026-12-16T00:00:00.000Z" },
+    ]);
+    await d.setSuspects("openrouter", {
+      "sus/model": { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: "2026-12-16T00:00:00.000Z", source: "sweep" },
+    });
+    const snap = await d.exportDb();
+    expect(snap.removedModels).toEqual({
+      openrouter: [{ id: "gone/model", type: "llm", reason: "discontinued", at: "2026-12-16T00:00:00.000Z" }],
+    });
+    expect(snap.modelHealthSuspects).toBeUndefined();
+    const snap2 = await d.importDb(snap);
+    expect(snap2.removedModels).toEqual(snap.removedModels);
+    expect(await d.getSuspects("openrouter")).toEqual({}); // suspects are wiped, not exported
+  });
+
   it("pre-existing scopes still round-trip after the change (modelAliases + customModels)", async () => {
     const d = await db();
     await d.disableModels("openrouter", ["m/1"]);
