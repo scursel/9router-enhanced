@@ -26,7 +26,7 @@ export const VETO_WORD_GROUPS = [
   { category: "account", reasonCode: "capacity", pattern: /capacity/ },
   { category: "account", reasonCode: "quota", pattern: /quota|limit|exceeded|exhausted|monthly|daily|premium/ },
   { category: "account", reasonCode: "billing", pattern: /credit|balance|billing|payment|insufficient/ },
-  { category: "account", reasonCode: "auth", pattern: /unauthenticated|unauthorized|invalid[_ ]token|expired[_ ]token|invalid[_ ]api[_-]?key|api[_-]?key|authentication|suspended|banned/ },
+  { category: "account", reasonCode: "auth", pattern: /unauthenticated|unauthorized|invalid[_ ]token|expired[_ ]token|invalid[_ ]api[ _-]?key|api[ _-]?key|authentication|suspended|banned/ },
   { category: "account", reasonCode: "permission", pattern: /permission|forbidden|access|denied/ },
   { category: "account", reasonCode: "capacity", pattern: /capacity/ },
   { category: "transient", reasonCode: "timeout", pattern: /timeout|timed out/ },
