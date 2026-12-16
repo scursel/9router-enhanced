@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { removeModelFromCombos } from "@/lib/localDb";
-import { clearRemovedModels } from "@/lib/db/index.js";
 import { resetComboRotation } from "open-sse/services/combo.js";
+import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
 
 export const dynamic = "force-dynamic";
 
@@ -9,7 +9,12 @@ export const dynamic = "force-dynamic";
 //
 // `candidates` is every name form one provider model may be stored under in a
 // combo; the caller builds it with modelCandidates() so both sides agree.
+// Dashboard-admin only: pruning combos (and the tombstone clearing this
+// route used to do) must not be reachable by CLI-token / API-key callers.
 export async function POST(request) {
+  if (!(await requireDashboardAdmin(request))) {
+    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  }
   try {
     const body = await request.json();
     const candidates = Array.isArray(body?.candidates)
@@ -21,21 +26,6 @@ export async function POST(request) {
         { error: "candidates must be a non-empty array of strings" },
         { status: 400 }
       );
-    }
-
-    // Manual resurrection: clear sweep tombstones for each alias/id
-    // candidate (alias = text before the first "/", id = the rest).
-    const tombstoneGroups = new Map();
-    for (const candidate of candidates) {
-      const slash = candidate.indexOf("/");
-      if (slash <= 0 || slash === candidate.length - 1) continue;
-      const alias = candidate.slice(0, slash);
-      const id = candidate.slice(slash + 1);
-      if (!tombstoneGroups.has(alias)) tombstoneGroups.set(alias, []);
-      tombstoneGroups.get(alias).push(id);
-    }
-    for (const [alias, ids] of tombstoneGroups) {
-      await clearRemovedModels(alias, ids);
     }
 
     const combos = await removeModelFromCombos(candidates);

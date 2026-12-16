@@ -6,6 +6,10 @@ import path from "node:path";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 
 const originalDataDir = process.env.DATA_DIR;
+
+vi.mock("@/lib/auth/dashboardSession.js", () => ({
+  verifyDashboardAuthToken: async (token) => token === "valid-admin-token",
+}));
 let tempDir;
 let db;
 
@@ -112,7 +116,10 @@ describe("POST /api/combos/remove-model", () => {
     ({ POST } = await import("@/app/api/combos/remove-model/route.js"));
   });
 
-  const call = (body) => POST({ json: async () => body });
+  const call = (body) => POST({
+    json: async () => body,
+    headers: new Headers({ cookie: "auth_token=valid-admin-token" }),
+  });
 
   it("prunes and returns the summary", async () => {
     await db.createCombo({ name: "fast", models: ["or/gpt-5", "bai/m1"] });
@@ -132,7 +139,10 @@ describe("POST /api/combos/remove-model", () => {
   });
 
   it("answers 500 on a malformed body instead of throwing", async () => {
-    const res = await POST({ json: async () => { throw new Error("bad json"); } });
+    const res = await POST({
+      json: async () => { throw new Error("bad json"); },
+      headers: new Headers({ cookie: "auth_token=valid-admin-token" }),
+    });
     expect(res.status).toBe(500);
   });
 });

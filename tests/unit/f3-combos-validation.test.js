@@ -14,6 +14,10 @@ import path from "node:path";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 
 const originalDataDir = process.env.DATA_DIR;
+
+vi.mock("@/lib/auth/dashboardSession.js", () => ({
+  verifyDashboardAuthToken: async (token) => token === "valid-admin-token",
+}));
 let tempDir;
 let db;
 let POST, PUT_COMBO;
@@ -47,7 +51,7 @@ beforeEach(async () => {
   resetComboRotation();
 });
 
-const req = (body) => ({ json: async () => body });
+const req = (body) => ({ json: async () => body, headers: new Headers({ cookie: "auth_token=valid-admin-token" }) });
 const post = (body) => POST(req(body));
 const put = (id, body) => PUT_COMBO(req(body), { params: Promise.resolve({ id }) });
 

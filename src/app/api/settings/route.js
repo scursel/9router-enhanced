@@ -3,6 +3,7 @@ import { getSettings, updateSettings } from "@/lib/localDb";
 import { applyOutboundProxyEnv } from "@/lib/network/outboundProxy";
 import { normalizeDomainList, normalizeEmailList } from "@/lib/auth/ssoAllowlist";
 import { resetComboRotation } from "open-sse/services/combo.js";
+import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
 import bcrypt from "bcryptjs";
 
 export const dynamic = "force-dynamic";
@@ -14,9 +15,10 @@ const SETTINGS_RESPONSE_HEADERS = {
 
 // Secrets must never be mass-assigned from request body (CWE-915).
 // autoModelHealth / autoModelHealthRules are owned by
-// /api/models/health/auto (validated, lease-guarded writes) — the generic
-// PATCH must not overwrite them.
-const PROTECTED_SETTING_KEYS = ["password", "mitmSudoEncrypted", "autoModelHealth", "autoModelHealthRules"];
+// /api/models/health/auto and autoModelImportRules by the validated
+// import-rule route (lease-guarded writes) — the generic PATCH must not
+// overwrite any of them.
+const PROTECTED_SETTING_KEYS = ["password", "mitmSudoEncrypted", "autoModelHealth", "autoModelHealthRules", "autoModelImportRules"];
 
 export async function GET() {
   try {
@@ -65,6 +67,12 @@ function validatePromptConfig(config) {
 }
 
 export async function PATCH(request) {
+  // Settings writes are dashboard-admin only: the dashboardGuard alone also
+  // admits CLI-token / ordinary API-key callers, which must not rewrite
+  // global settings (incl. import/health enrolment).
+  if (!(await requireDashboardAdmin(request))) {
+    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  }
   try {
     const body = await request.json();
     if (body.customPromptConfig !== undefined) {

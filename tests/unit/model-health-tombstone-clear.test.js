@@ -86,7 +86,9 @@ describe("manual resurrection clears tombstones", () => {
     expect(await db.getCustomModels()).toEqual([]);
   });
 
-  it("POST /api/combos/remove-model clears tombstones for each alias/id candidate", async () => {
+  it("POST /api/combos/remove-model prunes combos but does NOT clear tombstones", async () => {
+    // Combo pruning is not a resurrection: clearing tombstones here let any
+    // caller erase sweep/user deletions for arbitrary alias/id pairs.
     await tombstone("m1");
     await db.addRemovedModels("other-alias", [{ id: "m2", type: "llm", reason: "not_in_plan" }]);
     await db.createCombo({ name: "c1", models: [`${ALIAS}/m1`, "other-alias/m2", "x/keep"] });
@@ -94,9 +96,22 @@ describe("manual resurrection clears tombstones", () => {
       candidates: [`${ALIAS}/m1`, "other-alias/m2"],
     }));
     expect(res.status).toBe(200);
-    expect(await db.getRemovedModels(ALIAS)).toEqual([]);
-    expect(await db.getRemovedModels("other-alias")).toEqual([]);
+    expect((await db.getRemovedModels(ALIAS)).map((r) => r.id)).toEqual(["m1"]);
+    expect((await db.getRemovedModels("other-alias")).map((r) => r.id)).toEqual(["m2"]);
     expect((await db.getComboByName("c1")).models).toEqual(["x/keep"]);
+  });
+
+  it("POST /api/combos/remove-model without an admin session → 403, nothing pruned or cleared", async () => {
+    await tombstone("m1");
+    await db.createCombo({ name: "c1", models: [`${ALIAS}/m1`, "x/keep"] });
+    const res = await removeModelHandlers.POST(new Request("http://x/api/combos/remove-model", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ candidates: [`${ALIAS}/m1`] }),
+    }));
+    expect(res.status).toBe(403);
+    expect((await db.getComboByName("c1")).models).toEqual([`${ALIAS}/m1`, "x/keep"]);
+    expect((await db.getRemovedModels(ALIAS)).map((r) => r.id)).toEqual(["m1"]);
   });
 
   it("POST /api/models/custom is never tombstone-blocked and clears the tombstone", async () => {
