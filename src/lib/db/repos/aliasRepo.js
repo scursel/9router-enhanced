@@ -43,6 +43,18 @@ export function deleteCustomModelTx(db, { providerAlias, id, type = "llm" }) {
   bumpModelGenerationTx(db, providerAlias, id);
 }
 
+// True when a custom record with the same id but a DIFFERENT type still
+// exists (custom identity is (alias, id, type)). Prefix match via substr
+// equality — ids may contain LIKE wildcards (%/_).
+export function hasCustomModelOfOtherTypeTx(db, providerAlias, id, exceptType) {
+  const prefix = `${providerAlias}|${id}|`;
+  const rows = db.all(
+    `SELECT key FROM kv WHERE scope = 'customModels' AND substr(key, 1, ?) = ?`,
+    [prefix.length, prefix],
+  );
+  return rows.some((r) => r.key.slice(prefix.length) !== exceptType);
+}
+
 export function getModelAliasesTx(db) {
   return kvListTx(db, "modelAliases");
 }

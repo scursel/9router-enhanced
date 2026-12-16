@@ -48,6 +48,7 @@ export {
   getCustomModels, addCustomModel, deleteCustomModel,
   getMitmAlias, setMitmAliasAll,
   getCustomModelTx, deleteCustomModelTx, getModelAliasesTx, deleteModelAliasesTx,
+  hasCustomModelOfOtherTypeTx,
 } from "./repos/aliasRepo.js";
 
 // Removed-model tombstones, health suspects, provider leases, generations

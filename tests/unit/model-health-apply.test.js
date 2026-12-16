@@ -128,6 +128,28 @@ describe("applySweepActions", () => {
     await db.releaseProviderLease(PROVIDER, OWNER);
   });
 
+  it("custom remove of one type leaves the same-id other type enabled and present", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "dual-apply", type: "llm", name: "Dual" });
+    await db.addCustomModel({ providerAlias: ALIAS, id: "dual-apply", type: "embedding", name: "Dual" });
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "dual-apply", type: "llm", source: "custom", shadowedSources: ["live"], action: "remove",
+        reasonCode: "model_not_found", status: 404, generation: await gen("dual-apply"),
+      }],
+    });
+    expect(out.status).toBe("applied");
+    expect(out.removed.map((r) => r.id)).toEqual(["dual-apply"]);
+    const customs = await db.getCustomModels();
+    expect(customs).toHaveLength(1);
+    expect(customs[0]).toMatchObject({ id: "dual-apply", type: "embedding" });
+    // The surviving other type must NOT be suppressed by disabling the id.
+    expect(await db.getDisabledByProvider(ALIAS)).not.toContain("dual-apply");
+    expect(await db.getRemovedModels(ALIAS)).toMatchObject([{ id: "dual-apply", type: "llm", reason: "discontinued" }]);
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
   it("builtin remove → disabled + tombstone discontinued (no delete)", async () => {
     await lease();
     const out = await applySweepActions({

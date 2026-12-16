@@ -16,8 +16,8 @@ import {
   isLeaseHeldTx,
   getModelGenerationTx,
   getProviderNodePrefixTx,
+  hasCustomModelOfOtherTypeTx,
 } from "@/lib/db/index.js";
-import { getModelsByProviderId } from "open-sse/config/providerModels.js";
 import { modelCandidates } from "@/shared/utils/comboModelLinks.js";
 import { getProviderAlias } from "@/shared/constants/providers.js";
 import { resetComboRotation } from "open-sse/services/combo.js";
@@ -61,7 +61,6 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
     // (dashboard page resolves the same way) — include it before pruning.
     const nodePrefix = getProviderNodePrefixTx(db, providerId);
     const effectiveDisplayAlias = nodePrefix || displayAlias;
-    const builtinIds = new Set((getModelsByProviderId(providerId) || []).map((m) => m?.id).filter(Boolean));
     // EVERY user alias pointing at this model (not just the first), plus
     // every name form the model may be stored under in combos.
     const candidatesFor = (action) => {
@@ -87,10 +86,18 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
       if (action.action === "remove" && action.source === "custom") {
         deleteCustomModelTx(db, { providerAlias: storageAlias, id: action.id, type: action.type || "llm" });
         removed.push(action);
-        // A same-id builtin/live copy shadowed by the custom record would
-        // become visible again once the record is gone — disable the id so
-        // every remaining catalog copy stays suppressed.
-        if ((action.shadowedSources || []).length > 0 || builtinIds.has(action.id)) {
+        // A same-id builtin/live catalog copy shadowed by the custom
+        // record would become visible again once the record is gone —
+        // disable the id so the catalog copy stays suppressed. A second
+        // CUSTOM type with the same id keeps its own identity: never
+        // suppress it for another type's removal.
+        const shadowsCatalog = (action.shadowedSources || []).some(
+          (s) => s === "builtin" || s === "live",
+        );
+        const otherTypeRemains = hasCustomModelOfOtherTypeTx(
+          db, storageAlias, action.id, action.type || "llm",
+        );
+        if (shadowsCatalog && !otherTypeRemains) {
           disableIds.push(action.id);
         }
       } else {

@@ -477,4 +477,18 @@ describe("listModelsToTest", () => {
     const again = await listModelsToTest("zed");
     expect(again.models.find((m) => m.id === "live-only-1")).toMatchObject({ source: "live", kind: "llm" });
   });
+
+  it("two custom types with the same id keep separate identities (neither shadowed)", async () => {
+    await db.addCustomModel({ providerAlias: "zd", id: "dual-1", type: "llm" });
+    await db.addCustomModel({ providerAlias: "zd", id: "dual-1", type: "embedding" });
+    const { models } = await listModelsToTest("zed");
+    const dual = models.filter((m) => m.id === "dual-1");
+    expect(dual).toHaveLength(2);
+    expect(dual.map((m) => m.type).sort()).toEqual(["embedding", "llm"]);
+    for (const entry of dual) {
+      expect(entry.source).toBe("custom");
+      expect(entry.shadowedSources || []).not.toContain("custom");
+    }
+    expect(dual.find((m) => m.type === "embedding").kind).toBe("embedding");
+  });
 });
