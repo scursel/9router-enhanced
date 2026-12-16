@@ -75,6 +75,17 @@ describe("manual resurrection clears tombstones", () => {
     expect(await db.getDisabledByProvider(ALIAS)).not.toContain("m1");
   });
 
+  it("DELETE /api/models/disabled (Enable All) clears only tombstones of ids actually re-enabled", async () => {
+    await tombstone("m1");
+    await db.addRemovedModels(ALIAS, [{ id: "m2", type: "llm", reason: "discontinued" }]);
+    await db.disableModels(ALIAS, ["m1"]); // only m1 is actually disabled
+    const res = await disabledHandlers.DELETE(req("DELETE", `http://x/api/models/disabled?providerAlias=${ALIAS}`));
+    expect(res.status).toBe(200);
+    expect(await db.getDisabledByProvider(ALIAS)).toEqual([]);
+    // m2 was never re-enabled → its tombstone must survive.
+    expect((await db.getRemovedModels(ALIAS)).map((r) => r.id)).toEqual(["m2"]);
+  });
+
   it("DELETE /api/models/custom deletes the record and adds a user tombstone", async () => {
     await db.addCustomModel({ providerAlias: ALIAS, id: "m1", type: "llm" });
     const res = await customHandlers.DELETE(req("DELETE", `http://x/api/models/custom?providerAlias=${ALIAS}&id=m1&type=llm`));

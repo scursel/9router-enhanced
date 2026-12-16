@@ -21,7 +21,7 @@ export {
 
 // Provider nodes
 export {
-  getProviderNodes, getProviderNodeById,
+  getProviderNodes, getProviderNodeById, getProviderNodePrefixTx,
   createProviderNode, updateProviderNode, deleteProviderNode,
 } from "./repos/nodesRepo.js";
 
@@ -75,7 +75,7 @@ export {
 
 // Disabled models
 export {
-  getDisabledModels, getDisabledByProvider, disableModels, enableModels,
+  getDisabledModels, getDisabledByProvider, disableModels, enableModels, enableModelsTx,
   disableModelsTx, getDisabledTx,
 } from "./repos/disabledModelsRepo.js";
 

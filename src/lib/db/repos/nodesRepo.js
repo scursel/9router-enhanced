@@ -48,6 +48,19 @@ export async function getProviderNodes(filter = {}) {
   return db.all(sql, params).map(rowToNode);
 }
 
+/** Sync prefix lookup for use inside a caller's transaction (returns null when absent). */
+export function getProviderNodePrefixTx(db, providerId) {
+  if (!providerId) return null;
+  const row = db.get(`SELECT data FROM providerNodes WHERE id = ?`, [providerId]);
+  if (!row) return null;
+  try {
+    const prefix = parseJson(row.data, {})?.prefix;
+    return typeof prefix === "string" && prefix.trim() ? prefix : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function getProviderNodeById(id) {
   const db = await getAdapter();
   return rowToNode(db.get(`SELECT * FROM providerNodes WHERE id = ?`, [id]));

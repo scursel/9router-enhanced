@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
-import { getDisabledModels, disableModels, enableModels } from "@/lib/disabledModelsDb";
-import { clearRemovedModels } from "@/lib/db/index.js";
+import { getDisabledModels, disableModels } from "@/lib/disabledModelsDb";
+import {
+  clearRemovedModels, getAdapter, getDisabledTx, enableModelsTx, clearRemovedModelsTx,
+} from "@/lib/db/index.js";
 import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
 
 export const dynamic = "force-dynamic";
@@ -51,8 +53,15 @@ export async function DELETE(request) {
     if (!providerAlias) {
       return NextResponse.json({ error: "providerAlias required" }, { status: 400 });
     }
-    await clearRemovedModels(providerAlias, id ? [id] : null);
-    await enableModels(providerAlias, id ? [id] : []);
+    // Enable-All clears tombstones ONLY for ids actually re-enabled, in the
+    // same transaction — unrelated user-deletion tombstones must survive.
+    const adapter = await getAdapter();
+    adapter.transaction(() => {
+      const current = getDisabledTx(adapter, providerAlias);
+      const targets = id ? [id] : current;
+      clearRemovedModelsTx(adapter, providerAlias, targets);
+      enableModelsTx(adapter, providerAlias, targets);
+    });
     return NextResponse.json({ success: true });
   } catch (error) {
     console.log("Error enabling models:", error);

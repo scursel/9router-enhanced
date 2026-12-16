@@ -42,26 +42,28 @@ export async function disableModels(providerAlias, ids) {
   db.transaction(() => { disableModelsTx(db, providerAlias, ids); });
 }
 
+export function enableModelsTx(db, providerAlias, ids) {
+  const current = getDisabledTx(db, providerAlias);
+  if (!Array.isArray(ids) || ids.length === 0) {
+    db.run(`DELETE FROM kv WHERE scope = ? AND key = ?`, [SCOPE, providerAlias]);
+    for (const id of current) bumpModelGenerationTx(db, providerAlias, id);
+    return;
+  }
+  const removeSet = new Set(ids);
+  const next = current.filter((id) => !removeSet.has(id));
+  if (next.length === 0) {
+    db.run(`DELETE FROM kv WHERE scope = ? AND key = ?`, [SCOPE, providerAlias]);
+  } else {
+    db.run(
+      `INSERT INTO kv(scope, key, value) VALUES(?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`,
+      [SCOPE, providerAlias, stringifyJson(next)],
+    );
+  }
+  for (const id of ids) bumpModelGenerationTx(db, providerAlias, id);
+}
+
 export async function enableModels(providerAlias, ids) {
   if (!providerAlias) return;
   const db = await getAdapter();
-  db.transaction(() => {
-    const current = getDisabledTx(db, providerAlias);
-    if (!Array.isArray(ids) || ids.length === 0) {
-      db.run(`DELETE FROM kv WHERE scope = ? AND key = ?`, [SCOPE, providerAlias]);
-      for (const id of current) bumpModelGenerationTx(db, providerAlias, id);
-      return;
-    }
-    const removeSet = new Set(ids);
-    const next = current.filter((id) => !removeSet.has(id));
-    if (next.length === 0) {
-      db.run(`DELETE FROM kv WHERE scope = ? AND key = ?`, [SCOPE, providerAlias]);
-    } else {
-      db.run(
-        `INSERT INTO kv(scope, key, value) VALUES(?, ?, ?) ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`,
-        [SCOPE, providerAlias, stringifyJson(next)],
-      );
-    }
-    for (const id of ids) bumpModelGenerationTx(db, providerAlias, id);
-  });
+  db.transaction(() => { enableModelsTx(db, providerAlias, ids); });
 }

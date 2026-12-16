@@ -15,7 +15,9 @@ import {
   setSuspectsTx,
   isLeaseHeldTx,
   getModelGenerationTx,
+  getProviderNodePrefixTx,
 } from "@/lib/db/index.js";
+import { getModelsByProviderId } from "open-sse/config/providerModels.js";
 import { modelCandidates } from "@/shared/utils/comboModelLinks.js";
 import { getProviderAlias } from "@/shared/constants/providers.js";
 import { resetComboRotation } from "open-sse/services/combo.js";
@@ -55,19 +57,27 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
     }
 
     const aliasesMap = getModelAliasesTx(db);
-    const aliasFor = (id) => {
-      const full = `${storageAlias}/${id}`;
-      const legacy = `${providerId}/${id}`;
-      return Object.entries(aliasesMap).find(([, m]) => m === full || m === legacy)?.[0] || null;
+    // Compatible nodes are referenced in combos by their configured prefix
+    // (dashboard page resolves the same way) — include it before pruning.
+    const nodePrefix = getProviderNodePrefixTx(db, providerId);
+    const effectiveDisplayAlias = nodePrefix || displayAlias;
+    const builtinIds = new Set((getModelsByProviderId(providerId) || []).map((m) => m?.id).filter(Boolean));
+    // EVERY user alias pointing at this model (not just the first), plus
+    // every name form the model may be stored under in combos.
+    const candidatesFor = (action) => {
+      const base = modelCandidates({
+        modelId: action.id,
+        providerId,
+        providerStorageAlias: storageAlias,
+        providerDisplayAlias: effectiveDisplayAlias,
+        fullModel: `${storageAlias}/${action.id}`,
+      });
+      const baseSet = new Set(base);
+      const aliasNames = Object.entries(aliasesMap)
+        .filter(([, v]) => baseSet.has(v))
+        .map(([name]) => name);
+      return [...base, ...aliasNames];
     };
-    const candidatesFor = (action) => modelCandidates({
-      modelId: action.id,
-      providerId,
-      providerStorageAlias: storageAlias,
-      providerDisplayAlias: displayAlias,
-      alias: aliasFor(action.id),
-      fullModel: `${storageAlias}/${action.id}`,
-    });
 
     const disableIds = [];
     const tombstones = [];
@@ -77,6 +87,12 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
       if (action.action === "remove" && action.source === "custom") {
         deleteCustomModelTx(db, { providerAlias: storageAlias, id: action.id, type: action.type || "llm" });
         removed.push(action);
+        // A same-id builtin/live copy shadowed by the custom record would
+        // become visible again once the record is gone — disable the id so
+        // every remaining catalog copy stays suppressed.
+        if ((action.shadowedSources || []).length > 0 || builtinIds.has(action.id)) {
+          disableIds.push(action.id);
+        }
       } else {
         // remove on builtin/live (no record to delete) and disable both
         // land in the disabled-models registry.

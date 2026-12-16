@@ -78,6 +78,56 @@ describe("applySweepActions", () => {
     await db.releaseProviderLease(PROVIDER, OWNER);
   });
 
+  it("remove collects EVERY matching user alias, not just the first", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "gone-2", type: "llm", name: "Gone2" });
+    await db.setModelAlias("alias-a", `${ALIAS}/gone-2`);
+    await db.setModelAlias("alias-b", `${PROVIDER}/gone-2`);
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "gone-2", type: "llm", source: "custom", action: "remove",
+        reasonCode: "model_not_found", status: 404, generation: await gen("gone-2"),
+      }],
+    });
+    expect([...out.aliasesRemoved].sort()).toEqual(["alias-a", "alias-b"]);
+    expect(await db.getModelAliases()).toEqual({});
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
+  it("combo member stored under the compatible node prefix is pruned", async () => {
+    await db.createProviderNode({ id: PROVIDER, type: "openai-compatible", name: "Node", prefix: "nodepfx" });
+    await db.createCombo({ name: "pfx-combo", models: ["nodepfx/m-1", "x/keep"] });
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "m-1", type: "llm", source: "live", action: "disable",
+        reasonCode: "not_in_plan", status: 403, generation: await gen("m-1"),
+      }],
+    });
+    expect(out.combosChanged.map((c) => c.name)).toEqual(["pfx-combo"]);
+    expect((await db.getComboByName("pfx-combo")).models).toEqual(["x/keep"]);
+    await db.releaseProviderLease(PROVIDER, OWNER);
+    await db.deleteProviderNode(PROVIDER);
+  });
+
+  it("custom remove with shadowed builtin/live copies also disables the id", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "gone-3", type: "llm", name: "Gone3" });
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "gone-3", type: "llm", source: "custom", shadowedSources: ["live"], action: "remove",
+        reasonCode: "model_not_found", status: 404, generation: await gen("gone-3"),
+      }],
+    });
+    expect(out.status).toBe("applied");
+    expect(await db.getCustomModels()).toEqual([]);
+    expect(await db.getDisabledByProvider(ALIAS)).toContain("gone-3");
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
   it("builtin remove → disabled + tombstone discontinued (no delete)", async () => {
     await lease();
     const out = await applySweepActions({
