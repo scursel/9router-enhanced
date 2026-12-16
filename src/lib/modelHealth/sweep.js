@@ -9,7 +9,9 @@
 // caller owns the provider lease (acquired before anything else); when no
 // leaseOwner is passed the sweep acquires and releases its own.
 import { randomUUID } from "node:crypto";
-import { getAdapter, getModelGenerationTx } from "@/lib/db/index.js";
+import {
+  getAdapter, getModelGenerationTx, isLeaseHeldTx, getSuspectsTx, setSuspectsTx,
+} from "@/lib/db/index.js";
 import { hasUsableAccount } from "@/sse/services/auth.js";
 import {
   acquireProviderLease,
@@ -106,6 +108,36 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
       for (const m of models) generations.set(m.id, getModelGenerationTx(adapter, storageAlias, m.id));
     }
 
+    // Latest probe evidence per model this run ("candidate" | "ok" |
+    // "inconclusive"). On every abort/cancel exit we persist deletions
+    // for ok/inconclusive-evidenced models: intervening success must
+    // invalidate a day-1 suspect even when the run aborts before apply,
+    // or it could falsely confirm days later. Candidate evidence is
+    // left untouched (and never added on partial runs).
+    const evidence = new Map();
+    const invalidateStaleSuspects = async () => {
+      const staleIds = [...evidence.entries()]
+        .filter(([, kind]) => kind !== "candidate")
+        .map(([id]) => id);
+      if (staleIds.length === 0) return;
+      try {
+        const adapter = await getAdapter();
+        adapter.transaction(() => {
+          if (!isLeaseHeldTx(adapter, providerId, owner)) return;
+          const current = { ...getSuspectsTx(adapter, storageAlias) };
+          let changed = false;
+          for (const id of staleIds) {
+            if (current[id]) { delete current[id]; changed = true; }
+          }
+          if (changed) setSuspectsTx(adapter, storageAlias, current);
+        });
+      } catch { /* best-effort: cleanup must never mask the abort outcome */ }
+    };
+    const abortFinish = async (status, extra = {}) => {
+      await invalidateStaleSuspects();
+      return finish(status, extra);
+    };
+
     emit({ type: "start", total: models.length });
 
     const candidates = []; // { model, verdict, reasonCode, status, accounts }
@@ -117,7 +149,7 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
 
     for (let i = 0; i < models.length; i++) {
       const model = models[i];
-      if (signal?.aborted) return finish("cancelled");
+      if (signal?.aborted) return abortFinish("cancelled");
 
       emit({ type: "testing", id: model.id, pass: 1 });
 
@@ -128,12 +160,12 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
       }
 
       if (tested > 0) await sleep(PROBE_DELAY_MS);
-      if (signal?.aborted) return finish("cancelled");
+      if (signal?.aborted) return abortFinish("cancelled");
 
       const probeResult = await probe({ providerId, modelId: model.id, kind: model.kind, signal });
       // An abort that landed during the probe cancels the whole run:
       // nothing from this sweep may be applied afterwards.
-      if (signal?.aborted) return finish("cancelled");
+      if (signal?.aborted) return abortFinish("cancelled");
       probedIds.add(model.id);
       tested += 1;
       pass1End = now();
@@ -143,15 +175,18 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
         status: probeResult.status ?? null, accounts: probeResult.accounts || [],
       });
 
-      if (!(await renew())) return finish("lease_lost");
+      if (!(await renew())) return abortFinish("lease_lost");
 
       if (probeResult.verdict === "ok") {
         result.ok.push(model.id);
+        evidence.set(model.id, "ok");
         accountStreak = 0;
       } else if (probeResult.verdict === "remove" || probeResult.verdict === "disable") {
         candidates.push({ model, verdict: probeResult.verdict, reasonCode: probeResult.reasonCode, status: probeResult.status ?? null, accounts: probeResult.accounts || [] });
+        evidence.set(model.id, "candidate");
         accountStreak = 0;
       } else {
+        evidence.set(model.id, "inconclusive");
         result.inconclusive.push({
           id: model.id, reasonCode: probeResult.reasonCode,
           status: probeResult.status ?? null, accounts: probeResult.accounts || [],
@@ -162,7 +197,7 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
           && (probeResult.vetoedBy === "account" || probeResult.vetoedBy === "transient" || probeResult.vetoedBy === "blocked");
         if (warmUpAbort || accountStreak >= ACCOUNT_STREAK_ABORT) {
           emit({ type: "aborted", reasonCode: probeResult.reasonCode, id: model.id });
-          return finish("aborted", { abortReason: probeResult.reasonCode });
+          return abortFinish("aborted", { abortReason: probeResult.reasonCode });
         }
       }
       firstProbed = false;
@@ -170,7 +205,7 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
 
     if (tested >= SUSPICIOUS_MIN_TESTED && candidates.length / Math.max(tested, 1) > SUSPICIOUS_RATIO) {
       emit({ type: "aborted", reasonCode: "suspicious" });
-      return finish("suspicious");
+      return abortFinish("suspicious");
     }
 
     let confirmed = [];
@@ -219,9 +254,9 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
         const waitUntil = pass1End + CONFIRM_MIN_GAP_MS;
         let remaining = waitUntil - now();
         while (remaining > 0) {
-          if (signal?.aborted) return finish("cancelled");
+          if (signal?.aborted) return abortFinish("cancelled");
           await sleep(Math.min(remaining, 30000));
-          if (!(await renew())) return finish("lease_lost");
+          if (!(await renew())) return abortFinish("lease_lost");
           remaining = waitUntil - now();
         }
       }
@@ -229,14 +264,14 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
       let pass2Probed = 0;
       let pass2AccountStreak = 0;
       for (const c of candidates) {
-        if (signal?.aborted) return finish("cancelled");
+        if (signal?.aborted) return abortFinish("cancelled");
         emit({ type: "testing", id: c.model.id, pass: 2 });
         if (pass2Probed > 0) await sleep(PROBE_DELAY_MS);
-        if (signal?.aborted) return finish("cancelled");
+        if (signal?.aborted) return abortFinish("cancelled");
         const probeResult = await probe({ providerId, modelId: c.model.id, kind: c.model.kind, signal });
         // Cancellation during the final pass-2 probe must not commit
         // confirmations gathered earlier in pass 2.
-        if (signal?.aborted) return finish("cancelled");
+        if (signal?.aborted) return abortFinish("cancelled");
         pass2Probed += 1;
         if (probeResult.vetoedBy === "account") pass2AccountStreak += 1;
         else pass2AccountStreak = 0;
@@ -245,20 +280,25 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
           verdict: probeResult.verdict, reasonCode: probeResult.reasonCode,
           status: probeResult.status ?? null, accounts: probeResult.accounts || [],
         });
-        if (!(await renew())) return finish("lease_lost");
+        if (!(await renew())) return abortFinish("lease_lost");
         if (pass2AccountStreak >= ACCOUNT_STREAK_ABORT) {
           emit({ type: "aborted", reasonCode: probeResult.reasonCode, id: c.model.id });
-          return finish("aborted", { abortReason: probeResult.reasonCode });
+          evidence.set(c.model.id, "inconclusive");
+          return abortFinish("aborted", { abortReason: probeResult.reasonCode });
         }
         if (probeResult.verdict === c.verdict) {
           confirmed.push(c);
+          evidence.set(c.model.id, "candidate");
         } else if (probeResult.verdict === "ok") {
           result.ok.push(c.model.id);
+          evidence.set(c.model.id, "ok");
         } else if (probeResult.verdict === "remove" || probeResult.verdict === "disable") {
           // Different definitive verdict in pass 2 — not identical, not applied.
           result.inconclusive.push({ id: c.model.id, reasonCode: probeResult.reasonCode, status: probeResult.status ?? null, accounts: probeResult.accounts || [] });
+          evidence.set(c.model.id, "inconclusive");
         } else {
           result.inconclusive.push({ id: c.model.id, reasonCode: probeResult.reasonCode, status: probeResult.status ?? null, accounts: probeResult.accounts || [] });
+          evidence.set(c.model.id, "inconclusive");
         }
       }
     }
@@ -277,7 +317,7 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
 
     // Final cancellation gate: an abort landing after the last probe but
     // before apply still cancels — nothing from this sweep is committed.
-    if (signal?.aborted) return finish("cancelled");
+    if (signal?.aborted) return abortFinish("cancelled");
 
     emit({ type: "applying" });
     const actions = confirmed.map((c) => ({

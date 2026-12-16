@@ -17,6 +17,9 @@ import {
   getModelGenerationTx,
   getProviderNodePrefixTx,
   hasCustomModelOfOtherTypeTx,
+  getDisabledTx,
+  getRemovedModelsTx,
+  getCustomModelTx,
 } from "@/lib/db/index.js";
 import { modelCandidates } from "@/shared/utils/comboModelLinks.js";
 import { getProviderAlias } from "@/shared/constants/providers.js";
@@ -45,11 +48,22 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
       return;
     }
 
-    // Revalidate first: drop anything whose generation moved since the
-    // sweep snapshot (re-imported, re-enabled, deleted, ... mid-sweep).
+    // Revalidate first, inside the write transaction: drop anything whose
+    // generation moved since the sweep snapshot (re-imported, re-enabled,
+    // deleted, ... mid-sweep), anything disabled/tombstoned meanwhile,
+    // and custom records that no longer exist.
+    const disabledNow = new Set(getDisabledTx(db, storageAlias));
+    const removedNow = new Set(
+      (getRemovedModelsTx(db, storageAlias) || []).map((e) => e?.id).filter(Boolean),
+    );
     const applied = [];
     for (const action of actions || []) {
-      if (getModelGenerationTx(db, storageAlias, action.id) !== action.generation) {
+      const stale = getModelGenerationTx(db, storageAlias, action.id) !== action.generation
+        || disabledNow.has(action.id)
+        || removedNow.has(action.id)
+        || (action.source === "custom"
+          && !getCustomModelTx(db, storageAlias, action.id, action.type || "llm"));
+      if (stale) {
         revalidationDropped.push(action.id);
       } else {
         applied.push(action);

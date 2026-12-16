@@ -150,6 +150,23 @@ describe("applySweepActions", () => {
     await db.releaseProviderLease(PROVIDER, OWNER);
   });
 
+  it("tx revalidation drops action for id disabled mid-sweep even at current generation", async () => {
+    await db.disableModels(ALIAS, ["mid-1"]); // user disabled it during the sweep (bumps generation)
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "mid-1", type: "llm", source: "builtin", action: "remove",
+        reasonCode: "model_not_found", status: 404, generation: await gen("mid-1"),
+      }],
+    });
+    expect(out.revalidationDropped).toEqual(["mid-1"]);
+    expect(out.removed).toEqual([]);
+    expect(await db.getRemovedModels(ALIAS)).toEqual([]);
+    await db.releaseProviderLease(PROVIDER, OWNER);
+    await db.enableModels(ALIAS, ["mid-1"]);
+  });
+
   it("builtin remove → disabled + tombstone discontinued (no delete)", async () => {
     await lease();
     const out = await applySweepActions({

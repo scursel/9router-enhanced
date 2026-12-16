@@ -13,7 +13,8 @@ import {
   getSettings, updateSettings, getAdapter,
   acquireProviderLease, renewProviderLease, releaseProviderLease,
   getSuspectsTx, setSuspectsTx, addRemovedModelsTx, isLeaseHeldTx,
-  getDisabledByProvider, getModelGenerationTx,
+  getDisabledByProvider, getModelGenerationTx, getAllModelGenerationsTx,
+  getDisabledTx, getRemovedModelsTx, hasAnyCustomModelTx,
 } from "@/lib/db/index.js";
 import {
   isOpenAICompatibleProvider, isAnthropicCompatibleProvider,
@@ -89,6 +90,17 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
     const forceKind = (isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId))
       ? "llm" : undefined;
 
+    // Generation snapshot BEFORE the (slow) probes: the write transaction
+    // revalidates against it, so a model edited/imported/disabled during
+    // probing invalidates its suspect chain instead of confirming.
+    let snapshotGenerations = {};
+    let snapshotOk = false;
+    try {
+      const loadGens = deps.getAllModelGenerationsTx || getAllModelGenerationsTx;
+      snapshotGenerations = loadGens(await getAdapter(), storageAlias) || {};
+      snapshotOk = true;
+    } catch { /* best-effort: fall back to reading generations in the write tx */ }
+
     let leaseLost = false;
     let result;
     try {
@@ -127,7 +139,11 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
     const suspicious = testedCount >= SUSPICIOUS_MIN_TESTED
       && verdictFailures.length / Math.max(testedCount, 1) > SUSPICIOUS_RATIO;
 
-    if (!suspicious && (verdictFailures.length > 0 || (result.failed || []).some((f) => f.verdict !== "remove" && f.verdict !== "disable") || (result.imported || []).length > 0)) {
+    // The transaction runs whenever there is evidence — including on
+    // suspicious runs, which must still clear stale suspects for models
+    // with intervening success (imported / non-verdict failures) while
+    // writing no NEW suspects or tombstones.
+    if ((result.failed || []).length > 0 || (result.imported || []).length > 0) {
       const nowMs = now();
       const kindById = new Map(filtered.map((m) => [m.id, m.kind || "llm"]));
       const adapter = await getAdapter();
@@ -138,13 +154,26 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
         }
         const suspects = { ...getSuspectsTx(adapter, storageAlias) };
         const tombstones = [];
+        const disabledNow = new Set(getDisabledTx(adapter, storageAlias));
+        const removedNow = new Set(
+          (getRemovedModelsTx(adapter, storageAlias) || []).map((e) => e?.id).filter(Boolean),
+        );
         for (const f of result.failed || []) {
           if (f.verdict === "remove" || f.verdict === "disable") {
+            if (suspicious) continue;
             const existing = suspects[f.id];
-            // Confirmation binds to the same source and the same model
-            // generation: an intervening manual edit bumps the generation
-            // and restarts the two-day evidence chain.
-            const generation = getModelGenerationTx(adapter, storageAlias, f.id);
+            // Confirmation binds to the same source and the generation
+            // snapshotted BEFORE probing. A generation move (or the model
+            // becoming present/disabled/tombstoned) during probing means
+            // the evidence chain is stale: clear it, confirm nothing.
+            const liveGeneration = getModelGenerationTx(adapter, storageAlias, f.id);
+            const generation = snapshotOk ? (snapshotGenerations[f.id] ?? 0) : liveGeneration;
+            const presentNow = hasAnyCustomModelTx(adapter, storageAlias, f.id)
+              || disabledNow.has(f.id) || removedNow.has(f.id);
+            if (liveGeneration !== generation || presentNow) {
+              delete suspects[f.id];
+              continue;
+            }
             const confirmed = existing
               && existing.verdict === f.verdict
               && existing.source === "import"

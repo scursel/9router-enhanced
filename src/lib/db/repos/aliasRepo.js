@@ -43,6 +43,16 @@ export function deleteCustomModelTx(db, { providerAlias, id, type = "llm" }) {
   bumpModelGenerationTx(db, providerAlias, id);
 }
 
+// True when any custom record (any type) exists for (alias, id).
+export function hasAnyCustomModelTx(db, providerAlias, id) {
+  const prefix = `${providerAlias}|${id}|`;
+  const row = db.get(
+    `SELECT key FROM kv WHERE scope = 'customModels' AND substr(key, 1, ?) = ? LIMIT 1`,
+    [prefix.length, prefix],
+  );
+  return !!row;
+}
+
 // True when a custom record with the same id but a DIFFERENT type still
 // exists (custom identity is (alias, id, type)). Prefix match via substr
 // equality — ids may contain LIKE wildcards (%/_).

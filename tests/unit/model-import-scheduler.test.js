@@ -213,6 +213,58 @@ describe("runAutoImportForProvider (import flow)", () => {
     expect(await db.getSuspects(alias)).toEqual({});
     expect(await db.getRemovedModels(alias)).toEqual([]);
   });
+
+  it("suspicious run still clears stale suspects for imported models (no new writes)", async () => {
+    const db = await import("@/lib/db/index.js");
+    const alias = `auto-susp-stale-${Date.now()}`;
+    const yesterday = new Date(Date.now() - 24 * 3600_000).toISOString();
+    await db.setSuspects(alias, {
+      "g1": { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday, source: "import", generation: 0 },
+    });
+    const ids = ["b1", "b2", "b3", "b4", "b5", "g1"];
+    await runAutoImportForProvider("opencode", rule, baseDeps({
+      listImportCandidates: async () => ({
+        storageAlias: alias,
+        candidates: ids.map((id) => ({ id, kind: "llm", name: id })),
+      }),
+      runImport: async () => ({
+        imported: ["g1"],
+        failed: ids.slice(0, 5).map((id) => ({ id, verdict: "remove", reasonCode: "model_not_found", status: 404, accounts: [] })),
+      }),
+    }));
+    // Suspicious blocks NEW suspects/tombstones, but the imported model's
+    // stale suspect (intervening success) must still be cleared.
+    expect(await db.getSuspects(alias)).toEqual({});
+    expect(await db.getRemovedModels(alias)).toEqual([]);
+    await db.setSuspects(alias, {});
+  });
+
+  it("generation moved during probes → no confirmation, stale suspect cleared", async () => {
+    const db = await import("@/lib/db/index.js");
+    const alias = `auto-genmove-${Date.now()}`;
+    const yesterday = new Date(Date.now() - 24 * 3600_000).toISOString();
+    await db.setSuspects(alias, {
+      "bad-1": { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday, source: "import", generation: 0 },
+    });
+    await runAutoImportForProvider("opencode", rule, baseDeps({
+      listImportCandidates: async () => ({
+        storageAlias: alias,
+        candidates: [{ id: "bad-1", kind: "llm", name: "Bad" }],
+      }),
+      runImport: async () => {
+        // Intervening manual edit during the probe window bumps the generation.
+        await db.addCustomModel({ providerAlias: alias, id: "bad-1", type: "llm" });
+        await db.deleteCustomModel({ providerAlias: alias, id: "bad-1", type: "llm" });
+        return {
+          imported: [],
+          failed: [{ id: "bad-1", verdict: "remove", reasonCode: "model_not_found", status: 404, accounts: [] }],
+        };
+      },
+    }));
+    expect(await db.getSuspects(alias)).toEqual({});
+    expect(await db.getRemovedModels(alias)).toEqual([]);
+    await db.setSuspects(alias, {});
+  });
 });
 
 // ---------------------------------------------------------------------------

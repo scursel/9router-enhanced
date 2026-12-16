@@ -420,6 +420,64 @@ describe("audit round: suspect merge, source separation, generation binding", ()
   });
 });
 
+describe("stale-suspect invalidation on abort paths", () => {
+  const yesterday = () => new Date(new Date(2026, 11, 16, 10, 0, 0).getTime() - 24 * 3600_000).toISOString();
+  const seedSuspect = (id) => db.setSuspects(ALIAS, {
+    [id]: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday(), source: "sweep", generation: 0 },
+  });
+
+  it("daily: day-2 ok then breaker abort clears the day-1 suspect; day-3 candidate cannot confirm", async () => {
+    const d1run = makeDeps({
+      models: manualModels(["d1", "x1"]),
+      probeImpl: (a) => (a.modelId === "d1" ? verdictRemove() : verdictOk()),
+    });
+    await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps: d1run.deps });
+    expect(Object.keys(await db.getSuspects(ALIAS))).toEqual(["d1"]);
+
+    const d2run = makeDeps({
+      models: manualModels(["d1", "a1", "a2", "a3"]),
+      probeImpl: (a) => (a.modelId === "d1" ? verdictOk() : verdictNoneAccount()),
+    });
+    d2run.state.nowMs = new Date(2026, 11, 17, 10, 0, 0).getTime();
+    const r2 = await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps: d2run.deps });
+    expect(r2.status).toBe("aborted");
+    // Intervening success must invalidate the suspect even though the run aborted.
+    expect(await db.getSuspects(ALIAS)).toEqual({});
+
+    const d3run = makeDeps({
+      models: manualModels(["d1", "x1"]),
+      probeImpl: (a) => (a.modelId === "d1" ? verdictRemove() : verdictOk()),
+    });
+    d3run.state.nowMs = new Date(2026, 11, 18, 10, 0, 0).getTime();
+    const r3 = await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps: d3run.deps });
+    expect(r3.removed).toEqual([]);
+    expect(await db.getDisabledByProvider(ALIAS)).not.toContain("d1");
+  });
+
+  it("daily: suspicious-ratio abort clears ok-evidenced suspects", async () => {
+    await seedSuspect("s1");
+    const { state, deps } = makeDeps({
+      models: manualModels(["s1", "c1", "c2", "c3", "c4", "c5"]),
+      probeImpl: (a) => (a.modelId === "s1" ? verdictOk() : verdictRemove()),
+    });
+    const r = await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps });
+    expect(r.status).toBe("suspicious");
+    expect(state.applyCalls).toHaveLength(0);
+    expect((await db.getSuspects(ALIAS)).s1).toBeUndefined();
+  });
+
+  it("manual: pass-1 breaker abort after an ok clears the stale suspect", async () => {
+    await seedSuspect("m1");
+    const { deps } = makeDeps({
+      models: manualModels(["m1", "a1", "a2", "a3"]),
+      probeImpl: (a) => (a.modelId === "m1" ? verdictOk() : verdictNoneAccount()),
+    });
+    const r = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
+    expect(r.status).toBe("aborted");
+    expect((await db.getSuspects(ALIAS)).m1).toBeUndefined();
+  });
+});
+
 describe("deny-by-default e2e: audit repros through two passes never reach apply", () => {
   // Probe double that runs the REAL classifier on the re-audit
   // reproductions and maps category -> verdict exactly like
