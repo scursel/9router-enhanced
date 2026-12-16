@@ -91,13 +91,14 @@ describe("probe context basics", () => {
     expect(isProbeContext()).toBe(false);
   });
 
-  it("recordProbeUpstreamError is a no-op outside a context; last write wins inside", async () => {
+  it("recordProbeUpstreamError is a no-op outside a context; merges inside, first status kept as rawStatus", async () => {
     recordProbeUpstreamError({ status: 500, code: "x", message: "ignored" });
     const { upstreamError } = await runInProbeContext(async () => {
       recordProbeUpstreamError({ status: 404, code: "model_not_found", message: "m1" });
       recordProbeUpstreamError({ status: 400, code: "other", message: "m2" });
     });
-    expect(upstreamError).toEqual({ status: 400, code: "other", type: null, statusField: null, reasons: [], message: "m2" });
+    expect(upstreamError).toMatchObject({ status: 400, rawStatus: 404, code: "other", type: null, statusField: null, reasons: [], message: "m2" });
+    expect(upstreamError.statuses).toEqual(expect.arrayContaining([404, 400]));
     const clean = await runInProbeContext(async () => "ok");
     expect(clean.upstreamError).toBeNull();
   });
@@ -113,7 +114,8 @@ describe("parseUpstreamError raw capture", () => {
       );
       expect(parsed.statusCode).toBe(400);
     });
-    expect(upstreamError).toEqual({ status: 400, code: "model_not_found", type: null, statusField: null, reasons: [], message: "m" });
+    expect(upstreamError).toMatchObject({ status: 400, rawStatus: 400, code: "model_not_found", type: null, statusField: null, reasons: [], message: "m" });
+    expect(upstreamError.rawBody).toContain('"model_not_found"');
   });
 
   it("captures code, type, status string and details[].reason separately (never collapsed)", async () => {
@@ -138,7 +140,7 @@ describe("parseUpstreamError raw capture", () => {
     });
   });
 
-  it("Google shape: numeric code ignored (strings only), status + reason captured", async () => {
+  it("Google shape: numeric code captured as its string form, status + reason captured", async () => {
     const { upstreamError } = await runInProbeContext(async () => {
       await parseUpstreamError(jsonResponse(403, {
         error: {
@@ -149,7 +151,7 @@ describe("parseUpstreamError raw capture", () => {
         },
       }));
     });
-    expect(upstreamError?.code).toBeNull();
+    expect(upstreamError?.code).toBe("403");
     expect(upstreamError?.statusField).toBe("PERMISSION_DENIED");
     expect(upstreamError?.reasons).toEqual(["rateLimitExceeded"]);
   });
@@ -171,6 +173,38 @@ describe("parseUpstreamError raw capture", () => {
       jsonResponse(400, { error: { code: "model_not_found", message: "m" } }),
     );
     expect(parsed).toMatchObject({ statusCode: 400, message: "m" });
+  });
+
+  it("captures the ENTIRE raw body (nested metadata.raw, siblings) in memory only", async () => {
+    const body = JSON.stringify({
+      error: {
+        code: "model_not_found",
+        message: "Model alpha not found",
+        metadata: { raw: { error: { code: "insufficient_quota" } } },
+        details: [{ reason: "RESOURCE_EXHAUSTED" }],
+      },
+    });
+    const { upstreamError } = await runInProbeContext(async () => {
+      await parseUpstreamError(new Response(body, { status: 400, headers: { "content-type": "application/json" } }));
+    });
+    expect(upstreamError.rawBody).toBe(body);
+    expect(upstreamError.code).toBe("model_not_found");
+  });
+
+  it("CommandCode numeric code 429: raw HTTP status kept apart from executor-parsed status", async () => {
+    const executor = new CommandCodeExecutor();
+    const { upstreamError } = await runInProbeContext(async () => {
+      await parseUpstreamError(
+        jsonResponse(400, { error: { code: 429, type: "model_not_found", message: "x" } }),
+        executor,
+      );
+    });
+    expect(upstreamError.rawStatus).toBe(400);
+    expect(upstreamError.parsedStatus).toBe(429);
+    expect(upstreamError.statuses).toEqual(expect.arrayContaining([400, 429]));
+    expect(upstreamError.code).toBe("429");
+    expect(upstreamError.type).toBe("model_not_found");
+    expect(upstreamError.rawBody).toContain("429");
   });
 
   it("malformed upstream body with a sentinel never reaches console.* in probe mode", async () => {

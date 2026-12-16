@@ -69,8 +69,11 @@ export async function parseUpstreamError(response, executor = null) {
   // (code, type, status string, details[].reason) from the raw JSON first
   // so executor parseError overrides (which may drop fields) cannot lose
   // veto evidence — the deny-by-default classifier vetoes on any field.
-  // In-memory only (probeContext); a no-op outside a probe context.
-  // Strings only.
+  // The ENTIRE raw body text is captured too (in memory only): nested
+  // vetoes (metadata.raw, deeper details, numeric codes under any key)
+  // survive even when no picker below knows their path. Numeric code
+  // values are kept in their string form so a body `code: 429` vetoes
+  // exactly like a string "429".
   let jsonCode = null;
   let jsonType = null;
   let jsonStatusField = null;
@@ -81,7 +84,10 @@ export async function parseUpstreamError(response, executor = null) {
   if (parsedJson && typeof parsedJson === "object") {
     const errObj = (parsedJson.error && typeof parsedJson.error === "object") ? parsedJson.error : null;
     const pickStr = (...vals) => {
-      for (const v of vals) if (typeof v === "string" && v !== "") return v;
+      for (const v of vals) {
+        if (typeof v === "string" && v !== "") return v;
+        if (Number.isFinite(v)) return String(v);
+      }
       return null;
     };
     jsonCode = pickStr(errObj?.code, parsedJson.code);
@@ -106,6 +112,7 @@ export async function parseUpstreamError(response, executor = null) {
     statusField: jsonStatusField,
     reasons: jsonReasons,
     message: jsonMessage ?? bodyText,
+    rawBody: bodyText,
   });
 
   // Let executor-specific parser extract provider-specific fields (e.g. codex resetsAtMs)
@@ -113,16 +120,28 @@ export async function parseUpstreamError(response, executor = null) {
     try {
       const parsed = executor.parseError(response, bodyText);
       if (parsed && typeof parsed === "object") {
-        if (typeof parsed.code === "string" || typeof parsed.type === "string" || typeof parsed.statusField === "string") {
-          // Merge semantics in probeContext: fields absent here keep the
-          // values captured from the raw body above (vetoes survive).
+        // Merge semantics in probeContext: fields absent here keep the
+        // values captured from the raw body above (vetoes survive).
+        // The executor-synthesized status goes to parsedStatus — it must
+        // never overwrite the raw HTTP status (rawStatus), and the
+        // classifier vetoes on both. Recorded whenever the parser returns
+        // anything usable, even a bare {status, message} (CommandCode maps
+        // the body's numeric code into status that way).
+        if (
+          Number.isFinite(parsed.status)
+          || typeof parsed.code === "string"
+          || typeof parsed.type === "string"
+          || typeof parsed.statusField === "string"
+        ) {
           recordProbeUpstreamError({
-            status: parsed.status || response.status,
+            parsedStatus: Number.isFinite(parsed.status) ? parsed.status : response.status,
             code: typeof parsed.code === "string" ? parsed.code : null,
             type: typeof parsed.type === "string" ? parsed.type : null,
             statusField: typeof parsed.statusField === "string" ? parsed.statusField : null,
             reasons: Array.isArray(parsed.reasons) ? parsed.reasons : [],
-            message: typeof parsed.message === "string" ? parsed.message : (jsonMessage ?? ""),
+            // Prefer the message extracted from the raw JSON: some parsers
+            // fall back to the whole body text, which must not replace it.
+            message: jsonMessage ?? (typeof parsed.message === "string" ? parsed.message : ""),
           });
         }
         const msg = parsed.message || DEFAULT_ERROR_MESSAGES[response.status] || `Upstream error: ${response.status}`;
