@@ -1,15 +1,22 @@
-// Daily model-health sweep core (replaces the old import-only auto-import):
-// for each enabled per-provider health rule, runs the Task 9 sweep in daily
-// mode under the persisted provider lease — candidates become suspects and
-// only confirmations from an earlier local day are applied. The global
-// switch is settings.autoModelHealth.enabled (src/lib/modelHealth/rules.js).
+// Daily auto-import: for each enabled import rule, list candidates, filter
+// them, and import the new ones (probing first when the rule asks). Models
+// whose probe verdict is remove/disable become suspects (source "import");
+// the same verdict on a later local day confirms to a tombstone. All
+// failures surface as allowlisted errorCodes — never raw error text.
 import { randomUUID } from "node:crypto";
-import { listHealthRules, getHealthSettings, saveHealthSettings } from "@/lib/modelHealth/rules.js";
-import { runModelHealthSweep } from "@/lib/modelHealth/sweep.js";
-import { acquireProviderLease, releaseProviderLease } from "@/lib/db/index.js";
-import { LEASE_TTL_MS } from "@/lib/modelHealth/constants.js";
+import { listImportRules } from "./rules.js";
+import { listImportCandidates, resolveStorageAlias } from "./candidates.js";
+import { applyImportFilters } from "@/shared/utils/importProviderModels.js";
+import { runImport } from "./runImport.js";
+import { hasUsableAccount } from "@/sse/services/auth.js";
+import {
+  getSettings, updateSettings, getAdapter,
+  acquireProviderLease, renewProviderLease, releaseProviderLease,
+  getSuspectsTx, setSuspectsTx, addRemovedModelsTx, isLeaseHeldTx,
+} from "@/lib/db/index.js";
+import { LEASE_TTL_MS, SUSPICIOUS_RATIO, SUSPICIOUS_MIN_TESTED } from "@/lib/modelHealth/constants.js";
 
-// Pure: does cfg (settings.autoModelHealth) call for a run right now?
+// Pure: does cfg (settings.autoModelImport) call for a run right now?
 // `now`'s LOCAL calendar day is what "already ran today" is measured against,
 // matching the hour also being read in local time.
 const DEFAULT_AUTO_IMPORT_HOUR = 4;
@@ -33,39 +40,131 @@ export function isAutoImportDue(cfg, now = new Date()) {
   return !sameLocalDay;
 }
 
+function isEarlierLocalDay(iso, nowMs) {
+  const a = new Date(iso);
+  const b = new Date(nowMs);
+  const dayA = new Date(a.getFullYear(), a.getMonth(), a.getDate()).getTime();
+  const dayB = new Date(b.getFullYear(), b.getMonth(), b.getDate()).getTime();
+  return dayA < dayB;
+}
+
 /**
- * Sweep one provider in daily mode under its persisted lease. Never throws —
- * failures are captured as a status code (never raw error text).
- * @param {string} providerId
- * @param {{ enabled?: boolean }} rule
- * @param {object} [deps]
+ * Import new models for one provider under the import-auto lease.
+ * @returns {Promise<{ providerId: string, imported?: string[], failed?: Array, skipped?: string, errorCode?: string }>}
  */
 export async function runAutoImportForProvider(providerId, rule, deps = {}) {
-  const sweep = deps.runModelHealthSweep || runModelHealthSweep;
+  const hasUsable = deps.hasUsableAccount || hasUsableAccount;
   const acquireLease = deps.acquireProviderLease || acquireProviderLease;
+  const renewLease = deps.renewProviderLease || renewProviderLease;
   const releaseLease = deps.releaseProviderLease || releaseProviderLease;
+  const listCandidates = deps.listImportCandidates || listImportCandidates;
+  const doImport = deps.runImport || runImport;
+  const now = deps.now || (() => Date.now());
 
-  const owner = `health-daily:${randomUUID()}`;
+  if (!(await hasUsable(providerId))) {
+    return { providerId, skipped: "no_accounts" };
+  }
+
+  const owner = `import-auto:${randomUUID()}`;
   let acquired = false;
   try {
     acquired = await acquireLease(providerId, owner, LEASE_TTL_MS);
   } catch {
-    return { providerId, status: "error" };
+    return { providerId, errorCode: "import_failed" };
   }
-  if (!acquired) return { providerId, status: "busy" };
+  if (!acquired) return { providerId, skipped: "busy" };
 
   try {
-    const result = await sweep({ providerId, mode: "daily", leaseOwner: owner });
+    let listing;
+    try {
+      listing = await listCandidates(providerId, { fetchImpl: deps.fetchImpl });
+    } catch {
+      console.log(`[modelImport] auto-import candidates failed for ${providerId} (candidates_failed)`);
+      return { providerId, errorCode: "candidates_failed" };
+    }
+    const storageAlias = listing.storageAlias || resolveStorageAlias(providerId);
+    const filtered = applyImportFilters(listing.candidates || [], rule?.filters || {});
+
+    let leaseLost = false;
+    let result;
+    try {
+      result = await doImport({
+        providerId,
+        storageAlias,
+        models: filtered,
+        testFirst: rule?.testFirst === true,
+        concurrency: 1,
+        deps: {
+          probe: deps.probeModelAllAccounts,
+          onEachModel: async () => {
+            const ok = await renewLease(providerId, owner, LEASE_TTL_MS).catch(() => false);
+            if (!ok) leaseLost = true;
+            return ok;
+          },
+        },
+      });
+    } catch {
+      console.log(`[modelImport] auto-import failed for ${providerId} (import_failed)`);
+      return { providerId, errorCode: "import_failed" };
+    }
+
+    // Suspects + confirmations, written in one lease-checked transaction.
+    const verdictFailures = (result.failed || []).filter((f) => f.verdict === "remove" || f.verdict === "disable");
+    const testedCount = filtered.length;
+    const suspicious = testedCount >= SUSPICIOUS_MIN_TESTED
+      && verdictFailures.length / Math.max(testedCount, 1) > SUSPICIOUS_RATIO;
+
+    if (!suspicious && (verdictFailures.length > 0 || (result.failed || []).some((f) => f.verdict !== "remove" && f.verdict !== "disable") || (result.imported || []).length > 0)) {
+      const nowMs = now();
+      const kindById = new Map(filtered.map((m) => [m.id, m.kind || "llm"]));
+      const adapter = await getAdapter();
+      adapter.transaction(() => {
+        if (!isLeaseHeldTx(adapter, providerId, owner)) {
+          leaseLost = true;
+          return;
+        }
+        const suspects = { ...getSuspectsTx(adapter, storageAlias) };
+        const tombstones = [];
+        for (const f of result.failed || []) {
+          if (f.verdict === "remove" || f.verdict === "disable") {
+            const existing = suspects[f.id];
+            const confirmed = existing
+              && existing.verdict === f.verdict
+              && isEarlierLocalDay(existing.firstSeenAt, nowMs);
+            if (confirmed) {
+              tombstones.push({
+                id: f.id,
+                type: kindById.get(f.id) || "llm",
+                reason: f.verdict === "remove" ? "discontinued" : "not_in_plan",
+              });
+              delete suspects[f.id];
+            } else {
+              suspects[f.id] = {
+                verdict: f.verdict,
+                reasonCode: f.reasonCode,
+                firstSeenAt: existing?.verdict === f.verdict && existing.firstSeenAt
+                  ? existing.firstSeenAt
+                  : new Date(nowMs).toISOString(),
+                source: "import",
+              };
+            }
+          } else {
+            delete suspects[f.id];
+          }
+        }
+        for (const id of result.imported || []) delete suspects[id];
+        if (tombstones.length > 0) addRemovedModelsTx(adapter, storageAlias, tombstones);
+        setSuspectsTx(adapter, storageAlias, suspects);
+      });
+    }
+
+    if (leaseLost) return { providerId, errorCode: "lease_lost" };
     return {
       providerId,
-      status: result?.status || "error",
-      removed: result?.removed?.length || 0,
-      disabled: result?.disabled?.length || 0,
-      suspects: result?.suspects?.length || 0,
+      imported: result.imported,
+      failed: result.failed,
+      ...(suspicious ? { suspicious: true } : {}),
     };
-  } catch {
-    console.log(`[modelHealth] daily sweep failed for ${providerId} (error)`);
-    return { providerId, status: "error" };
   } finally {
     try { await releaseLease(providerId, owner); } catch { /* best-effort */ }
   }
@@ -76,9 +175,9 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
 let running = false;
 
 /**
- * Run every enabled health rule sequentially, then persist the outcome into
- * the health settings. Never throws: a sweep-level failure is returned as
- * `{ busy: false, error: "sweep_failed" }` (code only, no raw text).
+ * Run every enabled import rule sequentially, then persist the outcome into
+ * settings.autoModelImport. Never throws: a sweep-level failure is returned
+ * as `{ busy: false, errorCode: "import_failed" }` (code only).
  * @param {object} [deps]
  */
 export async function runAllAutoImports(deps = {}) {
@@ -86,16 +185,14 @@ export async function runAllAutoImports(deps = {}) {
   running = true;
 
   try {
-    const listRules = deps.listHealthRules || listHealthRules;
-    const loadSettings = deps.getHealthSettings || getHealthSettings;
-    const saveSettings = deps.saveHealthSettings || saveHealthSettings;
+    const loadSettings = deps.getSettings || getSettings;
+    const saveSettings = deps.updateSettings || updateSettings;
+    const listRules = deps.listImportRules || listImportRules;
     const runForProvider = deps.runAutoImportForProvider || runAutoImportForProvider;
 
     const at = new Date().toISOString();
     const settings = await loadSettings();
-    if (settings?.enabled !== true) {
-      return { busy: false, at, providers: [] };
-    }
+    const cfg = settings?.autoModelImport || {};
 
     const rules = await listRules();
     const providers = [];
@@ -107,16 +204,19 @@ export async function runAllAutoImports(deps = {}) {
     // A sweep where every provider errored didn't really "run" — leave
     // lastRunAt alone so the next tick retries today. Still persist
     // lastResult so the settings card can show the outcome.
-    const allProvidersErrored = providers.length > 0 && providers.every((p) => p?.status === "error");
+    const allProvidersErrored = providers.length > 0 && providers.every((p) => p?.errorCode);
     await saveSettings({
-      lastRunAt: allProvidersErrored ? settings.lastRunAt ?? null : at,
-      lastResult: { at, providers },
+      autoModelImport: {
+        ...cfg,
+        lastRunAt: allProvidersErrored ? cfg.lastRunAt ?? null : at,
+        lastResult: { at, providers },
+      },
     });
 
     return { busy: false, at, providers };
   } catch {
-    console.log("[modelHealth] daily sweep failed (sweep_failed)");
-    return { busy: false, error: "sweep_failed" };
+    console.log("[modelImport] auto-import failed (import_failed)");
+    return { busy: false, errorCode: "import_failed" };
   } finally {
     running = false;
   }

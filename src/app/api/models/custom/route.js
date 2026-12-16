@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCustomModels, addCustomModel, deleteCustomModel } from "@/models";
-import { clearRemovedModels } from "@/lib/db/index.js";
+import { addRemovedModels, clearRemovedModels } from "@/lib/db/index.js";
 import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
 import { CAPACITY_META, isSttTransport } from "@/shared/constants/models";
 
@@ -92,7 +92,9 @@ export async function DELETE(request) {
     if (!providerAlias || !id) {
       return NextResponse.json({ error: "providerAlias and id required" }, { status: 400 });
     }
-    await clearRemovedModels(providerAlias, [id]);
+    // User deletion tombstones the model so auto-import never resurrects
+    // it; an explicit re-add (POST) or import still resurrects manually.
+    await addRemovedModels(providerAlias, [{ id, type, reason: "user" }]);
     await deleteCustomModel({ providerAlias, id, type });
     return NextResponse.json({ success: true });
   } catch (error) {

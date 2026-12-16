@@ -335,7 +335,7 @@ describe("POST lease and resurrection clearing", () => {
     expect(releaseProviderLease).not.toHaveBeenCalled();
   });
 
-  it("acquires health-manual lease, clears tombstones + suspects for imported ids, releases at stream end", async () => {
+  it("acquires import-manual lease, clears tombstones + suspects for imported ids, releases at stream end", async () => {
     getSuspects.mockResolvedValue({
       m1: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
       keep: { verdict: "disable", reasonCode: "not_in_plan", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
@@ -346,7 +346,7 @@ describe("POST lease and resurrection clearing", () => {
     );
     expect(res.status).toBe(200);
     await readNdjson(res);
-    expect(acquireProviderLease).toHaveBeenCalledWith(KNOWN_PROVIDER, expect.stringMatching(/^health-manual:/), expect.any(Number));
+    expect(acquireProviderLease).toHaveBeenCalledWith(KNOWN_PROVIDER, expect.stringMatching(/^import-manual:/), expect.any(Number));
     expect(clearRemovedModels).toHaveBeenCalledWith("alias-openrouter", ["m1", "m2"]);
     expect(setSuspects).toHaveBeenCalledWith("alias-openrouter", {
       keep: { verdict: "disable", reasonCode: "not_in_plan", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },

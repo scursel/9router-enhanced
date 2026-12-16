@@ -1,6 +1,6 @@
 // Task 13 — manual resurrection clears tombstones.
-// POST/DELETE /api/models/disabled, DELETE /api/models/custom and
-// POST /api/combos/remove-model clear the model's tombstone (user intent
+// POST/DELETE /api/models/disabled and POST /api/combos/remove-model
+// clear the model's tombstone (user intent
 // overrides the sweep). Clearing happens before the route's own action.
 
 import fs from "node:fs";
@@ -75,12 +75,14 @@ describe("manual resurrection clears tombstones", () => {
     expect(await db.getDisabledByProvider(ALIAS)).not.toContain("m1");
   });
 
-  it("DELETE /api/models/custom clears the tombstone and deletes the record", async () => {
+  it("DELETE /api/models/custom deletes the record and adds a user tombstone", async () => {
     await db.addCustomModel({ providerAlias: ALIAS, id: "m1", type: "llm" });
-    await tombstone("m1");
     const res = await customHandlers.DELETE(req("DELETE", `http://x/api/models/custom?providerAlias=${ALIAS}&id=m1&type=llm`));
     expect(res.status).toBe(200);
-    expect(await db.getRemovedModels(ALIAS)).toEqual([]);
+    const removed = await db.getRemovedModels(ALIAS);
+    expect(removed).toHaveLength(1);
+    expect(removed[0].id).toBe("m1");
+    expect(removed[0].reason).toBe("user");
     expect(await db.getCustomModels()).toEqual([]);
   });
 

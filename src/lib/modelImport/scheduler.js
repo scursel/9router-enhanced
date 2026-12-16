@@ -4,7 +4,7 @@
 // day, at/after the configured hour). Fail-open: any tick error is logged
 // and swallowed, never thrown, so a bad provider or a DB hiccup can't kill
 // the timer.
-import { getHealthSettings } from "@/lib/modelHealth/rules.js";
+import { getSettings } from "@/lib/db/index.js";
 import { isAutoImportDue, runAllAutoImports } from "./autoImport.js";
 
 let started = false;
@@ -23,7 +23,8 @@ function isNonServerProcess() {
 
 async function tick() {
   try {
-    const cfg = await getHealthSettings();
+    const settings = await getSettings();
+    const cfg = settings.autoModelImport || {};
     if (isAutoImportDue(cfg, new Date())) {
       await runAllAutoImports();
     }

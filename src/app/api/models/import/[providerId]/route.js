@@ -84,7 +84,7 @@ export async function POST(request, { params }) {
 
   // Manual import holds the provider lease (shared with the health sweep):
   // a sweep applies nothing while an import is writing, and vice versa.
-  const leaseOwner = `health-manual:${randomUUID()}`;
+  const leaseOwner = `import-manual:${randomUUID()}`;
   const acquired = await acquireProviderLease(providerId, leaseOwner, LEASE_TTL_MS);
   if (!acquired) {
     return NextResponse.json({ error: "busy" }, { status: 409 });
@@ -128,7 +128,7 @@ export async function POST(request, { params }) {
       };
 
       try {
-        await runImport({ storageAlias, models, testFirst, forceKind, signal: request.signal, onEvent: emit });
+        await runImport({ providerId, storageAlias, models, testFirst, forceKind, signal: request.signal, onEvent: emit });
       } catch {
         emit({ type: "error", error: "import_failed" });
       } finally {

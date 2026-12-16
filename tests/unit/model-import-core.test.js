@@ -369,18 +369,24 @@ describe("listImportCandidates", () => {
 // runImport.js
 // ---------------------------------------------------------------------------
 describe("runImport", () => {
-  it("without testFirst, imports all models sequentially without pinging", async () => {
+  const probeOk = async () => ({
+    verdict: "ok", reasonCode: null, status: 200,
+    accounts: [{ connectionId: "a1", ok: true, status: 200 }],
+  });
+
+  it("without testFirst, imports all models sequentially without probing", async () => {
     const addModel = vi.fn(async () => true);
-    const ping = vi.fn();
+    const probe = vi.fn(probeOk);
 
     const result = await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
       models: [{ id: "m1", kind: "llm", name: "M1" }, { id: "m2", kind: "llm", name: "M2" }],
       testFirst: false,
-      deps: { ping, addModel },
+      deps: { probe, addModel },
     });
 
-    expect(ping).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
     expect(addModel).toHaveBeenCalledTimes(2);
     expect(result.imported).toEqual(["m1", "m2"]);
     expect(result.failed).toEqual([]);
@@ -389,38 +395,44 @@ describe("runImport", () => {
   it("dedupes models by id", async () => {
     const addModel = vi.fn(async () => true);
     const result = await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
       models: [{ id: "m1", kind: "llm", name: "M1" }, { id: "m1", kind: "llm", name: "dup" }],
       testFirst: false,
-      deps: { ping: vi.fn(), addModel },
+      deps: { probe: vi.fn(probeOk), addModel },
     });
     expect(addModel).toHaveBeenCalledTimes(1);
     expect(result.imported).toEqual(["m1"]);
   });
 
-  it("reports addModel failure without testFirst", async () => {
+  it("reports addModel failure without testFirst (no raw message)", async () => {
     const addModel = vi.fn(async ({ id }) => {
-      if (id === "bad") throw new Error("insert failed");
+      if (id === "bad") throw new Error("insert failed SECRET");
       return true;
     });
     const result = await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
       models: [{ id: "good", kind: "llm", name: "Good" }, { id: "bad", kind: "llm", name: "Bad" }],
       testFirst: false,
-      deps: { ping: vi.fn(), addModel },
+      deps: { probe: vi.fn(probeOk), addModel },
     });
     expect(result.imported).toEqual(["good"]);
-    expect(result.failed).toEqual([{ id: "bad", error: "insert failed" }]);
+    expect(result.failed).toEqual([
+      { id: "bad", verdict: "none", reasonCode: "unknown", status: null, accounts: [] },
+    ]);
+    expect(JSON.stringify(result)).not.toContain("SECRET");
   });
 
-  it("with testFirst, only imports models that ping ok", async () => {
+  it("with testFirst, only imports models whose probe verdict is ok", async () => {
     const addModel = vi.fn(async () => true);
-    const ping = vi.fn(async (model) => {
-      if (model.endsWith("bad")) return { ok: false, status: 500, error: "nope" };
-      return { ok: true, status: 200, kind: "llm", latencyMs: 12 };
-    });
+    const probe = vi.fn(async ({ modelId }) =>
+      modelId === "bad"
+        ? { verdict: "remove", reasonCode: "model_not_found", status: 404, accounts: [{ connectionId: "a1", ok: false, reasonCode: "model_not_found", status: 404 }] }
+        : probeOk());
 
     const result = await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
       models: [
         { id: "good1", kind: "llm", name: "Good1" },
@@ -428,26 +440,29 @@ describe("runImport", () => {
         { id: "good2", kind: "llm", name: "Good2" },
       ],
       testFirst: true,
-      deps: { ping, addModel },
+      deps: { probe, addModel },
     });
 
     expect(result.imported.sort()).toEqual(["good1", "good2"]);
-    expect(result.failed).toEqual([{ id: "bad", error: "nope" }]);
+    expect(result.failed).toEqual([
+      { id: "bad", verdict: "remove", reasonCode: "model_not_found", status: 404, accounts: [{ connectionId: "a1", ok: false, reasonCode: "model_not_found", status: 404 }] },
+    ]);
     expect(addModel).toHaveBeenCalledTimes(2);
+    expect(probe).toHaveBeenCalledWith(expect.objectContaining({ providerId: "opencode", modelId: "bad", kind: "llm" }));
   });
 
-  it("pings the first model alone as a warm-up before the rest start", async () => {
+  it("probes the first model alone as a warm-up before the rest start", async () => {
     const order = [];
     const addModel = vi.fn(async () => true);
-    const ping = vi.fn(async (model) => {
-      order.push(`start:${model}`);
-      // Yield so concurrent calls would interleave here if they were running.
+    const probe = vi.fn(async ({ modelId }) => {
+      order.push(`start:${modelId}`);
       await new Promise((r) => setTimeout(r, 5));
-      order.push(`end:${model}`);
-      return { ok: true, status: 200, kind: "llm" };
+      order.push(`end:${modelId}`);
+      return probeOk();
     });
 
     await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
       models: [
         { id: "first", kind: "llm", name: "First" },
@@ -455,53 +470,51 @@ describe("runImport", () => {
         { id: "third", kind: "llm", name: "Third" },
       ],
       testFirst: true,
-      deps: { ping, addModel },
+      deps: { probe, addModel },
     });
 
-    // The warm-up ping for "first" must fully complete (start+end) before any
-    // other ping starts.
-    const firstEndIndex = order.indexOf("end:oc/first");
-    const secondStartIndex = order.indexOf("start:oc/second");
-    const thirdStartIndex = order.indexOf("start:oc/third");
+    const firstEndIndex = order.indexOf("end:first");
     expect(firstEndIndex).toBeGreaterThanOrEqual(0);
-    expect(secondStartIndex).toBeGreaterThan(firstEndIndex);
-    expect(thirdStartIndex).toBeGreaterThan(firstEndIndex);
+    expect(order.indexOf("start:second")).toBeGreaterThan(firstEndIndex);
+    expect(order.indexOf("start:third")).toBeGreaterThan(firstEndIndex);
   });
 
   it("respects the concurrency bound for the pool after warm-up", async () => {
     let inFlight = 0;
     let maxInFlight = 0;
     const addModel = vi.fn(async () => true);
-    const ping = vi.fn(async () => {
+    const probe = vi.fn(async () => {
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
       await new Promise((r) => setTimeout(r, 10));
       inFlight -= 1;
-      return { ok: true, status: 200, kind: "llm" };
+      return probeOk();
     });
 
     const models = Array.from({ length: 9 }, (_, i) => ({ id: `m${i}`, kind: "llm", name: `M${i}` }));
     await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
       models,
       testFirst: true,
       concurrency: 3,
-      deps: { ping, addModel },
+      deps: { probe, addModel },
     });
 
     expect(maxInFlight).toBeLessThanOrEqual(3);
     expect(maxInFlight).toBeGreaterThan(1);
   });
 
-  it("uses the ping result's kind, falling back to the model's declared kind", async () => {
+  it("stores the model's declared kind as the type (probe carries no kind)", async () => {
     const addModel = vi.fn(async () => true);
-    const ping = vi.fn(async () => ({ ok: true, status: 200, kind: "embedding" }));
+    const probe = vi.fn(probeOk);
 
     await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
-      models: [{ id: "m1", kind: "llm", name: "M1" }],
+      models: [{ id: "m1", kind: "embedding", name: "M1" }],
       testFirst: true,
-      deps: { ping, addModel },
+      deps: { probe, addModel },
     });
 
     expect(addModel).toHaveBeenCalledWith(
@@ -509,27 +522,31 @@ describe("runImport", () => {
     );
   });
 
-  it("reports a ping throw as a failure with the thrown message", async () => {
+  it("reports a probe throw as failed without the thrown message", async () => {
     const addModel = vi.fn(async () => true);
-    const ping = vi.fn(async () => {
-      throw new Error("network exploded");
+    const probe = vi.fn(async () => {
+      throw new Error("network exploded SECRET");
     });
 
     const result = await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
       models: [{ id: "m1", kind: "llm", name: "M1" }],
       testFirst: true,
-      deps: { ping, addModel },
+      deps: { probe, addModel },
     });
 
     expect(result.imported).toEqual([]);
-    expect(result.failed).toEqual([{ id: "m1", error: "network exploded" }]);
+    expect(result.failed).toEqual([
+      { id: "m1", verdict: "none", reasonCode: "unknown", status: null, accounts: [] },
+    ]);
+    expect(JSON.stringify(result)).not.toContain("SECRET");
     expect(addModel).not.toHaveBeenCalled();
   });
 
   it("emits lifecycle events and swallows onEvent exceptions", async () => {
     const addModel = vi.fn(async () => true);
-    const ping = vi.fn(async () => ({ ok: true, status: 200, kind: "llm", latencyMs: 3 }));
+    const probe = vi.fn(probeOk);
     const events = [];
     const onEvent = vi.fn((event) => {
       events.push(event);
@@ -537,11 +554,12 @@ describe("runImport", () => {
     });
 
     const result = await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
       models: [{ id: "m1", kind: "llm", name: "M1" }],
       testFirst: true,
       onEvent,
-      deps: { ping, addModel },
+      deps: { probe, addModel },
     });
 
     expect(result.imported).toEqual(["m1"]);
@@ -557,64 +575,55 @@ describe("runImport", () => {
     expect(IMPORT_TEST_CONCURRENCY).toBe(4);
   });
 
-  it("forceKind overrides the stored type regardless of the model's own kind or the ping result's kind", async () => {
+  it("forceKind overrides the stored type in both paths", async () => {
     const addModel = vi.fn(async () => true);
-    const ping = vi.fn(async () => ({ ok: true, status: 200, kind: "embedding" }));
+    const probe = vi.fn(probeOk);
 
     await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
-      models: [{ id: "m1", kind: "llm", name: "M1" }],
+      models: [{ id: "m1", kind: "embedding", name: "M1" }],
       testFirst: true,
       forceKind: "llm",
-      deps: { ping, addModel },
+      deps: { probe, addModel },
     });
-
-    expect(addModel).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "m1", type: "llm" }),
-    );
-  });
-
-  it("forceKind also applies without testFirst", async () => {
-    const addModel = vi.fn(async () => true);
+    expect(addModel).toHaveBeenCalledWith(expect.objectContaining({ id: "m1", type: "llm" }));
 
     await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
       models: [{ id: "m1", kind: "image", name: "M1" }],
       testFirst: false,
       forceKind: "llm",
-      deps: { ping: vi.fn(), addModel },
+      deps: { probe, addModel },
     });
-
-    expect(addModel).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "m1", type: "llm" }),
-    );
+    expect(addModel).toHaveBeenCalledWith(expect.objectContaining({ id: "m1", type: "llm" }));
   });
 
   it("stops starting new models once the signal is aborted, but still emits done (testFirst)", async () => {
     const controller = new AbortController();
     const addModel = vi.fn(async () => true);
     let calls = 0;
-    const ping = vi.fn(async () => {
+    const probe = vi.fn(async () => {
       calls += 1;
-      // Abort right after the warm-up ping (for m0) so nothing else starts.
       if (calls === 1) controller.abort();
-      return { ok: true, status: 200, kind: "llm" };
+      return probeOk();
     });
 
     const models = Array.from({ length: 5 }, (_, i) => ({ id: `m${i}`, kind: "llm", name: `M${i}` }));
     const events = [];
     const result = await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
       models,
       testFirst: true,
       concurrency: 1,
       signal: controller.signal,
       onEvent: (e) => events.push(e),
-      deps: { ping, addModel },
+      deps: { probe, addModel },
     });
 
-    // Only the warm-up model (m0) is pinged — nothing else starts after abort.
-    expect(ping).toHaveBeenCalledTimes(1);
+    expect(probe).toHaveBeenCalledTimes(1);
     expect(result.imported).toEqual(["m0"]);
     expect(events[events.length - 1].type).toBe("done");
   });
@@ -625,33 +634,35 @@ describe("runImport", () => {
     const addModel = vi.fn(async () => true);
 
     const result = await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
       models: [{ id: "m1", kind: "llm", name: "M1" }, { id: "m2", kind: "llm", name: "M2" }],
       testFirst: false,
       signal: controller.signal,
-      deps: { ping: vi.fn(), addModel },
+      deps: { probe: vi.fn(probeOk), addModel },
     });
 
     expect(addModel).not.toHaveBeenCalled();
     expect(result.imported).toEqual([]);
   });
 
-  it("with testFirst, fails tts models locally without pinging (ping.js has no tts probe)", async () => {
+  it("with testFirst, untestable kinds fail locally without probing", async () => {
     const addModel = vi.fn(async () => true);
-    const ping = vi.fn(async () => ({ ok: true, status: 200, kind: "llm" }));
+    const probe = vi.fn(probeOk);
 
     const result = await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
       models: [{ id: "voice-1", kind: "tts", name: "Voice 1" }],
       testFirst: true,
-      deps: { ping, addModel },
+      deps: { probe, addModel },
     });
 
-    expect(ping).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
     expect(addModel).not.toHaveBeenCalled();
     expect(result.imported).toEqual([]);
     expect(result.failed).toEqual([
-      { id: "voice-1", error: "Can't test TTS models — import with 'Test before import' off" },
+      { id: "voice-1", verdict: "none", reasonCode: "untestable_kind", status: null, accounts: [] },
     ]);
   });
 
@@ -659,14 +670,32 @@ describe("runImport", () => {
     const addModel = vi.fn(async () => true);
 
     const result = await runImport({
+      providerId: "opencode",
       storageAlias: "oc",
       models: [{ id: "voice-1", kind: "tts", name: "Voice 1" }],
       testFirst: false,
-      deps: { ping: vi.fn(), addModel },
+      deps: { probe: vi.fn(probeOk), addModel },
     });
 
     expect(result.imported).toEqual(["voice-1"]);
     expect(addModel).toHaveBeenCalledWith(expect.objectContaining({ id: "voice-1", type: "tts" }));
+  });
+
+  it("onEachModel returning false stops starting new models (lease-loss hook)", async () => {
+    const addModel = vi.fn(async () => true);
+    const onEachModel = vi.fn(async () => false);
+    const result = await runImport({
+      providerId: "opencode",
+      storageAlias: "oc",
+      models: [
+        { id: "m1", kind: "llm", name: "M1" },
+        { id: "m2", kind: "llm", name: "M2" },
+      ],
+      testFirst: false,
+      deps: { probe: vi.fn(probeOk), addModel, onEachModel },
+    });
+    expect(onEachModel).toHaveBeenCalledTimes(1);
+    expect(result.imported).toEqual(["m1"]);
   });
 });
 

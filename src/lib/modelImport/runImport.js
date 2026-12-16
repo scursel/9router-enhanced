@@ -1,10 +1,12 @@
-// Runs an import batch: optionally probes each model with a real upstream
-// call before writing it as a custom model, so a picked-but-broken model
-// never lands silently. Progress streams out through onEvent so a route can
-// forward it as SSE.
-import { pingModelWithFallback } from "@/app/api/models/test/ping.js";
+// Runs an import batch: optionally probes each model with the read-only
+// model-health probe (probeModelAllAccounts) before writing it as a custom
+// model, so a picked-but-broken model never lands silently — and its
+// verdict (remove/disable) feeds the auto-import suspect flow. Progress
+// streams out through onEvent so a route can forward it as NDJSON. Failure
+// entries are probe-shaped ({ id, verdict, reasonCode, status, accounts })
+// and never carry raw upstream text.
 import { addCustomModel, setModelMeta } from "@/lib/db/index.js";
-import { internalBaseUrl } from "./internal.js";
+import { probeModelAllAccounts } from "@/lib/modelHealth/probe.js";
 
 export const IMPORT_TEST_CONCURRENCY = 4;
 
@@ -21,6 +23,7 @@ function dedupeById(models) {
 }
 
 export async function runImport({
+  providerId,
   storageAlias,
   models,
   testFirst = false,
@@ -30,21 +33,32 @@ export async function runImport({
   forceKind = null,
   deps = {},
 }) {
-  const ping = deps.ping || pingModelWithFallback;
+  const probe = deps.probe || deps.probeModelAllAccounts || probeModelAllAccounts;
   const addModel = deps.addModel || addCustomModel;
   const saveMeta = deps.saveMeta || ((...args) => setModelMeta(...args));
-  const baseUrl = deps.baseUrl || internalBaseUrl();
+  const onEachModel = deps.onEachModel || null;
 
   const deduped = dedupeById(models);
   const imported = [];
   const failed = [];
-  const aborted = () => signal?.aborted === true;
+  let stopped = false;
+  const aborted = () => signal?.aborted === true || stopped;
 
   const emit = (event) => {
     try {
       onEvent(event);
     } catch {
       // onEvent is a progress hook — never let a listener error abort the import.
+    }
+  };
+
+  // Lease-renewal hook (auto-import): returning false stops the batch.
+  const afterModel = async () => {
+    if (!onEachModel) return;
+    try {
+      if ((await onEachModel()) === false) stopped = true;
+    } catch {
+      stopped = true;
     }
   };
 
@@ -68,54 +82,50 @@ export async function runImport({
         } catch { /* metadata is a nicety; the import itself succeeded */ }
       }
       emit({ type: "imported", id: model.id });
-    } catch (error) {
-      const message = error?.message || String(error);
-      failed.push({ id: model.id, error: message });
-      emit({ type: "failed", id: model.id, error: message });
+    } catch {
+      failed.push({ id: model.id, verdict: "none", reasonCode: "unknown", status: null, accounts: [] });
+      emit({ type: "failed", id: model.id, verdict: "none", reasonCode: "unknown", status: null });
     }
   };
 
-  // ping.js has no dedicated tts probe (it falls back to an llm chat call,
-  // which just burns a call and always fails for a tts-only model) — so a
-  // tts model can never pass testFirst honestly. Fail it locally instead of
-  // spending an upstream call whose result is meaningless.
   const testAndImportModel = async (model) => {
-    if (model.kind === "tts") {
-      const message = "Can't test TTS models — import with 'Test before import' off";
-      failed.push({ id: model.id, error: message });
-      emit({ type: "failed", id: model.id, error: message });
+    const kind = forceKind || model.kind || "llm";
+    if (kind !== "llm" && kind !== "embedding") {
+      failed.push({ id: model.id, verdict: "none", reasonCode: "untestable_kind", status: null, accounts: [] });
+      emit({ type: "failed", id: model.id, verdict: "none", reasonCode: "untestable_kind", status: null });
       return;
     }
 
     emit({ type: "testing", id: model.id });
-    let result;
+    let probeResult;
     try {
-      result = await ping(`${storageAlias}/${model.id}`, model.kind || "llm", baseUrl);
-    } catch (error) {
-      const message = error?.message || String(error);
-      failed.push({ id: model.id, error: message });
-      emit({ type: "failed", id: model.id, error: message });
+      probeResult = await probe({ providerId, modelId: model.id, kind, signal });
+    } catch {
+      failed.push({ id: model.id, verdict: "none", reasonCode: "unknown", status: null, accounts: [] });
+      emit({ type: "failed", id: model.id, verdict: "none", reasonCode: "unknown", status: null });
       return;
     }
 
-    emit({ type: "tested", id: model.id, ok: result.ok, error: result.error, latencyMs: result.latencyMs });
+    const verdict = probeResult?.verdict || "none";
+    const reasonCode = probeResult?.reasonCode ?? null;
+    const status = probeResult?.status ?? null;
+    emit({ type: "tested", id: model.id, ok: verdict === "ok", verdict, reasonCode, status });
 
-    if (!result.ok) {
-      const message = result.error || `HTTP ${result.status}`;
-      failed.push({ id: model.id, error: message });
-      emit({ type: "failed", id: model.id, error: message });
+    if (verdict !== "ok") {
+      failed.push({ id: model.id, verdict, reasonCode, status, accounts: probeResult?.accounts || [] });
+      emit({ type: "failed", id: model.id, verdict, reasonCode, status });
       return;
     }
 
-    await importModel(model, result.kind);
+    await importModel(model, kind);
   };
 
   if (testFirst) {
     if (deduped.length > 0 && !aborted()) {
-      // Warm-up: ping the first model alone first (token refresh etc. happens
-      // once, not once per concurrent worker), then run the rest through a
-      // bounded pool.
+      // Warm-up: probe the first model alone first (token refresh etc.
+      // happens once, not once per concurrent worker), then the rest.
       await testAndImportModel(deduped[0]);
+      await afterModel();
 
       const rest = deduped.slice(1);
       let cursor = 0;
@@ -125,6 +135,7 @@ export async function runImport({
           const model = rest[cursor];
           cursor += 1;
           await testAndImportModel(model);
+          await afterModel();
         }
       });
       await Promise.all(workers);
@@ -133,6 +144,7 @@ export async function runImport({
     for (const model of deduped) {
       if (aborted()) break;
       await importModel(model);
+      await afterModel();
     }
   }
 
