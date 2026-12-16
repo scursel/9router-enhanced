@@ -7,11 +7,11 @@ import { useNotificationStore } from "@/store/notificationStore";
 import { splitNdjsonLines, flushNdjsonBuffer } from "@/shared/utils/ndjson.js";
 
 const CONFIRM_MESSAGE =
-  "Each model is tested one at a time. Models proven discontinued are removed and models proven outside your plan are disabled. Anything only probably wrong is listed under \"Needs your review\" for you to decide. Quota, account and connection errors never change anything.";
+  "Each model is tested one at a time. A model is removed only when it fails as not found on every connection AND is absent from the provider's live model list on every connection (checked twice). Anything only probably wrong — including models that look outside your plan — is listed under \"Needs your review\" for you to decide; disabling is always your choice. Quota, account and connection errors never change anything.";
 
 const formatEntry = (entry) => {
   if (typeof entry === "string") return entry;
-  const parts = [entry.id];
+  const parts = [entry.type ? `${entry.id} (${entry.type})` : entry.id];
   if (entry.reasonCode) parts.push(entry.reasonCode);
   if (entry.status != null) parts.push(`HTTP ${entry.status}`);
   return parts.join(" · ");
@@ -87,6 +87,10 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
         body: JSON.stringify({ modelId: entry.id, type: entry.type || "llm", action }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json().catch(() => ({}));
+      if (Array.isArray(data?.revalidationDropped) && data.revalidationDropped.length > 0) {
+        notify.error(translate("That model changed since the sweep — nothing was applied for it. Please refresh and try again."));
+      }
       await onSweepDone?.();
       fetchRule();
     } catch {
@@ -272,7 +276,7 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
         {suspects.length > 0 && (
           <p className="text-[11px] text-text-muted">
             {translate("Suspect models (will be confirmed on the next daily run)")}:{" "}
-            {suspects.map((s) => s.id).join(", ")}
+            {suspects.map((s) => (s.type ? `${s.id} (${s.type})` : s.id)).join(", ")}
           </p>
         )}
         {reviewEntries.length > 0 && (
@@ -286,7 +290,7 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
               return (
                 <div key={key} className="flex flex-wrap items-center gap-1.5 rounded-md bg-surface-2 px-2 py-1.5">
                   <span className="min-w-0 flex-1 truncate text-[11px] text-text-main">
-                    {entry.id}
+                    {entry.type ? `${entry.id} (${entry.type})` : entry.id}
                     {entry.reasonCode ? ` · ${entry.reasonCode}` : ""}
                     {entry.status != null ? ` · HTTP ${entry.status}` : ""}
                   </span>
@@ -342,12 +346,20 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
               </div>
             )}
             {statusBanner()}
+            {result?.catalogSuspicious && (
+              <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20" role="status">
+                <p className="text-sm text-amber-700 dark:text-amber-400">
+                  {translate("The provider catalog looked incomplete — nothing was removed automatically. Candidates are listed under Needs your review.")}
+                </p>
+              </div>
+            )}
             {result && (
               <>
                 {summaryGroup(translate("Removed"), result.removed)}
                 {summaryGroup(translate("Disabled"), result.disabled)}
                 {summaryGroup(translate("Needs your review"), result.review)}
                 {summaryGroup(translate("Inconclusive"), result.inconclusive)}
+                {summaryGroup(translate("Not applied (changed since the test)"), result.revalidationDropped)}
                 {summaryGroup(translate("Untestable"), result.untestable)}
                 {summaryGroup(translate("Combos changed"), result.combosChanged)}
                 {summaryGroup(translate("Combos skipped (would be emptied)"), result.combosSkipped)}

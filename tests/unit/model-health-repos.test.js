@@ -184,3 +184,27 @@ describe("removeModelFromCombosTx skipIfEmptied", () => {
     expect((await db.getComboByName("solo2")).models).toEqual([]);
   });
 });
+
+describe("getAllReviewEntries across aliases", () => {
+  beforeEach(async () => {
+    await db.setReviewEntries("allrev-a", []);
+    await db.setReviewEntries("allrev-b", []);
+  });
+  it("flattens entries from every alias (manual-only providers included)", async () => {
+    await db.setReviewEntries("allrev-a", [
+      { id: "m1", type: "llm", reasonCode: "possibly_discontinued", status: 404, at: "2026-12-16T10:00:00.000Z" },
+    ]);
+    await db.setReviewEntries("allrev-b", [
+      { id: "m2", type: "embedding", reasonCode: "possibly_not_in_plan", status: 403, at: "2026-12-16T10:00:00.000Z" },
+      { id: "m3", type: "llm", reasonCode: "possibly_discontinued", status: 404, at: "2026-12-16T10:00:00.000Z" },
+    ]);
+    const all = await db.getAllReviewEntries();
+    const mine = all.filter((e) => ["m1", "m2", "m3"].includes(e.id));
+    expect(mine).toHaveLength(3);
+    expect(mine).toMatchObject([
+      { id: "m1" },
+      { id: "m2", type: "embedding" },
+      { id: "m3" },
+    ]);
+  });
+});

@@ -15,6 +15,7 @@ const COMPAT = read("../../src/app/(dashboard)/dashboard/providers/[id]/Compatib
 const PAGE = read("../../src/app/(dashboard)/dashboard/providers/[id]/page.js");
 const CARD = read("../../src/app/(dashboard)/dashboard/profile/AutoModelHealthCard.js");
 const SECTION = read("../../src/app/(dashboard)/dashboard/providers/[id]/ModelHealthSection.js");
+const AUTO_ROUTE = read("../../src/app/api/models/health/auto/route.js");
 
 describe("ImportModelsModal", () => {
   it("consumes reasonCode/status from probe events, never event.error text", () => {
@@ -83,5 +84,25 @@ describe("review UI (needs your review)", () => {
   it("profile card shows the pending-review count", () => {
     expect(CARD).toContain("reviewPending");
     expect(CARD).toContain("to review");
+  });
+});
+
+describe("catalog-rule UI contracts (audit round 4)", () => {
+  it("shows the model type next to the id (summary chips, review rows, suspects)", () => {
+    expect(SECTION).toContain("(${entry.type})");
+    expect(SECTION).toContain("s.type");
+  });
+
+  it("reports dropped actions (revalidation) in decisions and in the sweep summary", () => {
+    expect(SECTION).toContain("revalidationDropped");
+  });
+
+  it("surfaces a suspicious catalog instead of silently removing nothing", () => {
+    expect(SECTION).toContain("catalogSuspicious");
+  });
+
+  it("profile pending count spans every alias with review entries, not only ruled providers", () => {
+    expect(AUTO_ROUTE).toContain("getAllReviewEntries");
+    expect(AUTO_ROUTE).not.toContain("Object.keys(rules");
   });
 });

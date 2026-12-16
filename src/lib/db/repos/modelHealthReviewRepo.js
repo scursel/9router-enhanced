@@ -1,5 +1,6 @@
 import { getAdapter } from "../driver.js";
 import { kvGetTx, kvSetTx, kvDeleteTx } from "../helpers/kvStore.js";
+import { parseJson } from "../helpers/jsonCol.js";
 
 const SCOPE = "modelHealthReview";
 
@@ -41,6 +42,24 @@ export function setReviewEntriesTx(db, alias, entries) {
 export async function getReviewEntries(alias) {
   const db = await getAdapter();
   return getReviewEntriesTx(db, alias);
+}
+
+// Every pending entry across ALL aliases (including providers with no
+// saved daily rule — manual sweeps create entries too). Used for the
+// profile-card pending count.
+export async function getAllReviewEntries() {
+  const db = await getAdapter();
+  const rows = db.all(`SELECT value FROM kv WHERE scope = '${SCOPE}'`);
+  const out = [];
+  for (const row of rows || []) {
+    const parsed = parseJson(row?.value, []);
+    if (!Array.isArray(parsed)) continue;
+    for (const e of parsed) {
+      const normalized = normalizeEntry(e);
+      if (normalized) out.push(normalized);
+    }
+  }
+  return out;
 }
 
 export async function setReviewEntries(alias, entries) {

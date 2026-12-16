@@ -4,8 +4,7 @@ import {
 } from "@/lib/modelHealth/rules.js";
 import { runAllHealthSweeps } from "@/lib/modelHealth/daily.js";
 import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
-import { getReviewEntries } from "@/lib/db/index.js";
-import { resolveStorageAlias } from "@/lib/modelImport/candidates.js";
+import { getAllReviewEntries } from "@/lib/db/index.js";
 
 export const dynamic = "force-dynamic";
 
@@ -18,16 +17,12 @@ const forbidden = () => NextResponse.json({ error: "forbidden" }, { status: 403 
 export async function GET(request) {
   if (!(await requireDashboardAdmin(request))) return forbidden();
   const [settings, rules] = await Promise.all([getHealthSettings(), listHealthRules()]);
-  // Total pending review entries across ruled providers (fresh count for
-  // the profile card; null when it cannot be read).
+  // Total pending review entries across EVERY alias with entries —
+  // manual-only reviews count too, not just providers with saved
+  // daily rules (fresh count for the profile card; null when unreadable).
   let reviewPending = null;
   try {
-    let total = 0;
-    for (const providerId of Object.keys(rules || {})) {
-      const entries = await getReviewEntries(resolveStorageAlias(providerId));
-      total += (entries || []).length;
-    }
-    reviewPending = total;
+    reviewPending = (await getAllReviewEntries()).length;
   } catch { /* count stays null — card simply omits it */ }
   return NextResponse.json({ settings, rules, reviewPending });
 }

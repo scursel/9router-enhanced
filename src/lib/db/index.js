@@ -60,7 +60,7 @@ export {
   getSuspects, setSuspects, getSuspectsTx, setSuspectsTx,
 } from "./repos/modelHealthSuspectsRepo.js";
 export {
-  getReviewEntries, setReviewEntries, getReviewEntriesTx, setReviewEntriesTx,
+  getReviewEntries, setReviewEntries, getReviewEntriesTx, setReviewEntriesTx, getAllReviewEntries,
 } from "./repos/modelHealthReviewRepo.js";
 export {
   acquireProviderLease, renewProviderLease, releaseProviderLease, isLeaseHeldTx,
