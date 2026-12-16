@@ -89,7 +89,9 @@ export async function runImport({
   };
 
   const testAndImportModel = async (model) => {
-    const kind = forceKind || model.kind || "llm";
+    // Probe with the model's own kind; forceKind (compatible storage
+    // override) applies only to the stored type in importModel.
+    const kind = model.kind || "llm";
     if (kind !== "llm" && kind !== "embedding") {
       failed.push({ id: model.id, verdict: "none", reasonCode: "untestable_kind", status: null, accounts: [] });
       emit({ type: "failed", id: model.id, verdict: "none", reasonCode: "untestable_kind", status: null });

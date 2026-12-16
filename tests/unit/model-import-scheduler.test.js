@@ -179,7 +179,7 @@ describe("runAutoImportForProvider (import flow)", () => {
     const alias = `auto-confirm-${Date.now()}`;
     const yesterday = new Date(Date.now() - 24 * 3600_000).toISOString();
     await db.setSuspects(alias, {
-      "bad-1": { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday, source: "import" },
+      "bad-1": { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: yesterday, source: "import", generation: 0 },
     });
     await runAutoImportForProvider("opencode", rule, baseDeps({
       listImportCandidates: async () => ({
@@ -218,6 +218,120 @@ describe("runAutoImportForProvider (import flow)", () => {
 // ---------------------------------------------------------------------------
 // runAllAutoImports
 // ---------------------------------------------------------------------------
+describe("runAutoImportForProvider — restored main behaviours", () => {
+  const baseDeps = (over = {}) => ({
+    hasUsableAccount: async () => true,
+    listImportCandidates: async () => ({
+      storageAlias: "oc",
+      candidates: [
+        { id: "new-1", kind: "llm", name: "New", alreadyImported: false, removed: false },
+        { id: "old-1", kind: "llm", name: "Old", alreadyImported: true, removed: false },
+        { id: "gone-1", kind: "llm", name: "Gone", alreadyImported: false, removed: true },
+        { id: "dis-1", kind: "llm", name: "Dis", alreadyImported: false, removed: false },
+      ],
+    }),
+    runImport: async () => ({ imported: [], failed: [] }),
+    ...over,
+  });
+
+  it("forces onlyNew and excludes removed + disabled ids even when the saved rule says onlyNew:false", async () => {
+    const db = await import("@/lib/db/index.js");
+    await db.disableModels("oc", ["dis-1"]);
+    const runImport = vi.fn(async () => ({ imported: ["new-1"], failed: [] }));
+    await runAutoImportForProvider("opencode", { filters: { onlyNew: false }, testFirst: false }, baseDeps({ runImport }));
+    expect(runImport).toHaveBeenCalledTimes(1);
+    expect(runImport.mock.calls[0][0].models.map((m) => m.id)).toEqual(["new-1"]);
+  });
+
+  it("passes forceKind llm for compatible providers and none for registry providers", async () => {
+    const runImport = vi.fn(async () => ({ imported: [], failed: [] }));
+    await runAutoImportForProvider("openai-compatible-node", { filters: {}, testFirst: false }, baseDeps({
+      runImport,
+      listImportCandidates: async () => ({
+        storageAlias: "openai-compatible-node",
+        candidates: [{ id: "e1", kind: "embedding", name: "E", alreadyImported: false, removed: false }],
+      }),
+    }));
+    expect(runImport.mock.calls[0][0].forceKind).toBe("llm");
+
+    const runImport2 = vi.fn(async () => ({ imported: [], failed: [] }));
+    await runAutoImportForProvider("opencode", { filters: {}, testFirst: false }, baseDeps({ runImport: runImport2 }));
+    expect(runImport2.mock.calls[0][0].forceKind).toBeUndefined();
+  });
+
+  it("runAllAutoImports runs a real saveImportRule rule (no enabled field) and skips only explicit enabled:false", async () => {
+    const { saveImportRule } = await import("../../src/lib/modelImport/rules.js");
+    const db = await import("@/lib/db/index.js");
+    const stamp = Date.now();
+    const goodId = `realrule-${stamp}`;
+    const offId = `offrule-${stamp}`;
+    const saved = await saveImportRule(goodId, { filters: {}, testFirst: false });
+    expect(saved.enabled).toBeUndefined();
+    const settings = await db.getSettings();
+    await db.updateSettings({
+      autoModelImportRules: {
+        ...(settings.autoModelImportRules || {}),
+        [offId]: { filters: {}, testFirst: false, enabled: false },
+      },
+    });
+    const seen = [];
+    const result = await runAllAutoImports({
+      runAutoImportForProvider: async (providerId) => { seen.push(providerId); return { providerId, imported: [], failed: [] }; },
+    });
+    expect(seen).toContain(goodId);
+    expect(seen).not.toContain(offId);
+    expect(result.busy).toBe(false);
+    await db.deleteImportRule?.(goodId).catch(() => {});
+  });
+
+  it("untestable kinds do not dilute the suspicious ratio", async () => {
+    const db = await import("@/lib/db/index.js");
+    const alias = `auto-ratio-${Date.now()}`;
+    const ids = ["b1", "b2", "b3", "b4", "b5", "i1", "i2", "i3", "i4", "i5"];
+    await runAutoImportForProvider("opencode", { filters: {}, testFirst: true }, {
+      hasUsableAccount: async () => true,
+      listImportCandidates: async () => ({
+        storageAlias: alias,
+        candidates: ids.map((id) => ({ id, kind: id.startsWith("i") ? "image" : "llm", name: id, alreadyImported: false, removed: false })),
+      }),
+      runImport: async () => ({
+        imported: [],
+        failed: [
+          ...ids.slice(0, 5).map((id) => ({ id, verdict: "remove", reasonCode: "model_not_found", status: 404, accounts: [] })),
+          ...ids.slice(5).map((id) => ({ id, verdict: "none", reasonCode: "untestable_kind", status: null, accounts: [] })),
+        ],
+      }),
+    });
+    // 5 of 5 actually-probed models failed (50% of the 10 filtered rows):
+    // the ratio guard must suppress suspects.
+    expect(await db.getSuspects(alias)).toEqual({});
+    expect(await db.getRemovedModels(alias)).toEqual([]);
+  });
+});
+
+describe("runImport probe kind vs stored kind", () => {
+  it("probes with the model's own kind but stores forceKind", async () => {
+    const { runImport } = await import("../../src/lib/modelImport/runImport.js");
+    const probedKinds = [];
+    const stored = [];
+    await runImport({
+      providerId: "openai-compatible-node",
+      storageAlias: "openai-compatible-node",
+      models: [{ id: "emb-1", kind: "embedding", name: "Emb" }],
+      testFirst: true,
+      forceKind: "llm",
+      concurrency: 1,
+      deps: {
+        probe: async ({ kind }) => { probedKinds.push(kind); return { verdict: "ok", reasonCode: null, status: 200, accounts: [] }; },
+        addModel: async (m) => { stored.push(m); },
+        saveMeta: async () => {},
+      },
+    });
+    expect(probedKinds).toEqual(["embedding"]);
+    expect(stored[0].type).toBe("llm");
+  });
+});
+
 describe("runAllAutoImports (import flow)", () => {
   it("runs enabled rules only and persists lastRunAt/lastResult", async () => {
     const saved = [];

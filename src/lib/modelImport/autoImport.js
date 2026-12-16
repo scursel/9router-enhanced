@@ -13,7 +13,11 @@ import {
   getSettings, updateSettings, getAdapter,
   acquireProviderLease, renewProviderLease, releaseProviderLease,
   getSuspectsTx, setSuspectsTx, addRemovedModelsTx, isLeaseHeldTx,
+  getDisabledByProvider, getModelGenerationTx,
 } from "@/lib/db/index.js";
+import {
+  isOpenAICompatibleProvider, isAnthropicCompatibleProvider,
+} from "@/shared/constants/providers";
 import { LEASE_TTL_MS, SUSPICIOUS_RATIO, SUSPICIOUS_MIN_TESTED } from "@/lib/modelHealth/constants.js";
 import { isDailyRunDue } from "./dailyDue.js";
 
@@ -66,7 +70,24 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
       return { providerId, errorCode: "candidates_failed" };
     }
     const storageAlias = listing.storageAlias || resolveStorageAlias(providerId);
-    const filtered = applyImportFilters(listing.candidates || [], rule?.filters || {});
+    // Automatic runs always force onlyNew (main behaviour): a saved
+    // onlyNew:false must never resurrect already-imported or tombstoned
+    // models. Disabled ids are excluded independently for the same reason.
+    let filtered = applyImportFilters(listing.candidates || [], { ...(rule?.filters || {}), onlyNew: true });
+    let disabledIds;
+    try {
+      const loadDisabled = deps.getDisabledByProvider || getDisabledByProvider;
+      disabledIds = new Set(await loadDisabled(storageAlias));
+    } catch {
+      console.log(`[modelImport] auto-import disabled lookup failed for ${providerId} (import_failed)`);
+      return { providerId, errorCode: "import_failed" };
+    }
+    filtered = filtered.filter((c) => !disabledIds.has(c.id));
+    // Compatible-node providers always store imported models as "llm"
+    // (CompatibleModelsSection only displays llm rows). The probe itself
+    // still runs with the model's own kind; only the stored type is forced.
+    const forceKind = (isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId))
+      ? "llm" : undefined;
 
     let leaseLost = false;
     let result;
@@ -76,6 +97,7 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
         storageAlias,
         models: filtered,
         testFirst: rule?.testFirst === true,
+        ...(forceKind ? { forceKind } : {}),
         concurrency: 1,
         deps: {
           probe: deps.probeModelAllAccounts,
@@ -93,7 +115,10 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
 
     // Suspects + confirmations, written in one lease-checked transaction.
     const verdictFailures = (result.failed || []).filter((f) => f.verdict === "remove" || f.verdict === "disable");
-    const testedCount = filtered.length;
+    // Ratio denominator = models actually probed. Untestable kinds (never
+    // dispatched) and other unprobed rows must not dilute the guard.
+    const testedCount = (result.imported || []).length
+      + (result.failed || []).filter((f) => f.reasonCode !== "untestable_kind").length;
     const suspicious = testedCount >= SUSPICIOUS_MIN_TESTED
       && verdictFailures.length / Math.max(testedCount, 1) > SUSPICIOUS_RATIO;
 
@@ -111,8 +136,14 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
         for (const f of result.failed || []) {
           if (f.verdict === "remove" || f.verdict === "disable") {
             const existing = suspects[f.id];
+            // Confirmation binds to the same source and the same model
+            // generation: an intervening manual edit bumps the generation
+            // and restarts the two-day evidence chain.
+            const generation = getModelGenerationTx(adapter, storageAlias, f.id);
             const confirmed = existing
               && existing.verdict === f.verdict
+              && existing.source === "import"
+              && existing.generation === generation
               && isEarlierLocalDay(existing.firstSeenAt, nowMs);
             if (confirmed) {
               tombstones.push({
@@ -122,13 +153,14 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
               });
               delete suspects[f.id];
             } else {
+              const sameChain = existing?.verdict === f.verdict && existing?.source === "import"
+                && existing?.generation === generation && existing.firstSeenAt;
               suspects[f.id] = {
                 verdict: f.verdict,
                 reasonCode: f.reasonCode,
-                firstSeenAt: existing?.verdict === f.verdict && existing.firstSeenAt
-                  ? existing.firstSeenAt
-                  : new Date(nowMs).toISOString(),
+                firstSeenAt: sameChain ? existing.firstSeenAt : new Date(nowMs).toISOString(),
                 source: "import",
+                generation,
               };
             }
           } else {
@@ -174,15 +206,20 @@ export async function runAllAutoImports(deps = {}) {
     const runForProvider = deps.runAutoImportForProvider || runAutoImportForProvider;
 
     const at = new Date().toISOString();
-    const settings = await loadSettings();
-    const cfg = settings?.autoModelImport || {};
 
     const rules = await listRules();
     const providers = [];
     for (const [providerId, rule] of Object.entries(rules || {})) {
-      if (rule?.enabled !== true) continue;
+      // A saved rule means enrolled (main behaviour): saveImportRule never
+      // writes `enabled`. Skip only an explicit opt-out.
+      if (rule?.enabled === false) continue;
       providers.push(await runForProvider(providerId, rule, deps));
     }
+
+    // Re-read settings at save time: a long sweep must not resurrect a
+    // toggle the user switched off while it ran.
+    const settings = await loadSettings();
+    const cfg = settings?.autoModelImport || {};
 
     // A sweep where every provider errored didn't really "run" — leave
     // lastRunAt alone so the next tick retries today. Still persist
