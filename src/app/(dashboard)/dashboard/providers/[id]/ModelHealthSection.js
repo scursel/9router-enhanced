@@ -27,6 +27,7 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
   const [phase, setPhase] = useState("idle"); // idle | running | done
   const [total, setTotal] = useState(0);
   const [testedCount, setTestedCount] = useState(0);
+  const [confirmCount, setConfirmCount] = useState(0);
   const [current, setCurrent] = useState(null); // { id, pass }
   const [applying, setApplying] = useState(false);
   const [result, setResult] = useState(null);
@@ -81,7 +82,10 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
       } else if (event.type === "testing") {
         setCurrent({ id: event.id, pass: event.pass });
       } else if (event.type === "tested") {
-        setTestedCount((n) => n + 1);
+        // Counts are per pass: pass-2 confirmations must not push the
+        // pass-1 counter past the model total.
+        if (event.pass === 1) setTestedCount((n) => n + 1);
+        else setConfirmCount((n) => n + 1);
         setCurrent({ id: event.id, pass: event.pass });
       } else if (event.type === "applying") {
         setApplying(true);
@@ -98,6 +102,7 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
     setResult(null);
     setTotal(0);
     setTestedCount(0);
+    setConfirmCount(0);
     setCurrent(null);
     setApplying(false);
 
@@ -208,7 +213,9 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
       <span className="text-xs text-text-muted">
         {applying
           ? translate("Applying changes...")
-          : `${translate("Tested")} ${testedCount}/${total}`}
+          : current?.pass === 2
+            ? `${translate("Confirming")} ${confirmCount}`
+            : `${translate("Tested")} ${testedCount}/${total}`}
       </span>
       <Button variant="ghost" onClick={handleClose}>
         {translate("Cancel")}
@@ -269,7 +276,9 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
                   : translate("Starting...")}
             </p>
             <p className="text-xs text-text-muted">
-              {translate("Tested")} {testedCount}/{total}
+              {current?.pass === 2
+                ? `${translate("Confirming")} ${confirmCount}`
+                : `${translate("Tested")} ${testedCount}/${total}`}
             </p>
           </div>
         )}

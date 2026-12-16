@@ -10,7 +10,7 @@ import ModelMetaChips, { MODEL_CHIP_CLASS } from "./ModelMetaChips";
 import AddToComboButton from "./AddToComboButton";
 import DetectMetaButton from "./DetectMetaButton";
 
-function CompatibleModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias, onTest, testResult, isTesting, comboNames = [], selectable = false, selected = false, onToggleSelect, providerId, caps, combos, onComboChanged }) {
+function CompatibleModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias, onTest, testResult, isTesting, comboNames = [], selectable = false, selected = false, onToggleSelect, providerId, caps, combos, onComboChanged, disabled = false, onEnable }) {
   const testStatus = testResult?.status || null;
   const borderColor = testStatus === "ok"
     ? "border-green-500/40"
@@ -25,7 +25,7 @@ function CompatibleModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias,
     : undefined;
 
   return (
-    <div className={`flex items-center gap-3 p-3 rounded-lg border ${borderColor} hover:bg-sidebar/50`}>
+    <div className={`flex items-center gap-3 p-3 rounded-lg border ${borderColor} hover:bg-sidebar/50 ${disabled ? "opacity-60" : ""}`}>
       {selectable && (
         <input
           type="checkbox"
@@ -45,6 +45,11 @@ function CompatibleModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias,
         <div className="flex items-center gap-0.5">
           <AddToComboButton fullModel={fullModel} combos={combos} comboNames={comboNames} onChanged={onComboChanged} />
           <p className="min-w-0 break-all text-sm font-medium sm:truncate sm:break-normal">{modelId}</p>
+          {disabled && (
+            <span className="ml-1 shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-400">
+              {translate("Disabled")}
+            </span>
+          )}
         </div>
         {comboNames.length > 0 && (
           <span className={`${MODEL_CHIP_CLASS} mt-0.5 max-w-full border-primary/25 bg-primary/10 text-primary`} title={`${translate("Used in:")} ${comboNames.join(", ")}`}>
@@ -106,6 +111,16 @@ function CompatibleModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias,
           <p role="status" className="mt-1 break-words text-xs text-text-muted">{testResult.message}</p>
         )}
       </div>
+      {disabled && onEnable && (
+        <button
+          onClick={onEnable}
+          className="shrink-0 rounded px-2 py-1 text-xs font-medium text-primary hover:bg-primary/10"
+          title={translate("Enable")}
+          aria-label={`${translate("Enable")} ${modelId}`}
+        >
+          {translate("Enable")}
+        </button>
+      )}
       <button
         onClick={onDeleteAlias}
         className="p-1 hover:bg-red-50 rounded text-red-500"
@@ -118,7 +133,7 @@ function CompatibleModelRow({ modelId, fullModel, copied, onCopy, onDeleteAlias,
   );
 }
 
-export default function CompatibleModelsSection({ providerStorageAlias, providerDisplayAlias, modelAliases, customModels, copied, onCopy, onDeleteAlias, onAddCustomModel, onDeleteCustomModel, onBulkDeleteCustomModels, connections, isAnthropic, comboNamesFor, candidatesForModelId, onImportModels, providerId, getCaps, combos, onComboChanged }) {
+export default function CompatibleModelsSection({ providerStorageAlias, providerDisplayAlias, modelAliases, customModels, copied, onCopy, onDeleteAlias, onAddCustomModel, onDeleteCustomModel, onBulkDeleteCustomModels, connections, isAnthropic, comboNamesFor, candidatesForModelId, onImportModels, providerId, getCaps, combos, onComboChanged, disabledModelIds = [], onEnableModel }) {
   const [newModel, setNewModel] = useState("");
   const [adding, setAdding] = useState(false);
   const [testingModelId, setTestingModelId] = useState(null);
@@ -283,6 +298,8 @@ export default function CompatibleModelsSection({ providerStorageAlias, provider
               caps={getCaps?.(`${providerStorageAlias}/${id}`)}
               combos={combos}
               onComboChanged={onComboChanged}
+              disabled={disabledModelIds.includes(id)}
+              onEnable={onEnableModel ? () => onEnableModel(id) : undefined}
             />
           ))}
         </div>
@@ -314,4 +331,6 @@ CompatibleModelsSection.propTypes = {
   getCaps: PropTypes.func,
   combos: PropTypes.arrayOf(PropTypes.object),
   onComboChanged: PropTypes.func,
+  disabledModelIds: PropTypes.arrayOf(PropTypes.string),
+  onEnableModel: PropTypes.func,
 };

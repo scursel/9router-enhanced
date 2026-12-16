@@ -152,7 +152,7 @@ export default function ImportModelsModal({ isOpen, onClose, providerId, onImpor
   // just what's checked here — surface that gap so "N more" is never a
   // surprise import later.
   const additionalRuleMatches = useMemo(
-    () => filteredCandidates.filter((c) => !c.alreadyImported && !selected.has(c.id)).length,
+    () => filteredCandidates.filter((c) => (!c.alreadyImported || c.removed) && !selected.has(c.id)).length,
     [filteredCandidates, selected]
   );
 
@@ -184,7 +184,7 @@ export default function ImportModelsModal({ isOpen, onClose, providerId, onImpor
     setSelected((prev) => {
       const next = new Set(prev);
       for (const c of filteredCandidates) {
-        if (!c.alreadyImported) next.add(c.id);
+        if (!c.alreadyImported || c.removed) next.add(c.id);
       }
       return next;
     });
@@ -204,12 +204,13 @@ export default function ImportModelsModal({ isOpen, onClose, providerId, onImpor
           next[event.id] = { ...(next[event.id] || {}), status: "testing" };
         } else if (event.type === "tested" && !event.ok) {
           // Interim failure signal — the "failed" event that follows carries
-          // the same error, but set it here too in case it never arrives.
-          next[event.id] = { ...(next[event.id] || {}), status: "failed", error: event.error };
+          // the same code, but set it here too in case it never arrives.
+          // Probe events carry reasonCode + numeric status only (no raw text).
+          next[event.id] = { ...(next[event.id] || {}), status: "failed", reasonCode: event.reasonCode ?? null, httpStatus: event.status ?? null };
         } else if (event.type === "imported") {
           next[event.id] = { ...(next[event.id] || {}), status: "imported" };
         } else if (event.type === "failed") {
-          next[event.id] = { ...(next[event.id] || {}), status: "failed", error: event.error };
+          next[event.id] = { ...(next[event.id] || {}), status: "failed", reasonCode: event.reasonCode ?? null, httpStatus: event.status ?? null };
         }
       }
       return next;
@@ -524,13 +525,13 @@ export default function ImportModelsModal({ isOpen, onClose, providerId, onImpor
                   key={c.id}
                   className={cn(
                     "flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 rounded-lg border border-black/10 dark:border-white/10",
-                    c.alreadyImported ? "opacity-60" : "hover:bg-surface-2 cursor-pointer"
+                    c.alreadyImported && !c.removed ? "opacity-60" : "hover:bg-surface-2 cursor-pointer"
                   )}
                 >
                   <input
                     type="checkbox"
                     checked={selected.has(c.id)}
-                    disabled={c.alreadyImported}
+                    disabled={c.alreadyImported && !c.removed}
                     onChange={() => toggleSelected(c.id)}
                     className="size-4 shrink-0 rounded accent-brand-500 disabled:cursor-not-allowed"
                   />
@@ -603,8 +604,8 @@ export default function ImportModelsModal({ isOpen, onClose, providerId, onImpor
                   <StatusIcon status={p.status} />
                   <div className="flex-1 min-w-0">
                     <div className="font-mono text-xs text-text-main truncate">{m.id}</div>
-                    {p.status === "failed" && p.error && (
-                      <ErrorReason error={p.error} compact className="text-[11px]" />
+                    {p.status === "failed" && (p.reasonCode || p.httpStatus != null) && (
+                      <ErrorReason error={p.reasonCode} status={p.httpStatus} compact className="text-[11px]" />
                     )}
                   </div>
                 </div>

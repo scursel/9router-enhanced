@@ -80,13 +80,10 @@ export default function AutoModelHealthCard() {
     try {
       const res = await fetch("/api/models/health/auto", { method: "POST" });
       if (res.ok) {
-        const data = await res.json();
         notify.success(translate("Daily model test finished."));
-        setSettings((prev) => ({
-          ...prev,
-          lastRunAt: data.at,
-          lastResult: { at: data.at, providers: data.providers },
-        }));
+        // Re-read persisted settings: the server only advances lastRunAt
+        // when a provider actually applied something — never fabricate it.
+        await fetchSettings();
       } else {
         const data = await res.json().catch(() => ({}));
         const message = res.status === 409
@@ -121,6 +118,7 @@ export default function AutoModelHealthCard() {
 
   const lastRunAt = settings.lastRunAt ? new Date(settings.lastRunAt).toLocaleString() : null;
   const lastResult = settings.lastResult;
+  const lastResultAt = lastResult?.at ? new Date(lastResult.at).toLocaleString() : null;
   const enabledProviderIds = Object.entries(rules)
     .filter(([, rule]) => rule?.enabled === true)
     .map(([id]) => id);
@@ -177,10 +175,14 @@ export default function AutoModelHealthCard() {
           </div>
         )}
 
-        {lastRunAt && lastResult && (
+        {lastResult && (
           <div className="pt-4 border-t border-border">
             <p className="text-sm font-medium mb-2">
-              <span>{translate("Last run")}</span>: <span className="font-normal text-text-muted">{lastRunAt}</span>
+              {lastRunAt ? (
+                <><span>{translate("Last run")}</span>: <span className="font-normal text-text-muted">{lastRunAt}</span></>
+              ) : lastResultAt ? (
+                <><span>{translate("Last result")}</span>: <span className="font-normal text-text-muted">{lastResultAt}</span></>
+              ) : null}
             </p>
             <div className="space-y-2">
               {lastResult.providers && lastResult.providers.length > 0 ? (

@@ -1416,6 +1416,8 @@ export default function ProviderDetailPage() {
           onAddCustomModel={(modelId) => handleAddCustomModel(modelId, "llm", providerStorageAlias)}
           onDeleteCustomModel={(modelId) => handleDeleteCustomModel(modelId, "llm", providerStorageAlias)}
           onBulkDeleteCustomModels={handleBulkDeleteCompatibleModels}
+          disabledModelIds={disabledModelIds}
+          onEnableModel={handleEnableModel}
           connections={connections}
           isAnthropic={isAnthropicCompatible}
           comboNamesFor={comboNamesFor}

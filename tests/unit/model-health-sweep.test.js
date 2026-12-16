@@ -427,7 +427,7 @@ describe("listModelsToTest", () => {
     const { storageAlias, models } = await listModelsToTest("zed");
     expect(storageAlias).toBe("zd"); // zed's storage alias
     expect(models.find((m) => m.id === "live-only-1")).toBeUndefined();
-    expect(models.find((m) => m.id === "custom-wins-1")).toMatchObject({ source: "custom" });
+    expect(models.find((m) => m.id === "custom-wins-1")).toMatchObject({ source: "custom", shadowedSources: ["live"] });
     await db.enableModels("zd", ["live-only-1"]);
     const again = await listModelsToTest("zed");
     expect(again.models.find((m) => m.id === "live-only-1")).toMatchObject({ source: "live", kind: "llm" });

@@ -1,0 +1,61 @@
+// Audit round — dashboard UI contracts:
+// - ImportModelsModal consumes reasonCode/status (never raw event.error) and
+//   allows explicit restoration of removed+alreadyImported candidates.
+// - CompatibleModelsSection shows disabled state with per-model Enable.
+// - AutoModelHealthCard reads persisted settings after Run Now (no
+//   fictitious lastRunAt) and shows lastResult even when lastRunAt is null.
+// - ModelHealthSection counts progress per pass (pass 2 never exceeds total).
+
+import fs from "node:fs";
+import { describe, it, expect } from "vitest";
+
+const read = (rel) => fs.readFileSync(new URL(rel, import.meta.url), "utf8");
+const MODAL = read("../../src/app/(dashboard)/dashboard/providers/[id]/ImportModelsModal.js");
+const COMPAT = read("../../src/app/(dashboard)/dashboard/providers/[id]/CompatibleModelsSection.js");
+const PAGE = read("../../src/app/(dashboard)/dashboard/providers/[id]/page.js");
+const CARD = read("../../src/app/(dashboard)/dashboard/profile/AutoModelHealthCard.js");
+const SECTION = read("../../src/app/(dashboard)/dashboard/providers/[id]/ModelHealthSection.js");
+
+describe("ImportModelsModal", () => {
+  it("consumes reasonCode/status from probe events, never event.error text", () => {
+    expect(MODAL).toContain("event.reasonCode");
+    expect(MODAL).not.toContain("error: event.error");
+    expect(MODAL).toContain("status={p.httpStatus}");
+  });
+
+  it("removed candidates stay selectable for explicit restoration", () => {
+    expect(MODAL).toContain("c.alreadyImported && !c.removed");
+  });
+});
+
+describe("CompatibleModelsSection disabled state", () => {
+  it("receives disabled ids + enable callback and renders Enable controls", () => {
+    expect(COMPAT).toContain("disabledModelIds");
+    expect(COMPAT).toContain("onEnableModel");
+    expect(COMPAT).toContain('translate("Enable")');
+  });
+
+  it("provider page wires disabled ids + enable handler through", () => {
+    expect(PAGE).toContain("disabledModelIds={disabledModelIds}");
+    expect(PAGE).toContain("onEnableModel={handleEnableModel}");
+  });
+});
+
+describe("AutoModelHealthCard", () => {
+  it("Run Now re-reads persisted settings instead of fabricating lastRunAt", () => {
+    expect(CARD).not.toContain("lastRunAt: data.at");
+    expect(CARD).toContain("fetchSettings()");
+  });
+
+  it("result block renders from lastResult independently of lastRunAt", () => {
+    expect(CARD).toContain("lastResult && (");
+    expect(CARD).not.toContain("{lastRunAt && lastResult && (");
+  });
+});
+
+describe("ModelHealthSection per-pass counts", () => {
+  it("pass-2 tested events do not increment the pass-1 counter past total", () => {
+    expect(SECTION).toContain("confirmCount");
+    expect(SECTION).toMatch(/pass === 1/);
+  });
+});
