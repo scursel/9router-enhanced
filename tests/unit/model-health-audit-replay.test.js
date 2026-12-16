@@ -50,7 +50,7 @@ afterAll(() => {
 const ALPHA = "alpha";
 const WARM = "warm-ok";
 
-async function probeViaRealCapture({ providerId, httpStatus, body, executor = null }) {
+async function probeViaRealCapture({ providerId, httpStatus, body, executor = null, catalogAbsent = false }) {
   const text = typeof body === "string" ? body : JSON.stringify(body);
   const { upstreamError } = await runInProbeContext(async () => {
     await parseUpstreamError(
@@ -76,7 +76,7 @@ async function probeViaRealCapture({ providerId, httpStatus, body, executor = nu
     connectionId, ok: false, category: classified.category,
     reasonCode: classified.reasonCode, status: upstreamError?.rawStatus ?? httpStatus,
   });
-  const combined = combineAccountResults({ results: [perAccount("a1"), perAccount("a2")], vetoes: [] });
+  const combined = combineAccountResults({ results: [perAccount("a1"), perAccount("a2")], vetoes: [], catalogAbsent });
   return { classified, combined };
 }
 
@@ -101,6 +101,13 @@ function makeSweepDeps(fixture, combined) {
         return { verdict: "ok", reasonCode: null, status: 200, accounts: [{ connectionId: "a1", ok: true, status: 200 }] };
       }
       return combined;
+    },
+    fetchProviderCatalogs: async () => {
+      const ids = fixture.catalogAbsent ? new Set([WARM]) : new Set([WARM, ALPHA]);
+      return [
+        { connectionId: "a1", ok: true, ids },
+        { connectionId: "a2", ok: true, ids },
+      ];
     },
     applySweepActions: async (args) => {
       state.applyCalls.push(args);
@@ -168,12 +175,12 @@ const NEGATIVES = [
 ];
 
 const POSITIVES = [
-  { label: "openai 404 + code model_not_found, no catalog proof yet → review", providerId: "openai", httpStatus: 404, body: { error: { message: "The model `alpha` does not exist", type: "invalid_request_error", code: "model_not_found" } }, verdict: "review" },
-  { label: "codex 404 + code model_not_found, no catalog proof yet → review", providerId: "codex", httpStatus: 404, body: { error: { message: "The model alpha does not exist", type: "invalid_request_error", code: "model_not_found" } }, verdict: "review" },
-  { label: "commandcode structured model_deprecated, no catalog proof yet → review", providerId: "commandcode", httpStatus: 400, body: { error: { code: "model_deprecated", message: "Model alpha is deprecated" } }, verdict: "review", useCommandCodeExecutor: true },
-  { label: "anthropic 404 not_found_error, no catalog proof yet → review", providerId: "anthropic", httpStatus: 404, body: { type: "error", error: { type: "not_found_error", message: "model: alpha" } }, verdict: "review" },
+  { label: "openai 404 + code model_not_found + absent from all catalogs → remove", catalogAbsent: true, providerId: "openai", httpStatus: 404, body: { error: { message: "The model `alpha` does not exist", type: "invalid_request_error", code: "model_not_found" } }, verdict: "remove" },
+  { label: "codex 404 + code model_not_found + absent from all catalogs → remove", catalogAbsent: true, providerId: "codex", httpStatus: 404, body: { error: { message: "The model alpha does not exist", type: "invalid_request_error", code: "model_not_found" } }, verdict: "remove" },
+  { label: "commandcode structured model_deprecated + absent from all catalogs → remove", catalogAbsent: true, providerId: "commandcode", httpStatus: 400, body: { error: { code: "model_deprecated", message: "Model alpha is deprecated" } }, verdict: "remove", useCommandCodeExecutor: true },
+  { label: "anthropic 404 not_found_error + absent from all catalogs → remove", catalogAbsent: true, providerId: "anthropic", httpStatus: 404, body: { type: "error", error: { type: "not_found_error", message: "model: alpha" } }, verdict: "remove" },
   { label: "openai structured plan code (403) → review possibly_not_in_plan, NEVER disable", providerId: "openai", httpStatus: 403, body: { error: { message: "Model alpha is not available on your current plan", type: "invalid_request_error", code: "model_not_available_on_plan" } }, verdict: "review" },
-  { label: "github perfect model_not_found, no catalog proof yet → review, NOT remove", providerId: "github", httpStatus: 404, body: { error: { message: "The model alpha does not exist", code: "model_not_found" } }, verdict: "review" },
+  { label: "github perfect model_not_found + absent from all catalogs → remove", providerId: "github", httpStatus: 404, body: { error: { message: "The model alpha does not exist", code: "model_not_found" } }, verdict: "remove", catalogAbsent: true },
 ];
 
 async function runFixture(fixture) {
@@ -181,6 +188,7 @@ async function runFixture(fixture) {
   const executor = fixture.useCommandCodeExecutor ? new CommandCodeExecutor() : null;
   const { classified, combined } = await probeViaRealCapture({
     providerId: fixture.providerId, httpStatus: fixture.httpStatus, body, executor,
+    catalogAbsent: fixture.catalogAbsent === true,
   });
   const { state, deps } = makeSweepDeps(fixture, combined);
   const result = await runModelHealthSweep({ providerId: fixture.providerId, mode: "manual", deps });
@@ -209,7 +217,7 @@ describe("audit replay: negatives never reach apply with remove/disable", () => 
   }, 60_000);
 });
 
-describe("audit replay: clean positives without catalog proof go to review, never apply", () => {
+describe("audit replay: catalog-absent clean positives remove; anything else never applies", () => {
   it.each(POSITIVES)("$label", async (fixture) => {
     const { combined, result, state } = await runFixture(fixture);
     expect(combined.verdict).toBe(fixture.verdict);

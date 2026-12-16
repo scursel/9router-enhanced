@@ -587,7 +587,10 @@ describe("review verdicts, (id,type) conflicts, stale evidence on throw, abort-i
     expect(state.applyCalls[0].actions).toEqual([]);
     expect(result.removed).toEqual([]);
     expect(result.disabled).toEqual([]);
-    expect(result.inconclusive.map((e) => e.id)).toEqual(["dual", "dual"]);
+    // llm remove declines (sibling not confirmed); embedding disable
+    // evidence is recorded as a review suggestion, never applied.
+    expect(result.inconclusive.map((e) => e.id)).toEqual(["dual"]);
+    expect(result.review).toMatchObject([{ id: "dual", type: "embedding", reasonCode: "possibly_not_in_plan" }]);
     expect(await db.getDisabledByProvider(ALIAS)).toEqual([]);
   });
 
@@ -650,5 +653,76 @@ describe("review verdicts, (id,type) conflicts, stale evidence on throw, abort-i
     expect(day2.disabled).toEqual([]);
     expect(await db.getReviewEntries(ALIAS)).toMatchObject([{ id: "m1", reasonCode: "possibly_not_in_plan" }]);
     expect(await db.getSuspects(ALIAS)).toEqual({});
+  });
+});
+
+describe("catalog-absence rule: origin, sanity, both passes, plan verdicts", () => {
+  const verdictDisable = () => ({ verdict: "disable", reasonCode: "not_in_plan", status: 403, accounts: [{ connectionId: "a1", ok: false, reasonCode: "not_in_plan", status: 403 }] });
+
+  it("custom-origin remove candidate → review, never auto-removed", async () => {
+    const { state, deps } = makeDeps({
+      models: [
+        { id: "warm-ok", type: "llm", kind: "llm", source: "builtin" },
+        { id: "gone-custom", type: "llm", kind: "llm", source: "custom" },
+      ],
+      probeImpl: (args) => (args.modelId === "warm-ok" ? verdictOk() : verdictRemove()),
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
+    expect(result.status).toBe("applied");
+    expect(result.removed).toEqual([]);
+    expect(state.applyCalls.flatMap((c) => (c.actions || []).map((a) => a.id))).not.toContain("gone-custom");
+    expect(result.review).toMatchObject([{ id: "gone-custom", reasonCode: "possibly_discontinued" }]);
+    expect(await db.getDisabledByProvider(ALIAS)).not.toContain("gone-custom");
+  });
+
+  it("absence sanity: ≥5 absent candidates in one run → suspicious catalog, all to review", async () => {
+    const gone = ["gone-1", "gone-2", "gone-3", "gone-4", "gone-5"];
+    const fillers = ["ok-1", "ok-2", "ok-3", "ok-4", "ok-5", "ok-6"];
+    const { state, deps } = makeDeps({
+      models: manualModels(["warm-ok", ...gone, ...fillers]),
+      probeImpl: (args) => (gone.includes(args.modelId) ? verdictRemove() : verdictOk()),
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
+    expect(result.status).toBe("applied");
+    expect(result.removed).toEqual([]);
+    expect(result.review.map((r) => r.id).sort()).toEqual([...gone].sort());
+    expect(state.applyCalls.flatMap((c) => (c.actions || []).map((a) => a.id))).toEqual([]);
+    expect(await db.getDisabledByProvider(ALIAS)).toEqual([]);
+  });
+
+  it("catalog absence must hold on BOTH passes (pass-2 refetch sees the model back → review)", async () => {
+    let fetchCalls = 0;
+    const { state, deps } = makeDeps({
+      models: manualModels(["warm-ok", "alpha"]),
+      probeImpl: async (args) => {
+        if (args.modelId === "warm-ok") return verdictOk();
+        const { catalogAbsence } = await import("@/lib/modelHealth/catalog.js");
+        const absent = catalogAbsence(args.catalogs || [], ["a1"], ["alpha"]);
+        return absent ? verdictRemove() : { verdict: "review", reasonCode: "possibly_discontinued", status: 404, accounts: [{ connectionId: "a1", ok: false, reasonCode: "possibly_discontinued", status: 404 }] };
+      },
+      extraDeps: {
+        fetchProviderCatalogs: async () => {
+          fetchCalls += 1;
+          const ids = fetchCalls === 1 ? new Set(["warm-ok"]) : new Set(["warm-ok", "alpha"]);
+          return [{ connectionId: "a1", ok: true, ids }];
+        },
+      },
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
+    expect(fetchCalls).toBeGreaterThanOrEqual(2);
+    expect(result.removed).toEqual([]);
+    expect(state.applyCalls.flatMap((c) => (c.actions || []).map((a) => a.id))).not.toContain("alpha");
+    expect(result.review).toMatchObject([{ id: "alpha", reasonCode: "possibly_discontinued" }]);
+  });
+
+  it("a probe 'disable' verdict is recorded as review, never applied", async () => {
+    const { state, deps } = makeDeps({
+      models: manualModels(["warm-ok", "alpha"]),
+      probeImpl: (args) => (args.modelId === "warm-ok" ? verdictOk() : verdictDisable()),
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
+    expect(result.disabled).toEqual([]);
+    expect(state.applyCalls.flatMap((c) => (c.actions || []).map((a) => a.id))).not.toContain("alpha");
+    expect(result.review).toMatchObject([{ id: "alpha", reasonCode: "possibly_not_in_plan" }]);
   });
 });

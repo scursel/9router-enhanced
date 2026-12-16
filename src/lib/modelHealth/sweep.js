@@ -9,10 +9,13 @@
 // caller owns the provider lease (acquired before anything else); when no
 // leaseOwner is passed the sweep acquires and releases its own.
 //
-// Automatic remove/disable needs an allowlisted signature verdict from
-// every account (classifier + verdict layers) confirmed twice. Everything
-// "probably" off becomes a review entry (see review.js) — daily runs add
-// to that list but never act on it.
+// Automatic REMOVE needs, on every eligible account: a veto-clean
+// not-found probe failure AND absence from that account's freshly
+// fetched live catalog (catalog.js), confirmed twice (both passes
+// re-fetch the catalogs). Custom-origin models and suspicious-catalog
+// runs go to review instead. Disable is never automatic: plan-looking
+// evidence becomes a review entry (see review.js) — daily runs add to
+// that list but never act on it.
 //
 // Suspects and review entries are keyed by (id, type): an action or a
 // verdict for one type never suppresses, confirms or blocks the other,
@@ -32,12 +35,17 @@ import {
 import { probeModelAllAccounts } from "./probe.js";
 import { listModelsToTest, resolveStorageAlias } from "./models.js";
 import { applySweepActions } from "./apply.js";
+import { fetchProviderCatalogs as defaultFetchProviderCatalogs } from "./catalog.js";
+import { getModelsByProviderId } from "open-sse/config/providerModels.js";
 import {
   PROBE_DELAY_MS,
   CONFIRM_MIN_GAP_MS,
   ACCOUNT_STREAK_ABORT,
   SUSPICIOUS_RATIO,
   SUSPICIOUS_MIN_TESTED,
+  CATALOG_ABSENCE_MAX_COUNT,
+  CATALOG_ABSENCE_MAX_FRACTION,
+  CATALOG_ABSENCE_FRACTION_MIN_KNOWN,
   LEASE_TTL_MS,
 } from "./constants.js";
 
@@ -85,6 +93,7 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
   const releaseLease = deps.releaseProviderLease || releaseProviderLease;
   const loadSuspects = deps.getSuspects || getSuspects;
   const loadReviewEntries = deps.getReviewEntries || getReviewEntries;
+  const fetchCatalogs = deps.fetchProviderCatalogs || defaultFetchProviderCatalogs;
 
   let storageAlias = resolveStorageAlias(providerId);
   const result = {
@@ -102,6 +111,8 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
     combosChanged: [],
     combosSkipped: [],
     aliasesRemoved: [],
+    catalogSuspicious: false,
+    revalidationDropped: [],
   };
 
   const emit = (event) => {
@@ -124,6 +135,15 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
     ownLease = true;
   }
   const renew = async () => renewLease(providerId, owner, LEASE_TTL_MS);
+
+  // Fresh catalogs for this pass; any failure degrades to [] so the
+  // real probe can never assemble removal proof this pass.
+  const safeFetchCatalogs = async (modelHint) => {
+    try {
+      const out = await fetchCatalogs(providerId, { signal, modelId: modelHint || "" });
+      return Array.isArray(out) ? out : [];
+    } catch { return []; }
+  };
 
   // Latest probe evidence per (id,type) this run ("candidate" | "ok" |
   // "inconclusive" | "review"). On every abort/cancel/throw exit we
@@ -181,6 +201,11 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
 
     emit({ type: "start", total: models.length });
 
+    // Fresh live catalogs for pass 1 (refetched for pass 2 below):
+    // removal proof needs absence on every account in BOTH passes.
+    const firstTestable = models.find((m) => m.kind === "llm" || m.kind === "embedding");
+    let catalogs = firstTestable ? await safeFetchCatalogs(firstTestable.id) : [];
+
     const candidates = []; // { model, verdict, reasonCode, status, accounts }
     const reviewVerdicts = []; // { model, reasonCode, status }
     let tested = 0;
@@ -206,7 +231,7 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
 
       let probeResult;
       try {
-        probeResult = await probe({ providerId, modelId: model.id, kind: model.kind, signal });
+        probeResult = await probe({ providerId, modelId: model.id, kind: model.kind, signal, catalogs });
       } catch (e) {
         // A thrown probe still records evidence: this model gave no
         // candidate verdict today, so any day-1 suspect for it is stale.
@@ -231,9 +256,24 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
         result.ok.push(model.id);
         evidence.set(key, "ok");
         accountStreak = 0;
-      } else if (probeResult.verdict === "remove" || probeResult.verdict === "disable") {
+      } else if (probeResult.verdict === "remove" && model.source === "custom") {
+        // User-added custom models are never auto-removed (their origin
+        // is the user, not the provider catalog) — review only.
+        reviewVerdicts.push({ model, reasonCode: "possibly_discontinued", status: probeResult.status ?? null });
+        result.review.push({ id: model.id, type: model.type || "llm", reasonCode: "possibly_discontinued", status: probeResult.status ?? null });
+        evidence.set(key, "inconclusive");
+        accountStreak = 0;
+      } else if (probeResult.verdict === "remove") {
         candidates.push({ model, verdict: probeResult.verdict, reasonCode: probeResult.reasonCode, status: probeResult.status ?? null, accounts: probeResult.accounts || [] });
         evidence.set(key, "candidate");
+        accountStreak = 0;
+      } else if (probeResult.verdict === "disable") {
+        // Defensive: the real probe never emits "disable" anymore
+        // (plan evidence is review-grade). If one ever arrives, it is
+        // recorded for the user, never applied.
+        reviewVerdicts.push({ model, reasonCode: "possibly_not_in_plan", status: probeResult.status ?? null });
+        result.review.push({ id: model.id, type: model.type || "llm", reasonCode: "possibly_not_in_plan", status: probeResult.status ?? null });
+        evidence.set(key, "inconclusive");
         accountStreak = 0;
       } else if (probeResult.verdict === "review") {
         // Probably discontinued / probably not in plan, but not proven by
@@ -290,6 +330,37 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
     if (tested >= SUSPICIOUS_MIN_TESTED && usableCandidates.length / Math.max(tested, 1) > SUSPICIOUS_RATIO) {
       emit({ type: "aborted", reasonCode: "suspicious" });
       return abortFinish("suspicious");
+    }
+
+    // Catalog sanity: if the absence set would swallow a large share
+    // of the provider's known models, the fetched catalog itself is
+    // suspect (partial listing, wrong endpoint, outage). No automatic
+    // action this run — every candidate becomes a review entry.
+    {
+      const absenceIds = new Set(usableCandidates.map((c) => c.model.id));
+      if (absenceIds.size > 0) {
+        const knownIds = new Set(models.map((m) => m.id));
+        try {
+          for (const m of getModelsByProviderId(providerId)) {
+            if (m?.id) knownIds.add(m.id);
+          }
+        } catch { /* listing ids alone still bound the fraction */ }
+        const suspiciousCatalog = absenceIds.size >= CATALOG_ABSENCE_MAX_COUNT
+          || (knownIds.size >= CATALOG_ABSENCE_FRACTION_MIN_KNOWN
+            && absenceIds.size > CATALOG_ABSENCE_MAX_FRACTION * knownIds.size);
+        if (suspiciousCatalog) {
+          result.catalogSuspicious = true;
+          emit({ type: "catalog_suspicious", count: absenceIds.size });
+          for (const c of usableCandidates) {
+            reviewVerdicts.push({ model: c.model, reasonCode: "possibly_discontinued", status: c.status ?? null });
+            if (!result.review.some((r) => r.id === c.model.id && r.type === (c.model.type || "llm"))) {
+              result.review.push({ id: c.model.id, type: c.model.type || "llm", reasonCode: "possibly_discontinued", status: c.status ?? null });
+            }
+            evidence.set(keyOf(c.model.id, c.model.type), "inconclusive");
+          }
+          usableCandidates = [];
+        }
+      }
     }
 
     let confirmed = [];
@@ -352,6 +423,11 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
         }
       }
 
+      // Absence must hold on BOTH passes: refetch fresh catalogs now.
+      if (usableCandidates.length > 0) {
+        catalogs = await safeFetchCatalogs(usableCandidates[0].model.id);
+      }
+
       let pass2Probed = 0;
       let pass2AccountStreak = 0;
       for (const c of usableCandidates) {
@@ -362,7 +438,7 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
         if (signal?.aborted) return abortFinish("cancelled");
         let probeResult;
         try {
-          probeResult = await probe({ providerId, modelId: c.model.id, kind: c.model.kind, signal });
+          probeResult = await probe({ providerId, modelId: c.model.id, kind: c.model.kind, signal, catalogs });
         } catch (e) {
           evidence.set(key, "inconclusive");
           throw e;
@@ -395,10 +471,11 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
           // not identical, not applied.
           result.inconclusive.push({ id: c.model.id, reasonCode: probeResult.reasonCode, status: probeResult.status ?? null, accounts: probeResult.accounts || [] });
           evidence.set(key, "inconclusive");
-          if (probeResult.verdict === "review") {
-            reviewVerdicts.push({ model: c.model, reasonCode: probeResult.reasonCode, status: probeResult.status ?? null });
+          if (probeResult.verdict === "review" || probeResult.verdict === "disable") {
+            const reviewReason = probeResult.verdict === "disable" ? "possibly_not_in_plan" : probeResult.reasonCode;
+            reviewVerdicts.push({ model: c.model, reasonCode: reviewReason, status: probeResult.status ?? null });
             if (!result.review.some((r) => r.id === c.model.id && r.type === (c.model.type || "llm"))) {
-              result.review.push({ id: c.model.id, type: c.model.type || "llm", reasonCode: probeResult.reasonCode, status: probeResult.status ?? null });
+              result.review.push({ id: c.model.id, type: c.model.type || "llm", reasonCode: reviewReason, status: probeResult.status ?? null });
             }
           }
         }
@@ -451,6 +528,39 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
     // before apply still cancels — nothing from this sweep is committed.
     if (signal?.aborted) return abortFinish("cancelled");
 
+    // Type isolation (sweep side): id-wide effects (the disabled
+    // registry, alias deletion, combo pruning) are only safe when
+    // EVERY type of the id in the listing is confirmed for the same
+    // action. A sibling that passed, was inconclusive, or was
+    // untestable declines the whole id this run.
+    {
+      const typesById = new Map();
+      for (const m of models) {
+        const set = typesById.get(m.id) || new Set();
+        set.add(m.type || "llm");
+        typesById.set(m.id, set);
+      }
+      const confirmedById = new Map();
+      for (const c of confirmed) {
+        const entry = confirmedById.get(c.model.id) || { types: new Set(), verdicts: new Set() };
+        entry.types.add(c.model.type || "llm");
+        entry.verdicts.add(c.verdict);
+        confirmedById.set(c.model.id, entry);
+      }
+      const kept = [];
+      for (const c of confirmed) {
+        const allTypes = typesById.get(c.model.id);
+        const entry = confirmedById.get(c.model.id);
+        const complete = allTypes && [...allTypes].every((t) => entry.types.has(t)) && entry.verdicts.size === 1;
+        if (complete) kept.push(c);
+        else {
+          result.inconclusive.push({ id: c.model.id, type: c.model.type || "llm", reasonCode: "conflicting_verdicts", status: c.status ?? null, accounts: c.accounts || [] });
+          evidence.set(keyOf(c.model.id, c.model.type), "inconclusive");
+        }
+      }
+      confirmed = kept;
+    }
+
     emit({ type: "applying" });
     const actions = confirmed.map((c) => ({
       id: c.model.id,
@@ -483,11 +593,12 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
     if (applyResult.status === "lease_lost") return finish("lease_lost");
 
     return finish("applied", {
-      removed: (applyResult.removed || []).map((a) => ({ id: a.id, reasonCode: a.reasonCode, status: a.status ?? null, accounts: a.accounts || [] })),
-      disabled: (applyResult.disabled || []).map((a) => ({ id: a.id, reasonCode: a.reasonCode, status: a.status ?? null, accounts: a.accounts || [] })),
+      removed: (applyResult.removed || []).map((a) => ({ id: a.id, type: a.type || "llm", reasonCode: a.reasonCode, status: a.status ?? null, accounts: a.accounts || [] })),
+      disabled: (applyResult.disabled || []).map((a) => ({ id: a.id, type: a.type || "llm", reasonCode: a.reasonCode, status: a.status ?? null, accounts: a.accounts || [] })),
       combosChanged: applyResult.combosChanged || [],
       combosSkipped: applyResult.combosSkipped || [],
       aliasesRemoved: applyResult.aliasesRemoved || [],
+      revalidationDropped: applyResult.revalidationDropped || [],
     });
   } catch (e) {
     // Any thrown probe / listing failure still invalidates stale suspect
