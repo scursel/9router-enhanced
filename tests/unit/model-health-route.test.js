@@ -1,0 +1,221 @@
+// Task 10 Step 1 — requireDashboardAdmin + admin-only mutation routes.
+// The dashboardGuard lets ordinary API keys / the CLI token through /api/*;
+// sweep and import mutations additionally require a verified dashboard
+// session cookie (or the strict local no-login branch).
+
+import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
+
+const h = vi.hoisted(() => ({
+  settings: { requireLogin: true },
+  acquireOk: true,
+  acquired: [],
+  released: [],
+  sweepArgs: null,
+  sweepImpl: null,
+  rules: {},
+  healthSettings: { enabled: false, lastRunAt: null, lastResult: null },
+  saveRuleCalls: [],
+  saveSettingsCalls: [],
+}));
+
+vi.mock("@/lib/auth/dashboardSession.js", () => ({
+  verifyDashboardAuthToken: async (token) => token === "valid-admin-token",
+}));
+vi.mock("@/lib/db/index.js", () => ({
+  getSettings: async () => ({ ...h.settings }),
+  acquireProviderLease: async (providerId, owner) => {
+    h.acquired.push({ providerId, owner });
+    return h.acquireOk;
+  },
+  releaseProviderLease: async (providerId, owner) => {
+    h.released.push({ providerId, owner });
+  },
+  getRemovedModels: async () => [],
+  getSuspects: async () => ({}),
+}));
+vi.mock("@/lib/modelHealth/rules.js", () => ({
+  getHealthRule: async (providerId) => h.rules[providerId] ?? null,
+  saveHealthRule: async (providerId, { enabled }) => {
+    h.saveRuleCalls.push({ providerId, enabled });
+    const rule = { enabled: enabled === true, updatedAt: "2026-12-16T10:00:00.000Z" };
+    h.rules[providerId] = rule;
+    return rule;
+  },
+  getHealthSettings: async () => ({ ...h.healthSettings }),
+  saveHealthSettings: async (patch) => {
+    h.saveSettingsCalls.push(patch);
+    return { ...h.healthSettings, ...patch };
+  },
+}));
+vi.mock("@/lib/modelHealth/sweep.js", () => ({
+  runModelHealthSweep: async (args) => {
+    h.sweepArgs = args;
+    return h.sweepImpl(args);
+  },
+}));
+
+const { requireDashboardAdmin } = await import("@/lib/auth/requireDashboardAdmin.js");
+const health = await import("@/app/api/providers/[providerId]/health/route.js");
+
+const ADMIN = { cookie: "auth_token=valid-admin-token" };
+const LOCAL = { "x-9r-peer-token": "peer-secret", "x-9r-real-ip": "127.0.0.1" };
+const params = (providerId) => ({ params: Promise.resolve({ providerId }) });
+const req = (headers = {}, url = "http://localhost/api/models/health/cline", method = "POST") =>
+  new Request(url, { method, headers });
+
+// undici's Request does not surface the URL's Host via headers.get("host")
+// (the real server request does), so local-branch cases use a minimal
+// request-shaped object with an explicit Host header.
+const fakeReq = (headers = {}, url = "http://localhost/api/x") => ({
+  headers: new Headers(headers),
+  url,
+  cookies: { get: () => undefined },
+});
+
+const originalPeerToken = process.env.NINEROUTER_PEER_TOKEN;
+beforeEach(() => {
+  h.settings = { requireLogin: true };
+  h.acquireOk = true;
+  h.acquired = [];
+  h.released = [];
+  h.sweepArgs = null;
+  h.rules = {};
+  h.healthSettings = { enabled: false, lastRunAt: null, lastResult: null };
+  h.saveRuleCalls = [];
+  h.saveSettingsCalls = [];
+  process.env.NINEROUTER_PEER_TOKEN = "peer-secret";
+  vi.unstubAllEnvs();
+  h.sweepImpl = async (args) => {
+    args.onEvent({ type: "start", total: 1 });
+    const result = { providerId: "cline", storageAlias: "cline", status: "applied", ok: ["m1"], removed: [], disabled: [], suspects: [], inconclusive: [], untestable: [], combosChanged: [], combosSkipped: [], aliasesRemoved: [] };
+    args.onEvent({ type: "done", result });
+    return result;
+  };
+});
+afterAll(() => {
+  if (originalPeerToken === undefined) delete process.env.NINEROUTER_PEER_TOKEN;
+  else process.env.NINEROUTER_PEER_TOKEN = originalPeerToken;
+  vi.unstubAllEnvs();
+});
+
+describe("requireDashboardAdmin", () => {
+  it("valid auth_token cookie → true", async () => {
+    expect(await requireDashboardAdmin(req(ADMIN))).toBe(true);
+  });
+
+  it.each([
+    ["Bearer api key", { Authorization: "Bearer sk-test" }],
+    ["x-api-key", { "x-api-key": "sk-test" }],
+    ["x-goog-api-key", { "x-goog-api-key": "sk-test" }],
+    ["CLI token only", { "x-9r-cli-token": "whatever" }],
+  ])("%s → false", async (_label, headers) => {
+    expect(await requireDashboardAdmin(req(headers))).toBe(false);
+  });
+
+  it("?key= query param → false even on the local branch", async () => {
+    h.settings = { requireLogin: false };
+    expect(await requireDashboardAdmin(fakeReq({ ...LOCAL, host: "localhost" }, "http://localhost/api/x?key=abc123"))).toBe(false);
+  });
+
+  it("requireLogin:false + x-9r-via-proxy → false", async () => {
+    h.settings = { requireLogin: false };
+    expect(await requireDashboardAdmin(fakeReq({ ...LOCAL, host: "localhost", "x-9r-via-proxy": "1" }))).toBe(false);
+  });
+
+  it("requireLogin:false + remote peer → false", async () => {
+    h.settings = { requireLogin: false };
+    const remote = { "x-9r-peer-token": "peer-secret", "x-9r-real-ip": "203.0.113.9", host: "example.com" };
+    expect(await requireDashboardAdmin(fakeReq(remote, "http://example.com/api/x"))).toBe(false);
+  });
+
+  it("spoofed Host: localhost from non-loopback peer (production) → false", async () => {
+    h.settings = { requireLogin: false };
+    vi.stubEnv("NODE_ENV", "production");
+    const spoofed = { "x-9r-peer-token": "peer-secret", "x-9r-real-ip": "203.0.113.9", host: "localhost" };
+    expect(await requireDashboardAdmin(fakeReq(spoofed, "http://localhost/api/x"))).toBe(false);
+  });
+
+  it("NODE_ENV=development + Host: localhost without trusted peer headers → false", async () => {
+    h.settings = { requireLogin: false };
+    vi.stubEnv("NODE_ENV", "development");
+    expect(await requireDashboardAdmin(fakeReq({ host: "localhost" }, "http://localhost/api/x"))).toBe(false);
+  });
+
+  it("requireLogin:false + trusted loopback peer, no credentials → true", async () => {
+    h.settings = { requireLogin: false };
+    vi.stubEnv("NODE_ENV", "production");
+    expect(await requireDashboardAdmin(fakeReq({ ...LOCAL, host: "localhost" }, "http://localhost/api/x"))).toBe(true);
+  });
+
+  it("requireLogin:true + trusted loopback peer without cookie → false", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    expect(await requireDashboardAdmin(fakeReq({ ...LOCAL, host: "localhost" }, "http://localhost/api/x"))).toBe(false);
+  });
+});
+
+describe("POST /api/providers/[providerId]/health (current path until Task 10 move)", () => {
+  it("no admin credentials → 403, lease/sweep untouched", async () => {
+    const res = await health.POST(req({ Authorization: "Bearer sk-x" }), params("cline"));
+    expect(res.status).toBe(403);
+    expect(h.acquired).toEqual([]);
+    expect(h.sweepArgs).toBeNull();
+  });
+
+  it("valid cookie → 200 NDJSON ending with done", async () => {
+    const res = await health.POST(req(ADMIN), params("cline"));
+    expect(res.status).toBe(200);
+    const lines = (await res.text()).trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines.at(-1)).toMatchObject({ type: "done", result: { status: "applied" } });
+    expect(h.sweepArgs).toMatchObject({ providerId: "cline", mode: "manual" });
+    expect(h.released).toHaveLength(1);
+  });
+
+  it("unknown provider → 404 via isKnownProvider (before lease/sweep)", async () => {
+    const res = await health.POST(req(ADMIN), params("definitely-not-a-real-provider-xyz"));
+    expect(res.status).toBe(404);
+    expect(h.sweepArgs).toBeNull();
+  });
+
+  it("lease held → 409 before streaming, sweep never called", async () => {
+    h.acquireOk = false;
+    const res = await health.POST(req(ADMIN), params("cline"));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: "already_running" });
+    expect(h.sweepArgs).toBeNull();
+  });
+});
+
+describe("legacy mutation routes without admin → 403", () => {
+  it("POST /api/models/import/[providerId] without admin → 403", async () => {
+    const { POST } = await import("@/app/api/models/import/[providerId]/route.js");
+    const res = await POST(req({}, "http://localhost/api/models/import/cline"), params("cline"));
+    expect(res.status).toBe(403);
+  });
+
+  it("POST /api/models/custom without admin → 403", async () => {
+    const { POST } = await import("@/app/api/models/custom/route.js");
+    const res = await POST(new Request("http://localhost/api/models/custom", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ providerAlias: "x", id: "m1" }),
+    }));
+    expect(res.status).toBe(403);
+  });
+
+  it("POST /api/models/disabled without admin → 403", async () => {
+    const { POST } = await import("@/app/api/models/disabled/route.js");
+    const res = await POST(new Request("http://localhost/api/models/disabled", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ providerAlias: "x", ids: ["m1"] }),
+    }));
+    expect(res.status).toBe(403);
+  });
+
+  it("PUT import rule without admin → 403", async () => {
+    const { PUT } = await import("@/app/api/models/import/[providerId]/rule/route.js");
+    const res = await PUT(new Request("http://localhost/api/models/import/cline/rule", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ filters: {} }),
+    }), params("cline"));
+    expect(res.status).toBe(403);
+  });
+});

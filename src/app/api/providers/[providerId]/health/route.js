@@ -9,16 +9,21 @@ import {
 import { runModelHealthSweep } from "@/lib/modelHealth/sweep.js";
 import { acquireProviderLease, releaseProviderLease } from "@/lib/db/index.js";
 import { LEASE_TTL_MS } from "@/lib/modelHealth/constants.js";
+import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
+import { isKnownProvider } from "@/app/api/models/import/isKnownProvider.js";
+
+const forbidden = () => NextResponse.json({ error: "forbidden" }, { status: 403 });
 
 export const dynamic = "force-dynamic";
 
-// Auth: src/dashboardGuard.js PROTECTED_API_PATHS covers the /api/providers
-// prefix (session required unless login is disabled) — the same enforcement
-// the model-import routes rely on. No per-handler role exists in this app
-// (single-operator dashboard session).
+// Auth: requireDashboardAdmin (verified dashboard session cookie, or the
+// strict trusted-loopback no-login branch). The dashboardGuard alone would
+// also let ordinary API keys / the CLI token through — not acceptable for
+// routes that trigger sweeps.
 
 // GET /api/providers/[providerId]/health - saved daily-sweep rule + global settings
 export async function GET(request, { params }) {
+  if (!(await requireDashboardAdmin(request))) return forbidden();
   const { providerId } = await params;
   const [rule, settings] = await Promise.all([
     getHealthRule(providerId),
@@ -29,6 +34,7 @@ export async function GET(request, { params }) {
 
 // PUT /api/providers/[providerId]/health - enable/disable the daily sweep rule
 export async function PUT(request, { params }) {
+  if (!(await requireDashboardAdmin(request))) return forbidden();
   const { providerId } = await params;
   let body;
   try {
@@ -48,10 +54,14 @@ export async function PUT(request, { params }) {
 // releases it when the stream finishes.
 export async function POST(request, { params }) {
   const { providerId } = await params;
+  if (!isKnownProvider(providerId)) {
+    return NextResponse.json({ error: "Unknown provider" }, { status: 404 });
+  }
+  if (!(await requireDashboardAdmin(request))) return forbidden();
   const leaseOwner = `health-manual:${randomUUID()}`;
   const acquired = await acquireProviderLease(providerId, leaseOwner, LEASE_TTL_MS);
   if (!acquired) {
-    return NextResponse.json({ error: "busy" }, { status: 409 });
+    return NextResponse.json({ error: "already_running" }, { status: 409 });
   }
 
   const abortController = new AbortController();

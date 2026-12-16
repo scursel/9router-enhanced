@@ -35,6 +35,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+vi.mock("@/lib/auth/dashboardSession.js", () => ({
+  verifyDashboardAuthToken: async (token) => token === "valid-admin-token",
+}));
 import { handleSttCore } from "open-sse/handlers/sttCore.js";
 import { transcribeGeminiLive } from "open-sse/handlers/geminiLiveStt.js";
 import { PROVIDER_MODELS } from "open-sse/config/providerModels.js";
@@ -463,7 +466,11 @@ describe("Custom-model transport persistence via POST /api/models/custom", () =>
 
   async function postCustom(payload) {
     const { POST } = await import("@/app/api/models/custom/route.js");
-    const res = await POST({ json: async () => payload });
+    const res = await POST({
+      json: async () => payload,
+      headers: new Headers({ cookie: "auth_token=valid-admin-token" }),
+      cookies: { get: () => undefined },
+    });
     return res.json();
   }
 

@@ -3,6 +3,8 @@ import { getSettings, validateApiKey } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
 import { verifyDashboardAuthToken } from "@/lib/auth/dashboardSession";
 import { hasTrustedPeerHeaders } from "@/lib/auth/trustedPeer";
+
+export { hasTrustedPeerHeaders };
 import { extractClientKey } from "@/shared/utils/clientKey.js";
 
 const CLI_TOKEN_HEADER = "x-9r-cli-token";

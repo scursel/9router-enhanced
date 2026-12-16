@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getSettings } from "@/lib/db/index.js";
 import { listImportRules } from "@/lib/modelImport/rules.js";
 import { runAllAutoImports } from "@/lib/modelImport/autoImport.js";
+import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +19,10 @@ export async function GET() {
 }
 
 // POST /api/models/import/auto - trigger a daily auto-import sweep now
-export async function POST() {
+export async function POST(request) {
+  if (!(await requireDashboardAdmin(request))) {
+    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  }
   try {
     const result = await runAllAutoImports();
 

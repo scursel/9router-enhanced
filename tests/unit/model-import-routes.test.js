@@ -34,6 +34,9 @@ vi.mock("@/lib/modelImport/rules.js", () => ({
 vi.mock("@/lib/modelImport/autoImport.js", () => ({
   runAllAutoImports: (...args) => runAllAutoImports(...args),
 }));
+vi.mock("@/lib/auth/dashboardSession.js", () => ({
+  verifyDashboardAuthToken: async (token) => token === "valid-admin-token",
+}));
 vi.mock("@/lib/db/index.js", () => ({
   getSettings: (...args) => getSettings(...args),
   acquireProviderLease: (...args) => acquireProviderLease(...args),
@@ -155,7 +158,7 @@ describe("POST [providerId]", () => {
   function postReq(providerId, body) {
     return new Request(`http://localhost/api/models/import/${providerId}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", cookie: "auth_token=valid-admin-token" },
       body: JSON.stringify(body),
     });
   }
@@ -262,7 +265,7 @@ describe("POST [providerId]", () => {
     const controller = new AbortController();
     const req = new Request(`http://localhost/api/models/import/${KNOWN_PROVIDER}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", cookie: "auth_token=valid-admin-token" },
       body: JSON.stringify({ models: [{ id: "m1" }] }),
       signal: controller.signal,
     });
@@ -311,7 +314,7 @@ describe("POST lease and resurrection clearing", () => {
   function postReq2(providerId, body) {
     return new Request(`http://localhost/api/models/import/${providerId}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", cookie: "auth_token=valid-admin-token" },
       body: JSON.stringify(body),
     });
   }
@@ -360,7 +363,7 @@ describe("[providerId]/rule", () => {
   function putReq(providerId, body) {
     return new Request(`http://localhost/api/models/import/${providerId}/rule`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", cookie: "auth_token=valid-admin-token" },
       body: JSON.stringify(body),
     });
   }
@@ -386,7 +389,7 @@ describe("[providerId]/rule", () => {
   it("PUT 400s with 'Invalid JSON body' on malformed JSON, like POST does", async () => {
     const req = new Request(`http://localhost/api/models/import/${KNOWN_PROVIDER}/rule`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", cookie: "auth_token=valid-admin-token" },
       body: "{not valid json",
     });
     const res = await rulePUT(req, paramsFor(KNOWN_PROVIDER));
@@ -398,7 +401,7 @@ describe("[providerId]/rule", () => {
 
   it("DELETE removes the rule", async () => {
     deleteImportRule.mockResolvedValue(undefined);
-    const req = new Request(`http://localhost/api/models/import/${KNOWN_PROVIDER}/rule`, { method: "DELETE" });
+    const req = new Request(`http://localhost/api/models/import/${KNOWN_PROVIDER}/rule`, { method: "DELETE", headers: { cookie: "auth_token=valid-admin-token" } });
     const res = await ruleDELETE(req, paramsFor(KNOWN_PROVIDER));
     expect(res.status).toBe(200);
     const data = await res.json();
@@ -407,7 +410,7 @@ describe("[providerId]/rule", () => {
   });
 
   it("DELETE 404s for an unknown provider", async () => {
-    const req = new Request(`http://localhost/api/models/import/${UNKNOWN_PROVIDER}/rule`, { method: "DELETE" });
+    const req = new Request(`http://localhost/api/models/import/${UNKNOWN_PROVIDER}/rule`, { method: "DELETE", headers: { cookie: "auth_token=valid-admin-token" } });
     const res = await ruleDELETE(req, paramsFor(UNKNOWN_PROVIDER));
     expect(res.status).toBe(404);
     expect(deleteImportRule).not.toHaveBeenCalled();
@@ -433,7 +436,7 @@ describe("auto", () => {
 
   it("POST returns 200 with the sweep result on success", async () => {
     runAllAutoImports.mockResolvedValue({ busy: false, at: "2026-01-01T00:00:00.000Z", providers: [] });
-    const res = await autoPOST();
+    const res = await autoPOST(new Request("http://localhost/api/models/import/auto", { method: "POST", headers: { cookie: "auth_token=valid-admin-token" } }));
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data).toEqual({ busy: false, at: "2026-01-01T00:00:00.000Z", providers: [] });
@@ -441,7 +444,7 @@ describe("auto", () => {
 
   it("POST returns 409 when the sweep reports busy", async () => {
     runAllAutoImports.mockResolvedValue({ busy: true });
-    const res = await autoPOST();
+    const res = await autoPOST(new Request("http://localhost/api/models/import/auto", { method: "POST", headers: { cookie: "auth_token=valid-admin-token" } }));
     expect(res.status).toBe(409);
     const data = await res.json();
     expect(data).toEqual({ error: "Auto-import already running" });
@@ -449,7 +452,7 @@ describe("auto", () => {
 
   it("POST returns 500 on a sweep-level error", async () => {
     runAllAutoImports.mockResolvedValue({ busy: false, error: "settings I/O failed" });
-    const res = await autoPOST();
+    const res = await autoPOST(new Request("http://localhost/api/models/import/auto", { method: "POST", headers: { cookie: "auth_token=valid-admin-token" } }));
     expect(res.status).toBe(500);
     const data = await res.json();
     expect(data).toEqual({ error: "settings I/O failed" });

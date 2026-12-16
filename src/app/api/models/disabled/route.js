@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getDisabledModels, disableModels, enableModels } from "@/lib/disabledModelsDb";
 import { clearRemovedModels } from "@/lib/db/index.js";
+import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +21,9 @@ export async function GET(request) {
 
 // POST /api/models/disabled  body: { providerAlias, ids: [...] }
 export async function POST(request) {
+  if (!(await requireDashboardAdmin(request))) {
+    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  }
   try {
     const { providerAlias, ids } = await request.json();
     if (!providerAlias || !Array.isArray(ids)) {
@@ -37,6 +41,9 @@ export async function POST(request) {
 
 // DELETE /api/models/disabled?providerAlias=xxx[&id=yyy]
 export async function DELETE(request) {
+  if (!(await requireDashboardAdmin(request))) {
+    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  }
   try {
     const { searchParams } = new URL(request.url);
     const providerAlias = searchParams.get("providerAlias");

@@ -17,10 +17,13 @@ let removeModelHandlers;
 
 const ALIAS = "tomb-alias";
 
+vi.mock("@/lib/auth/dashboardSession.js", () => ({
+  verifyDashboardAuthToken: async (token) => token === "valid-admin-token",
+}));
 function req(method, url, body) {
   return new Request(url, {
     method,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", cookie: "auth_token=valid-admin-token" },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
 }

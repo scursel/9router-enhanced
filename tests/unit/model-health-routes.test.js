@@ -17,6 +17,9 @@ const h = vi.hoisted(() => ({
   sweepImpl: null,
 }));
 
+vi.mock("@/lib/auth/dashboardSession.js", () => ({
+  verifyDashboardAuthToken: async (token) => token === "valid-admin-token",
+}));
 vi.mock("@/lib/modelHealth/rules.js", () => ({
   getHealthRule: async (providerId) => h.rules[providerId] ?? null,
   saveHealthRule: async (providerId, { enabled }) => {
@@ -55,7 +58,7 @@ const settingsRoute = await import("@/app/api/models/health-settings/route.js");
 
 const params = (providerId) => ({ params: Promise.resolve({ providerId }) });
 const jsonReq = (method, body) => new Request("http://localhost/test", {
-  method, headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  method, headers: { "content-type": "application/json", cookie: "auth_token=valid-admin-token" }, body: JSON.stringify(body),
 });
 
 beforeEach(() => {
@@ -77,7 +80,7 @@ beforeEach(() => {
 
 describe("GET/PUT /api/providers/[providerId]/health", () => {
   it("GET returns { rule: null, settings } before any rule is saved", async () => {
-    const res = await health.GET(new Request("http://localhost/x"), params("cline"));
+    const res = await health.GET(new Request("http://localhost/x", { headers: { cookie: "auth_token=valid-admin-token" } }), params("cline"));
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.rule).toBeNull();
@@ -101,14 +104,14 @@ describe("GET/PUT /api/providers/[providerId]/health", () => {
 describe("POST /api/providers/[providerId]/health (NDJSON sweep)", () => {
   it("busy lease → 409 {error:'busy'}, sweep not called", async () => {
     h.acquireOk = false;
-    const res = await health.POST(new Request("http://localhost/x", { method: "POST" }), params("cline"));
+    const res = await health.POST(new Request("http://localhost/x", { method: "POST", headers: { cookie: "auth_token=valid-admin-token" } }), params("cline"));
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: "busy" });
+    expect(await res.json()).toEqual({ error: "already_running" });
     expect(h.sweepArgs).toBeNull();
   });
 
   it("streams events, releases the lease it acquired, persists lastRunAt/lastResult", async () => {
-    const res = await health.POST(new Request("http://localhost/x", { method: "POST" }), params("cline"));
+    const res = await health.POST(new Request("http://localhost/x", { method: "POST", headers: { cookie: "auth_token=valid-admin-token" } }), params("cline"));
     expect(res.status).toBe(200);
     const lines = (await res.text()).trim().split("\n").map((l) => JSON.parse(l));
     expect(lines[0]).toMatchObject({ type: "start", total: 1 });
@@ -125,7 +128,7 @@ describe("POST /api/providers/[providerId]/health (NDJSON sweep)", () => {
 
   it("sweep throw → settings still saved with error result, lease released, stream closes with done", async () => {
     h.sweepImpl = async () => { throw new Error("boom SECRET"); };
-    const res = await health.POST(new Request("http://localhost/x", { method: "POST" }), params("cline"));
+    const res = await health.POST(new Request("http://localhost/x", { method: "POST", headers: { cookie: "auth_token=valid-admin-token" } }), params("cline"));
     const text = await res.text();
     expect(text).not.toContain("SECRET");
     const lines = text.trim().split("\n").map((l) => JSON.parse(l));
@@ -137,7 +140,7 @@ describe("POST /api/providers/[providerId]/health (NDJSON sweep)", () => {
 
 describe("/api/models/health-settings", () => {
   it("GET returns the settings", async () => {
-    const res = await settingsRoute.GET(new Request("http://localhost/x"));
+    const res = await settingsRoute.GET(new Request("http://localhost/x", { headers: { cookie: "auth_token=valid-admin-token" } }));
     expect(await res.json()).toMatchObject({ enabled: false, lastRunAt: null, lastResult: null });
   });
 

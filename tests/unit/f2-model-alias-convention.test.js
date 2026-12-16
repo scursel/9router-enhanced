@@ -42,6 +42,10 @@ vi.mock("@/models", () => ({
 }));
 
 vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: mocks.getDisabledModels }));
+vi.mock("@/lib/auth/dashboardSession.js", () => ({
+  verifyDashboardAuthToken: async (token) => token === "valid-admin-token",
+}));
+
 
 const { PUT: putModels, GET: getModels } = await import("../../src/app/api/models/route.js");
 const { PUT: putAlias } = await import("../../src/app/api/models/alias/route.js");
@@ -214,7 +218,7 @@ describe("/api/models/custom input validation (B7)", () => {
   const postJson = (body) =>
     new Request("http://localhost/api/models/custom", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", cookie: "auth_token=valid-admin-token" },
       body: JSON.stringify(body),
     });
 

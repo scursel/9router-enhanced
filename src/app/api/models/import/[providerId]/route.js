@@ -6,6 +6,7 @@ import {
   clearRemovedModels, getSuspects, setSuspects,
 } from "@/lib/db/index.js";
 import { LEASE_TTL_MS } from "@/lib/modelHealth/constants.js";
+import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
 import { runImport } from "@/lib/modelImport/runImport.js";
 import { getImportRule } from "@/lib/modelImport/rules.js";
 import { IMPORT_KINDS } from "@/shared/utils/importProviderModels.js";
@@ -55,6 +56,9 @@ export async function GET(request, { params }) {
 
 // POST /api/models/import/[providerId] - stream an import batch as NDJSON
 export async function POST(request, { params }) {
+  if (!(await requireDashboardAdmin(request))) {
+    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  }
   const { providerId } = await params;
   if (!isKnownProvider(providerId)) {
     return NextResponse.json({ error: "Unknown provider" }, { status: 404 });

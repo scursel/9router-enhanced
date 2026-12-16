@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getCustomModels, addCustomModel, deleteCustomModel } from "@/models";
 import { clearRemovedModels } from "@/lib/db/index.js";
+import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
 import { CAPACITY_META, isSttTransport } from "@/shared/constants/models";
 
 export const dynamic = "force-dynamic";
@@ -45,6 +46,9 @@ export async function GET() {
 
 // POST /api/models/custom - Add custom model
 export async function POST(request) {
+  if (!(await requireDashboardAdmin(request))) {
+    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  }
   try {
     const { providerAlias, id, type, name, caps, transport, upstreamModelId } = await request.json();
     if (!providerAlias || !id) {
@@ -77,6 +81,9 @@ export async function POST(request) {
 
 // DELETE /api/models/custom?providerAlias=xxx&id=yyy&type=zzz
 export async function DELETE(request) {
+  if (!(await requireDashboardAdmin(request))) {
+    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  }
   try {
     const { searchParams } = new URL(request.url);
     const providerAlias = searchParams.get("providerAlias");
