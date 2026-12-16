@@ -1,0 +1,276 @@
+# Teste e limpeza de modelos por provider (botão + rotina diária) — design
+
+Data: 2026-12-16 · Status: revisado após auditoria do Codex, aguardando aprovação
+Executores previstos do plano: Muse Code e Cursor (sem contexto da conversa — este documento é a fonte).
+
+## Intenção
+
+Providers mudam o catálogo sem aviso: modelos são descontinuados, e alguns só existem em
+planos que a conta não tem. Hoje esses modelos ficam na lista do 9Router, aparecem para os
+clientes em `/v1/models`, e dentro de combos fazem cada requisição falhar e cair para o
+próximo membro. O objetivo é que o 9Router descubra isso sozinho e limpe — sem nunca
+confundir um problema de **conta** (cota, chave, cobrança, provider fora do ar) com um
+problema de **modelo**.
+
+## Objetivos
+
+1. **Botão no provider** ("Testar e limpar modelos") que testa cada modelo do provider,
+   **um por vez e devagar**, e age sobre os que falham por motivo do próprio modelo.
+2. **Rotina diária**, no mesmo esquema do import automático, só nos providers que o usuário
+   **ligar** individualmente.
+3. **Corrigir os bugs da auditoria do import** (seção "Auditoria do import").
+
+## Não-objetivos
+
+- Não reativar nada automaticamente. Desativado fica desativado até o usuário reativar.
+- Não testar modelos já desativados.
+- Não avaliar qualidade de resposta — só "o modelo atende ou não".
+- v1 não testa modelos de imagem, áudio (stt/tts), vídeo, música, systemone nem busca: só
+  **llm (chat)** e **embedding**. Os demais aparecem como "não testável". (Imagem custa
+  dinheiro por chamada; os outros não têm probe barato e confiável.)
+
+## Anti-objetivos (falhou mesmo que "funcione")
+
+- Desativar/remover um modelo por causa de cota, rate limit, cobrança (402), chave inválida ou
+  expirada, permissão de conta, conta banida, 5xx, timeout ou erro de rede.
+- O teste alterar o roteamento do tráfego real (cooldown, lock, backoff, rotação, uso, cota,
+  circuit breaker de conta).
+- Esvaziar um combo.
+- Um modelo removido "ressuscitar" no import do dia seguinte.
+- Qualquer caminho pelo qual um cliente externo ou uma API key comum dispare a varredura ou
+  apague modelos.
+- Gravar texto bruto de erro do upstream (pode conter segredo) em settings, kv ou log.
+
+## Arquitetura (decisão minha, após auditoria)
+
+### Serviço em processo, sem header de ativação
+
+A varredura é um módulo servidor (`src/lib/modelHealth/`), chamado **em processo** pela rota
+do botão e pelo scheduler. **Não existe header/flag HTTP de "modo diagnóstico"** no caminho
+`/v1` — isso eliminaria a superfície de ataque apontada na auditoria
+(`src/dashboardGuard.js:206-209` aceita loopback, CLI token **ou** API key comum, cada um
+sozinho; `custom-server.js:89-113` não limpa headers arbitrários; em dev o Host é confiado).
+
+### Probe read-only por conta
+
+Novo probe que testa **uma conexão específica** e **não toca estado de produção**:
+- Monta o request pelo mesmo caminho de tradução + dispatch de executor que o chat usa
+  (`open-sse/handlers/chatCore.js` — tradução ~`:338`, dispatch ~`:613`), mas **antes/fora**
+  da seleção de conta e combos (`src/sse/handlers/chat.js:224`).
+- **Sem** retry, sem fallback de conta, sem `markAccountUnavailable`
+  (`src/sse/services/auth.js:353`), sem gravar rotação sticky (`auth.js:262-295`), sem
+  limpar/gravar erro da conexão, sem breaker, sem quota/uso (`chat.js:522-530,700-707,757-804`;
+  `chatCore.js:536,671-735,846-849`), sem pending-request tracking.
+- **Token refresh** (decisão minha, diverge da sugestão do Codex de desligar): usa o refresh
+  padrão **com persistência**. Motivo: provedores com refresh token rotativo invalidam o token
+  antigo ao renovar — renovar sem persistir quebraria a conta. Persistir credencial renovada é o
+  que o tráfego normal faria. Se o token estiver expirado e o refresh falhar → `inconclusive`.
+- Respeita limites de concorrência por conta existentes.
+- O builder deve auditar efeitos colaterais específicos de cada executor (ex. cursor, kiro,
+  codex, commandcode) e listar no PR quais foram neutralizados.
+- Saída por conta: `{ connectionId, outcome, status, reasonCode }` — sem texto bruto.
+
+### Quais contas contam (elegibilidade)
+
+Contas elegíveis = as que o roteamento consideraria para aquele modelo
+(`src/sse/services/auth.js:134-166`: ativa, deployment, modelos habilitados, locks, quota).
+Providers `noAuth` com credencial sintética (`auth.js:105-129`) contam como uma conta elegível.
+(Ollama Local é `apikey`, `open-sse/providers/registry/ollama-local.js:13` — precisa de conexão.)
+
+## Classificação do erro
+
+### Categorias
+
+| Categoria | Ação |
+|---|---|
+| `ok` | nada |
+| `discontinued` | remover (ver Ações) |
+| `not_in_plan` | desativar |
+| `account` (401, 402, 403 de permissão/conta, 429, quota, saldo, chave, conta suspensa) | nada |
+| `transient` (5xx, timeout, rede, abort, overloaded) | nada |
+| `capability` (rota/kind errado: "does not support", 405) | nada (`inconclusive`) |
+| `inconclusive` (todo o resto) | nada, só reportado |
+
+### Regras de segurança (precedência de cima para baixo)
+
+1. `account` e `transient` vencem tudo. Qualquer evidência de auth, cobrança, quota, rate limit
+   ou instabilidade → não é problema de modelo.
+2. `capability` → `inconclusive`.
+3. `not_in_plan` só com texto explícito de plano/assinatura/tier **que identifique o modelo**
+   (id do modelo no texto ou código estruturado do provider, ex. `model_not_available_on_plan`).
+   403 genérico ("forbidden", "permission") → `account`.
+4. `discontinued` só com **evidência que identifica o modelo**: código estruturado
+   (ex. `model_not_found`, `model_deprecated`) ou mensagem que contenha o id do modelo +
+   palavra de retirada (not found / does not exist / deprecated / decommissioned / retired).
+   **404 sozinho, "not found" genérico, "does not exist" sem o id → `inconclusive`.**
+5. Exceções por provider em uma tabela de config (ex. **commandcode** sintetiza 404 de
+   qualquer "not found" — `open-sse/executors/commandcode.js:195-211` — então nunca usa status;
+   **codex** tem 404 não relacionados a modelo — `open-sse/executors/codex.js:146`).
+6. O classificador é função pura, padrões em um único arquivo de config, testes table-driven
+   com mensagens reais.
+
+### Veredito com várias contas (decidido com o usuário: "se for cota não pode remover")
+
+- Qualquer conta elegível `ok` → `ok`.
+- Age **só se todas as contas elegíveis** deram resposta definitiva de modelo:
+  todas `discontinued` → remove; mistura `discontinued`/`not_in_plan` ou todas `not_in_plan` → desativa.
+- **Veto (nada é feito):** qualquer conta elegível em cooldown, sem credencial utilizável,
+  `account`, `transient`, `capability` ou `inconclusive`; ou zero contas responderam.
+
+### Confirmação (decisão minha)
+
+Remover/desativar exige o mesmo veredito em **duas tentativas independentes**:
+- **Botão:** os candidatos a ação são retestados numa segunda passada no fim da mesma
+  varredura, com pelo menos 60 s entre as duas. Só age se as duas concordarem. (O botão continua
+  resolvendo tudo numa execução só.)
+- **Rotina diária:** o primeiro veredito vira estado "suspeito" persistido; age só se o
+  modelo der o mesmo veredito na rodada do dia seguinte. Se no meio o modelo passar ou der
+  inconclusivo, o estado suspeito é apagado.
+
+### Trava contra problema de conta
+
+1. **Aquecimento:** primeiro modelo testado sozinho; se todas as contas derem `account`/`transient`,
+   a varredura do provider para e reporta "conta/provider com problema".
+2. **3 modelos seguidos** com veto por `account` → para (cota acabou no meio).
+3. **Proporção suspeita:** se mais de 80% dos modelos testados (mínimo 5 testados) forem
+   candidatos a ação, nada é aplicado; o resumo mostra "suspeito — revise".
+
+## Ações
+
+### `discontinued` → o modelo some
+- **Modelo custom/importado** (registro em `customModels` — identidade inclui `type`,
+  `src/lib/db/repos/aliasRepo.js:38-39,74-75`): apagado + entra na lista de removidos.
+- **Modelo embutido** (`open-sse/config/providerModels.js`) ou que **só existe na lista viva**
+  `/models` de provider compatível: não há registro → **desativado** + lista de removidos.
+- **Aliases do usuário** que apontam para o modelo: removidos e reportados no resumo.
+
+### `not_in_plan` → desativado
+- Registro existente (`src/lib/db/repos/disabledModelsRepo.js`). Fica visível como desativado;
+  o usuário reativa quando quiser. Não é retestado.
+
+### Combos (decidido com o usuário)
+- Removido ou desativado **sai de todos os combos**, usando `modelCandidates`
+  (`src/shared/utils/comboModelLinks.js`), com reset de rotação **depois do commit**
+  (como `/api/combos/remove-model`).
+- Combo que ficaria vazio **não é alterado** → aviso. `removeModelFromCombos`
+  (`src/lib/db/repos/combosRepo.js:216-241`) hoje esvazia sem perguntar e grava separado —
+  precisa de variante que pule combos que esvaziariam e rode dentro da transação de aplicação.
+
+### Aplicação atômica
+Todas as ações do provider são aplicadas **no fim**, em **uma transação**: revalida (modelo
+ainda existe, não foi reativado/reimportado durante a varredura, combos atuais), apaga custom,
+desativa, grava lista de removidos, remove aliases, poda combos. Reset de rotação após o commit.
+Cancelar antes da aplicação = nada muda.
+
+## Lista de removidos (tombstone) — corrige o bug nº 1 do import
+
+- Novo escopo kv (ex. `removedModels`, chave = storage alias, valor = `[{ id, reason, at }]`),
+  `reason ∈ { discontinued, not_in_plan, user }`. Identidade canônica: `(storageAlias, modelId)`.
+- Incluído em backup/export/replace do DB (`src/lib/db/index.js:99-110,131`). Cloud sync
+  referenciado em `docs/ARCHITECTURE.md:159-161` não existe neste checkout — fora de escopo.
+- **Quem grava:** a varredura; o import com teste (falha classificada); **apagar modelo na mão**
+  (`DELETE /api/models/custom`) com `reason: "user"`.
+- **Quem lê:** o import automático pula ids da lista.
+- **Restaurar:**
+  - modelo custom removido → aparece no modal de import manual marcado "removido" e selecionável
+    (hoje `candidates.js:106-135` o trataria como existente/não-selecionável se ainda houvesse
+    alias/built-in — ajustar); importar limpa o tombstone;
+  - adicionar à mão (`POST /api/models/custom` / AddCustomModelModal) limpa o tombstone;
+  - embutido/lista viva removido (desativado + tombstone) → botão "Enable" do provider reativa
+    e limpa o tombstone.
+
+## Ritmo
+
+- Sequencial, 1 modelo por vez, 3 s entre testes (constante configurável), cada modelo testado
+  em cada conta elegível em sequência.
+- Kinds não suportados no v1 → "não testável", sem chamada.
+
+## Concorrência
+
+- **Lease por provider persistido** (kv com expiração), compartilhado por: import manual,
+  import automático, botão e rotina diária. Quem não pega o lease responde "já em execução".
+- O tick do `scheduler.js` ganha guarda de reentrância (hoje ticks podem se sobrepor,
+  `scheduler.js:24-30,52-54`; o lock de `autoImport.js:79-91` é só do módulo).
+
+## Botão (tela do provider)
+
+- "Testar e limpar modelos" na seção de modelos. Confirmação única explicando as regras.
+- Rota nova de dashboard (ex. `POST /api/providers/[id]/health-sweep`) que **exige sessão de
+  admin do dashboard** (cookie JWT válido, ou `requireLogin=false` + requisição local) —
+  **rejeita** API key comum e CLI token sozinho.
+- Progresso ao vivo em NDJSON (padrão de `POST /api/models/import/[providerId]`): modelo atual,
+  contadores. Fechar = cancelar (nada aplicado se ainda não chegou na aplicação).
+- Resumo final: por categoria, com **código de motivo** e status HTTP (sem texto bruto), combos
+  alterados, combos não alterados (ficariam vazios), aliases removidos.
+- A rota antiga `POST /api/providers/[id]/test-models` (paralela, sem uso na UI) é removida ou
+  passa a usar o probe novo — builder decide, mas ela não pode continuar disparando em paralelo.
+
+## Rotina diária
+
+- **Opt-in por provider (decidido com o usuário).** Toggle "Testar diariamente" na tela do
+  provider, salvo em settings (ex. `autoModelHealthRules[providerId] = { enabled, updatedAt }`),
+  independente da regra de import.
+- Liga/desliga global próprio (independente do import automático), mesma hora do import.
+  Quando os dois rodam no mesmo tick, import primeiro, depois teste.
+- Cartão do Perfil (`AutoModelImportCard`) ganha a seção "Teste diário de modelos": global,
+  providers ligados, último resultado (códigos de motivo), modelos em estado "suspeito",
+  botão "rodar agora".
+- `lastRunAt` com a semântica de `isAutoImportDue`; se todos os providers abortarem por
+  problema de conta, não marca como rodado.
+- Fail-open: erro em um provider é registrado (código) e não derruba os outros nem o timer.
+
+## Auditoria do import — correções incluídas
+
+1. **Modelo apagado volta no dia seguinte** (comentário de `autoImport.js` afirma o contrário;
+   `onlyNew` só compara com o que existe agora) → lista de removidos.
+2. **Sem conta ativa, o import automático usa o catálogo público** → o import automático
+   pula providers sem conta elegível (mesma regra de elegibilidade acima, `noAuth` sintético
+   conta); o modal manual continua podendo usar o catálogo.
+3. **Falha no "testar antes" não é lembrada** → `runImport.js:93-107` passa a guardar o
+   veredito estruturado (hoje descarta o status); `autoImport.js:67-69` guarda o detalhe, não
+   só contagem. O import com teste usa o **probe read-only novo** (não pode deixar conta de
+   castigo) e as mesmas regras de classificação/confirmação; `discontinued`/`not_in_plan`
+   confirmados entram na lista de removidos.
+4. **Import automático com teste roda sequencial** (hoje `IMPORT_TEST_CONCURRENCY = 4`).
+5. **`src/lib/modelImport/internal.js:18-24`** encaminha a primeira API key ativa sem
+   necessidade (o CLI token basta para as rotas internas) → remover o encaminhamento.
+6. **Erros brutos persistidos/logados** (`autoImport.js:70-73,115-120`) → trocar por códigos.
+
+Cada correção ganha teste que falha antes e passa depois.
+
+## Segurança (prioridade do repo)
+
+- Sem ativação HTTP do probe; rota do botão só com sessão de admin; API key comum nunca
+  dispara varredura nem apaga modelo.
+- Descoberta de modelos de provider compatível (`src/app/api/providers/[id]/models/route.js:656-667`
+  faz fetch de URL configurada com bearer) → aplicar a validação de destino/redirect existente
+  (`src/lib/modelSync/connectionCatalog.js:145`), com permissão explícita para providers locais
+  autorizados.
+- Persistir e logar só códigos de motivo + status; nunca texto bruto de upstream.
+- Ação destrutiva só com evidência que identifica o modelo + unanimidade das contas +
+  confirmação dupla + trava de proporção.
+
+## Testes (vitest, `tests/`, `TZ=UTC`, gate `tests/__baseline__/verify-no-regression.mjs`)
+
+- Classificador: table-driven com mensagens reais por provider; precedência; 404 nu e
+  "not found" genérico → inconclusive; exceções commandcode/codex.
+- Probe read-only: nenhuma escrita em cooldown/lock/sticky/uso/quota/breaker/erro de conexão
+  (espiões nos repos/serviços); sem retry/fallback; refresh persiste; refresh falho → inconclusive.
+- Veredito multi-conta: quota numa conta + not_found noutra → nada; conta em cooldown → veto;
+  zero respondentes → veto.
+- Confirmação: botão (duas passadas) e diária (suspeito → age no dia seguinte; limpa se passar).
+- Travas: aquecimento, 3 `account` seguidos, 80%.
+- Aplicação: transação única, combo que esvaziaria intocado, aliases removidos, revalidação.
+- Segurança da rota: API key comum → 401/403; CLI token sozinho → 403; sessão admin → ok.
+- Import: tombstone pulado; provider sem conta elegível pulado (noAuth não); restauração pelos
+  três caminhos; sequencial.
+- Lease: botão durante rotina → "já em execução"; ticks sobrepostos não rodam duas vezes.
+
+## Deixado ao builder
+
+- Nomes exatos de módulos, rotas, chaves de settings e escopos kv.
+- Layout dos componentes (estilo do modal de import e do `AutoModelImportCard`).
+- Destino da rota antiga `test-models` (desde que não teste em paralelo).
+- Lista exata de padrões/códigos do classificador e exceções por provider, respeitando as regras.
+- Duração do lease e intervalo exato da segunda passada (≥ 60 s).
+- Strings de UI em inglês com `translate()`, como o restante do dashboard.
