@@ -1,17 +1,23 @@
 // Combine per-account probe results into a single verdict.
-// Spec: any eligible account ok → ok. Otherwise act only when EVERY eligible
-// account gave a definitive model answer: all discontinued → remove; any
-// not_in_plan among definitive answers → disable. Any veto (blocked account
-// from eligibility, or an account/transient/capability/inconclusive result)
-// or zero responding accounts → none, and the sweep changes nothing.
-// A `review` result (probably discontinued / probably not in plan, but no
-// allowlisted signature) blocks any automatic action: mixed review +
-// definitive answers, or all-review answers, yield verdict "review" —
-// recorded for the user to decide, never applied.
+//
+// Catalog-absence rule (audit round 4): error text/codes alone never
+// remove or disable a model — executor rewrites proved they cannot
+// distinguish account failures from retired models. Automatic REMOVE
+// additionally requires independent evidence: the model is absent from
+// EVERY eligible account's freshly fetched live catalog
+// (`catalogAbsent`, computed by probe.js from per-account catalog
+// fetches). Without that proof, unanimous not-found answers degrade to
+// a `review` suggestion for the user.
+//
+// Plan evidence is NEVER automatic: not_in_plan answers (and review
+// answers) always yield verdict "review" — only the user disables.
+// Any ok → ok. Any account/transient/capability/inconclusive result or
+// blocked account vetoes everything (verdict "none"). Zero responding
+// accounts → none.
 
 const BLOCKER_PRIORITY = ["account", "transient", "capability", "inconclusive"];
 
-export function combineAccountResults({ results = [], vetoes = [] } = {}) {
+export function combineAccountResults({ results = [], vetoes = [], catalogAbsent = false } = {}) {
   const accounts = results.map((r) => {
     const entry = { connectionId: r.connectionId, ok: r.ok === true, status: r.status ?? null };
     if (r.reasonCode) entry.reasonCode = r.reasonCode;
@@ -50,11 +56,13 @@ export function combineAccountResults({ results = [], vetoes = [] } = {}) {
     }
   }
 
-  // Any review-grade answer blocks automatic action (unanimity of
-  // signature-proven answers is required to remove/disable).
-  const reviewResults = results.filter((r) => r.category === "review");
+  // Review-grade answers (including any plan evidence) block automatic
+  // action: recorded for the user, never applied.
+  const reviewResults = results.filter((r) => r.category === "review" || r.category === "not_in_plan");
   if (reviewResults.length > 0) {
-    const onlyPlan = reviewResults.every((r) => r.reasonCode === "possibly_not_in_plan");
+    const onlyPlan = reviewResults.every(
+      (r) => r.reasonCode === "possibly_not_in_plan" || r.category === "not_in_plan",
+    );
     const first = reviewResults[0];
     return {
       verdict: "review",
@@ -64,12 +72,18 @@ export function combineAccountResults({ results = [], vetoes = [] } = {}) {
     };
   }
 
-  // Every result is a definitive model answer (discontinued and/or not_in_plan).
-  if (results.every((r) => r.category === "discontinued")) {
+  // Every result is a not-found probe answer. Removal requires the
+  // catalog-absence proof; anything else (missing/partial catalog,
+  // model still listed, unknown categories) is only a suggestion.
+  if (results.every((r) => r.category === "not_found")) {
     const first = results[0];
-    return { verdict: "remove", reasonCode: first.reasonCode ?? "model_not_found", status: first.status ?? null, accounts };
+    if (catalogAbsent === true) {
+      return { verdict: "remove", reasonCode: first.reasonCode ?? "model_not_found", status: first.status ?? null, accounts, catalogAbsent: true };
+    }
+    return { verdict: "review", reasonCode: "possibly_discontinued", status: first.status ?? null, accounts };
   }
 
-  const planResult = results.find((r) => r.category === "not_in_plan") || results[0];
-  return { verdict: "disable", reasonCode: planResult.reasonCode ?? "not_in_plan", status: planResult.status ?? null, accounts };
+  // Defensive fallback for unknown categories: never destructive.
+  const first = results[0];
+  return { verdict: "review", reasonCode: "possibly_discontinued", status: first.status ?? null, accounts };
 }

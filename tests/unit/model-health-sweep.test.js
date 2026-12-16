@@ -480,25 +480,27 @@ describe("stale-suspect invalidation on abort paths", () => {
 });
 
 describe("deny-by-default e2e: audit repros through two passes never reach apply", () => {
-  // Probe double that runs the REAL classifier on the re-audit
-  // reproductions and maps category -> verdict exactly like
-  // probe.js + verdict.js do for a single account.
+  // Probe double that runs the REAL classifier + verdict on the
+  // re-audit reproductions. genuine-gone pretends catalog absence on
+  // every account (the only shape allowed to remove under the
+  // catalog-absence rule); the repros are account failures.
   const reproErrors = {
     "repro-quota": { status: 400, code: "model_not_found", type: "insufficient_quota", message: "Model repro-quota not found" },
     "repro-access": { status: 403, code: "model_not_found", message: "You do not have access to model repro-access" },
     "repro-capacity": { status: 404, message: "Capacity exhausted. The model repro-capacity does not exist." },
-    // Genuine retirement PROVEN by an allowlisted signature (openai
-    // 404 + structured code) — the only shape allowed to remove.
     "genuine-gone": { status: 404, code: "model_not_found", message: "The model genuine-gone does not exist" },
   };
-  const probeImpl = (args) => {
+  const probeImpl = async (args) => {
     if (args.modelId === "warm-ok") return verdictOk();
     const err = reproErrors[args.modelId];
     const c = classifyProbeFailure({ providerId: args.modelId === "genuine-gone" ? "openai" : PROVIDER, modelId: args.modelId, ...err });
-    if (c.category === "discontinued") return { verdict: "remove", reasonCode: c.reasonCode, status: err.status, accounts: [{ connectionId: "a1", ok: false, reasonCode: c.reasonCode, status: err.status }] };
-    if (c.category === "not_in_plan") return { verdict: "disable", reasonCode: c.reasonCode, status: err.status, accounts: [{ connectionId: "a1", ok: false, reasonCode: c.reasonCode, status: err.status }] };
-    const vetoedBy = c.category === "account" ? "account" : c.category === "transient" ? "transient" : "inconclusive";
-    return { verdict: "none", reasonCode: c.reasonCode, status: err.status ?? null, vetoedBy, accounts: [{ connectionId: "a1", ok: false, reasonCode: c.reasonCode, status: err.status ?? null }] };
+    const { combineAccountResults } = await import("@/lib/modelHealth/verdict.js");
+    const per = (connectionId) => ({ connectionId, ok: false, category: c.category, reasonCode: c.reasonCode, status: err.status });
+    return combineAccountResults({
+      results: [per("a1"), per("a2")],
+      vetoes: [],
+      catalogAbsent: args.modelId === "genuine-gone",
+    });
   };
 
   it("two passes run; apply receives only the genuine discontinued model", async () => {

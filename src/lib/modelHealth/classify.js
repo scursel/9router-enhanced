@@ -1,34 +1,45 @@
 // Pure probe-failure classifier. Deny by default: a false "inconclusive"
 // is cheap, a false delete is not.
 //
-// Automatic remove/disable is allowed ONLY for an allowlisted provider
-// whose EXACT structured signature matches (signatures.js) AND after the
-// whole-body veto found nothing. Everything that merely looks retired or
-// plan-denied by text becomes `review` (possibly_discontinued /
-// possibly_not_in_plan) — the sweep records it and the user decides.
+// Automatic removal is NEVER decided here. This classifier only labels
+// ONE account's probe result:
 //
-// Precedence:
-//   0. WHOLE-BODY VETO — veto vocabulary anywhere in the entire raw body
-//      text (all nested fields, metadata.raw, details[], numeric-code
-//      surroundings) plus every parsed field and the message → account /
-//      transient. Never destructive, whatever structured codes say.
-//   1. STATUS / NUMERIC VETO — 401/402/408/429/5xx in the raw HTTP status,
-//      the executor-parsed status, any other captured status, a numeric
-//      code field, or a numeric code/status nested anywhere in the raw
-//      JSON → account / transient. (403 is handled at step 4.)
-//   2. Capability (405 / capability wording) → inconclusive-grade.
-//   3. SIGNATURES (non-local, allowlisted providers only): exact
-//      discontinued signature → discontinued; structured plan code →
-//      not_in_plan.
-//   4. Bare 403 (status or numeric): plan-ish evidence → review
-//      possibly_not_in_plan; otherwise account/permission.
-//   5. REVIEW suggestions (non-local): retired-looking structured code or
-//      retirement wording naming the exact model → possibly_discontinued;
-//      plan-looking code or entitlement wording naming the model →
-//      possibly_not_in_plan.
-//   6. Inconclusive.
-// Status alone never yields discontinued/not_in_plan. Local errors (no
-// upstream response) never yield destructive or review verdicts.
+//   - account / transient / capability / inconclusive — vetoes and
+//     non-evidence; they block any action downstream.
+//   - not_found — the probe failed with a not-found CLASS (HTTP 404 or a
+//     structured model_not_found / model_deprecated code) and the
+//     whole-body veto found nothing. This is only a probe-level signal:
+//     automatic removal additionally requires the model to be ABSENT
+//     FROM THE PROVIDER'S LIVE CATALOG on every eligible account
+//     (see verdict.js + catalog.js). Without that independent evidence
+//     the same answers become a `review` suggestion downstream.
+//   - review — probably discontinued / probably not in plan by text or
+//     non-404 structured codes. Recorded for the user, never applied.
+//
+// "Not in plan" is NEVER an automatic verdict at any layer: plan-looking
+// evidence is always `review` (possibly_not_in_plan) and only the user
+// disables. There is no provider signature allowlist anymore (audit
+// round 4): executor rewrites proved error text/codes cannot be trusted
+// to distinguish account failures from retired models.
+//
+// Precedence (top wins):
+//   0. Structured-field vetoes (code/type/status/reasons labels).
+//   1. Status/numeric vetoes — 401/402/408/429/5xx anywhere (raw HTTP,
+//      executor-parsed, any captured status, numeric code field, or a
+//      numeric code nested anywhere in the raw JSON, incl. serialized
+//      nested bodies).
+//   0b. Whole-body veto — veto vocabulary anywhere in the ENTIRE raw
+//      body text plus every parsed field and the message.
+//   2. 403 ANYWHERE (status or nested numeric) — before every positive:
+//      plan-shaped → review possibly_not_in_plan, else account
+//      permission. Expired-token/quota wording was already vetoed above.
+//   3. Capability (405 / capability wording) → capability.
+//   4. Structured plan code → review possibly_not_in_plan (plan evidence
+//      blocks removal even at 404).
+//   5. Not-found class (404 or structured discontinued code) → not_found.
+//   6. Text-only retirement/plan wording naming the model → review.
+//   7. Inconclusive.
+// Local errors (no upstream response) never yield not_found/review.
 
 import {
   CAPABILITY_MISMATCH_PATTERN,
@@ -38,10 +49,6 @@ import {
   STRUCTURED_PLAN_CODES,
   STRUCTURED_DISCONTINUED_CODES,
 } from "./patterns.js";
-import {
-  matchDiscontinuedSignature,
-  matchPlanSignature,
-} from "./signatures.js";
 
 function escapeRegExp(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -72,12 +79,13 @@ export function mentionsModelExactToken(message, modelId) {
   return re.test(message);
 }
 
-const NUMERIC_CODE_KEY = /^(code|status|statuscode|httpstatus|http_status)$/i;
+const NUMERIC_CODE_KEY = /^(code|status|statuscode|status_code|httpstatus|http_status)$/i;
 
 // Collect every numeric HTTP-ish code hiding in the raw body: numbers (or
 // numeric strings) under code/status-like keys at ANY depth, plus a text
-// fallback for bodies that are not clean JSON. This is what stops
-// CommandCode's HTTP 400 {code: 429, type: "model_not_found"}.
+// fallback for bodies that are not clean JSON and for serialized nested
+// bodies (metadata.raw as a JSON string: \"status_code\": 429). This is
+// what stops CommandCode's HTTP 400 {code: 429, type: "model_not_found"}.
 function collectNumericCodes(rawBody, out) {
   if (typeof rawBody !== "string" || rawBody === "") return;
   try {
@@ -100,7 +108,7 @@ function collectNumericCodes(rawBody, out) {
     walk(parsed, "", 0);
   } catch { /* fall through to the text scan below */ }
   const text = rawBody.toLowerCase();
-  for (const m of text.matchAll(/"(?:code|status|statuscode|httpstatus|http_status)"\s*:\s*(\d{3})\b/g)) {
+  for (const m of text.matchAll(/\\?"(?:code|status|statuscode|status_code|httpstatus|http_status)\\?"\s*:\s*(\d{3})\b/g)) {
     out.add(Number(m[1]));
   }
 }
@@ -110,7 +118,7 @@ function collectNumericCodes(rawBody, out) {
  *   parsedStatus?: number|null, statuses?: number[],
  *   code?: string|null, type?: string|null, statusField?: string|null,
  *   reasons?: string[], message: string, rawBody?: string|null, local?: boolean }} input
- * @returns {{ category: "discontinued"|"not_in_plan"|"review"|"account"|"transient"|"capability"|"inconclusive", reasonCode: string }}
+ * @returns {{ category: "not_found"|"review"|"account"|"transient"|"capability"|"inconclusive", reasonCode: string }}
  */
 export function classifyProbeFailure({ providerId, modelId, status, parsedStatus, statuses, code, type, statusField, reasons, message, rawBody, local } = {}) {
   const msg = typeof message === "string" ? message : "";
@@ -119,18 +127,17 @@ export function classifyProbeFailure({ providerId, modelId, status, parsedStatus
   const fields = [code, type, statusField, ...reasonList]
     .map(normalizeProbeCode)
     .filter(Boolean);
-  const normCode = normalizeProbeCode(typeof code === "string" ? code : null);
-  const normType = normalizeProbeCode(typeof type === "string" ? type : null);
 
-  // 0a. Structured-field vetoes first (historical label precedence):
-  //     a veto token in code/type/status/reasons labels the result even
-  //     when the HTTP status would label it differently.
+  // 0. Structured-field vetoes first (historical label precedence):
+  //    a veto token in code/type/status/reasons labels the result even
+  //    when the HTTP status would label it differently.
   const fieldHaystack = fields.join(" ");
   for (const { category, reasonCode, pattern } of VETO_WORD_GROUPS) {
     if (pattern.test(fieldHaystack)) return { category, reasonCode };
   }
 
-  // 1. Status / numeric vetoes (403 deferred to step 4).
+  // 1. Status / numeric vetoes (403 deferred to step 2, still BEFORE
+  //    every positive below).
   const numericCodes = new Set();
   for (const s of [st, Number.isFinite(parsedStatus) ? parsedStatus : null, ...(Array.isArray(statuses) ? statuses : [])]) {
     if (Number.isFinite(s)) numericCodes.add(s);
@@ -164,43 +171,52 @@ export function classifyProbeFailure({ providerId, modelId, status, parsedStatus
   }
   if (st === 0) return { category: "transient", reasonCode: "network" };
 
-
-  // 2. Capability (wrong route/kind — says nothing about the model).
-  if (numericCodes.has(405) || CAPABILITY_MISMATCH_PATTERN.test(msg)) {
-    return { category: "capability", reasonCode: "capability" };
-  }
-
   const mentions = mentionsModelExactToken(msg, modelId);
-  const planIsh = fields.some((f) => STRUCTURED_PLAN_CODES.has(f))
+  const hasPlanCode = fields.some((f) => STRUCTURED_PLAN_CODES.has(f));
+  const planIsh = hasPlanCode
     || (mentions && ENTITLEMENT_DENIAL_PATTERNS.some((p) => p.test(msg)));
-  const discontinuedIsh = fields.some((f) => STRUCTURED_DISCONTINUED_CODES.has(f))
+  const discontinuedField = fields.find((f) => STRUCTURED_DISCONTINUED_CODES.has(f)) || null;
+  const discontinuedIsh = discontinuedField !== null
     || (mentions && RETIREMENT_PATTERN.test(msg));
 
-  if (!local) {
-    // 3. Allowlisted exact signatures — the ONLY automatic path.
-    const ctx = { status: st, code: normCode, type: normType, fields, message: msg, modelId };
-    const discReason = matchDiscontinuedSignature(providerId, ctx);
-    if (discReason) return { category: "discontinued", reasonCode: discReason };
-    if (matchPlanSignature(providerId, ctx)) {
-      return { category: "not_in_plan", reasonCode: "not_in_plan" };
-    }
-  }
-
-  // 4. Bare 403: an account permission problem unless the evidence is
-  //    plan-shaped — plan-shaped TEXT at 403 is a review suggestion,
-  //    never an automatic disable (that needs step 3's signature).
-  if (st === 403 || numericCodes.has(403)) {
+  // 2. 403 ANYWHERE vetoes before every positive: an account permission
+  //    problem unless the surviving evidence is plan-shaped, in which
+  //    case it is a review suggestion — never an automatic disable and
+  //    never catalog-removal evidence.
+  if (numericCodes.has(403)) {
     if (!local && planIsh) return { category: "review", reasonCode: "possibly_not_in_plan" };
     return { category: "account", reasonCode: "permission" };
   }
 
+  // 3. Capability (wrong route/kind — says nothing about the model).
+  if (numericCodes.has(405) || CAPABILITY_MISMATCH_PATTERN.test(msg)) {
+    return { category: "capability", reasonCode: "capability" };
+  }
+
   if (!local) {
-    // 5. Review suggestions: probably discontinued / probably not in
-    //    plan by text or non-signature structured code. The user decides.
+    // 4. Structured plan evidence blocks removal even at 404: always a
+    //    review suggestion, never an automatic action.
+    if (hasPlanCode) return { category: "review", reasonCode: "possibly_not_in_plan" };
+
+    // 5. Not-found probe class: HTTP 404 (raw, executor-parsed, or any
+    //    captured/nested 404) or a structured discontinued code. Veto
+    //    clean by construction above. Downstream, removal additionally
+    //    requires absence from every account's live catalog.
+    if (discontinuedField !== null || numericCodes.has(404)) {
+      return {
+        category: "not_found",
+        reasonCode: discontinuedField !== null
+          ? (STRUCTURED_DISCONTINUED_CODES.get(discontinuedField) || "model_not_found")
+          : "model_not_found",
+      };
+    }
+
+    // 6. Text-only suggestions: retirement wording naming the model, or
+    //    entitlement wording naming the model — review, never action.
     if (discontinuedIsh) return { category: "review", reasonCode: "possibly_discontinued" };
     if (planIsh) return { category: "review", reasonCode: "possibly_not_in_plan" };
   }
 
-  // 6. Everything else: report only, never act.
+  // 7. Everything else: report only, never act.
   return { category: "inconclusive", reasonCode: "unknown" };
 }

@@ -168,12 +168,12 @@ const NEGATIVES = [
 ];
 
 const POSITIVES = [
-  { label: "openai signature 404 + code model_not_found → remove", providerId: "openai", httpStatus: 404, body: { error: { message: "The model `alpha` does not exist", type: "invalid_request_error", code: "model_not_found" } }, verdict: "remove" },
-  { label: "codex signature 404 + code model_not_found → remove", providerId: "codex", httpStatus: 404, body: { error: { message: "The model alpha does not exist", type: "invalid_request_error", code: "model_not_found" } }, verdict: "remove" },
-  { label: "commandcode signature structured model_deprecated → remove", providerId: "commandcode", httpStatus: 400, body: { error: { code: "model_deprecated", message: "Model alpha is deprecated" } }, verdict: "remove", useCommandCodeExecutor: true },
-  { label: "anthropic signature 404 + not_found_error + exact 'model: alpha' → remove", providerId: "anthropic", httpStatus: 404, body: { type: "error", error: { type: "not_found_error", message: "model: alpha" } }, verdict: "remove" },
-  { label: "openai structured plan code (403) → disable", providerId: "openai", httpStatus: 403, body: { error: { message: "Model alpha is not available on your current plan", type: "invalid_request_error", code: "model_not_available_on_plan" } }, verdict: "disable" },
-  { label: "github perfect model_not_found (non-allowlisted) → review, NOT remove", providerId: "github", httpStatus: 404, body: { error: { message: "The model alpha does not exist", code: "model_not_found" } }, verdict: "review" },
+  { label: "openai 404 + code model_not_found, no catalog proof yet → review", providerId: "openai", httpStatus: 404, body: { error: { message: "The model `alpha` does not exist", type: "invalid_request_error", code: "model_not_found" } }, verdict: "review" },
+  { label: "codex 404 + code model_not_found, no catalog proof yet → review", providerId: "codex", httpStatus: 404, body: { error: { message: "The model alpha does not exist", type: "invalid_request_error", code: "model_not_found" } }, verdict: "review" },
+  { label: "commandcode structured model_deprecated, no catalog proof yet → review", providerId: "commandcode", httpStatus: 400, body: { error: { code: "model_deprecated", message: "Model alpha is deprecated" } }, verdict: "review", useCommandCodeExecutor: true },
+  { label: "anthropic 404 not_found_error, no catalog proof yet → review", providerId: "anthropic", httpStatus: 404, body: { type: "error", error: { type: "not_found_error", message: "model: alpha" } }, verdict: "review" },
+  { label: "openai structured plan code (403) → review possibly_not_in_plan, NEVER disable", providerId: "openai", httpStatus: 403, body: { error: { message: "Model alpha is not available on your current plan", type: "invalid_request_error", code: "model_not_available_on_plan" } }, verdict: "review" },
+  { label: "github perfect model_not_found, no catalog proof yet → review, NOT remove", providerId: "github", httpStatus: 404, body: { error: { message: "The model alpha does not exist", code: "model_not_found" } }, verdict: "review" },
 ];
 
 async function runFixture(fixture) {
@@ -209,7 +209,7 @@ describe("audit replay: negatives never reach apply with remove/disable", () => 
   }, 60_000);
 });
 
-describe("audit replay: allowlisted signature positives still act", () => {
+describe("audit replay: clean positives without catalog proof go to review, never apply", () => {
   it.each(POSITIVES)("$label", async (fixture) => {
     const { combined, result, state } = await runFixture(fixture);
     expect(combined.verdict).toBe(fixture.verdict);

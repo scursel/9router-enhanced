@@ -22,10 +22,10 @@ describe("REASON_CODES", () => {
 
 describe("classifyProbeFailure table", () => {
   it.each([
-    ["404 msg names model + does not exist (text only, openai) → review", at({ status: 404, message: "The model `gpt-x-1` does not exist" }), "review", "possibly_discontinued"],
-    ["bare 404 Not Found", at({ status: 404, message: "Not Found" }), "inconclusive", "unknown"],
-    ["structured model_not_found code at 400 (openai signature needs 404) → review", at({ status: 400, code: "model_not_found", message: "whatever" }), "review", "possibly_discontinued"],
-    ["openai signature: 404 + code model_not_found → discontinued", at({ status: 404, code: "model_not_found", message: "The model `gpt-x-1` does not exist" }), "discontinued", "model_not_found"],
+    ["404 msg names model + does not exist (openai) → not-found probe class (catalog decides in verdict)", at({ status: 404, message: "The model `gpt-x-1` does not exist" }), "not_found", "model_not_found"],
+    ["bare clean 404 → not-found probe class (catalog absence decides removal)", at({ status: 404, message: "Not Found" }), "not_found", "model_not_found"],
+    ["structured model_not_found code at 400 → not-found probe class", at({ status: 400, code: "model_not_found", message: "whatever" }), "not_found", "model_not_found"],
+    ["openai 404 + code model_not_found → not-found class", at({ status: 404, code: "model_not_found", message: "The model `gpt-x-1` does not exist" }), "not_found", "model_not_found"],
     ["code only inside message text", at({ status: 400, message: "error code model_not_found" }), "inconclusive", "unknown"],
     ["deprecated message naming model (text only) → review", at({ status: 400, message: "gpt-x-1 has been deprecated" }), "review", "possibly_discontinued"],
     ["plan denial naming model (403, text only) → review", at({ status: 403, message: "gpt-x-1 is not available on your current plan" }), "review", "possibly_not_in_plan"],
@@ -38,18 +38,18 @@ describe("classifyProbeFailure table", () => {
     ["503 transient even when message names model", at({ status: 503, message: "model gpt-x-1 not found upstream" }), "transient", "upstream_5xx"],
     ["capability wording", at({ status: 400, message: "This model does not support chat completions" }), "capability", "capability"],
     ["405 capability by status", at({ status: 405, message: "Method Not Allowed" }), "capability", "capability"],
-    ["exact token: gpt-4 must not match gpt-4o", at({ modelId: "gpt-4", status: 404, message: "The model gpt-4o does not exist" }), "inconclusive", "unknown"],
-    ["commandcode message-only → review, never auto-remove", at({ providerId: "commandcode", status: 404, message: "gpt-x-1 not found" }), "review", "possibly_discontinued"],
-    ["commandcode structured code still counts", at({ providerId: "commandcode", status: 400, code: "model_not_found", message: "x" }), "discontinued", "model_not_found"],
-    ["codex message-only → review, never auto-remove", at({ providerId: "codex", status: 404, message: "gpt-x-1 not found" }), "review", "possibly_discontinued"],
+    ["404 naming another model (gpt-4o) → not-found class for the tested id (catalog decides)", at({ modelId: "gpt-4", status: 404, message: "The model gpt-4o does not exist" }), "not_found", "model_not_found"],
+    ["commandcode 404 message-only → not-found class (catalog decides)", at({ providerId: "commandcode", status: 404, message: "gpt-x-1 not found" }), "not_found", "model_not_found"],
+    ["commandcode structured code → not-found class", at({ providerId: "commandcode", status: 400, code: "model_not_found", message: "x" }), "not_found", "model_not_found"],
+    ["codex 404 message-only → not-found class (catalog decides)", at({ providerId: "codex", status: 404, message: "gpt-x-1 not found" }), "not_found", "model_not_found"],
     ["status 0 timeout vocab", at({ status: 0, message: "The operation was aborted due to timeout" }), "transient", "timeout"],
     ["local errors never discontinued (structured code ignored)", at({ status: 404, code: "model_not_found", message: "The model gpt-x-1 does not exist", local: true }), "inconclusive", "unknown"],
     ["local 403 stays permission", at({ status: 403, message: "gpt-x-1 is not available on your current plan", local: true }), "account", "permission"],
-    ["structured plan code", at({ status: 403, code: "model_not_available_on_plan", message: "not available" }), "not_in_plan", "not_in_plan"],
-    ["structured plan code beats 403 permission", at({ status: 403, code: "plan_not_supported", message: "x" }), "not_in_plan", "not_in_plan"],
+    ["structured plan code (403) → review, never automatic disable", at({ status: 403, code: "model_not_available_on_plan", message: "not available" }), "review", "possibly_not_in_plan"],
+    ["structured plan code at 403 → review possibly_not_in_plan", at({ status: 403, code: "plan_not_supported", message: "x" }), "review", "possibly_not_in_plan"],
     ["entitlement pattern without model token → not not_in_plan", at({ status: 403, message: "This model is not available on your current plan" }), "account", "permission"],
-    ["decommissioned code at 400 (openai) → review", at({ status: 400, code: "model_decommissioned", message: "x" }), "review", "possibly_discontinued"],
-    ["retired message naming model (text only) → review", at({ status: 404, message: "gpt-x-1 was retired last month" }), "review", "possibly_discontinued"],
+    ["decommissioned code at 400 → not-found class (model_deprecated)", at({ status: 400, code: "model_decommissioned", message: "x" }), "not_found", "model_deprecated"],
+    ["retired message at 404 naming model → not-found class", at({ status: 404, message: "gpt-x-1 was retired last month" }), "not_found", "model_not_found"],
     // Audit repros: structured account/transient codes must veto even when
     // the message also carries retirement wording naming the model.
     ["400 insufficient_quota code + not found message → account veto", at({ status: 400, code: "insufficient_quota", message: "Model gpt-x-1 not found" }), "account", "quota"],
@@ -61,8 +61,8 @@ describe("classifyProbeFailure table", () => {
     ["overloaded structured code vetoes discontinued message", at({ status: 400, code: "overloaded", message: "gpt-x-1 does not exist" }), "transient", "upstream_5xx"],
     ["billing structured code vetoes discontinued message", at({ status: 400, code: "insufficient_balance", message: "gpt-x-1 does not exist" }), "account", "billing"],
     // Slash-qualified exact-token tightening.
-    ["gpt-4 must not match gpt-4/mini", at({ modelId: "gpt-4", status: 404, message: "The model gpt-4/mini does not exist" }), "inconclusive", "unknown"],
-    ["qualified id matches its own qualified mention (text only) → review", at({ modelId: "acme/gpt-x-1", status: 404, message: "The model acme/gpt-x-1 does not exist" }), "review", "possibly_discontinued"],
+    ["404 naming gpt-4/mini → not-found class for gpt-4 (catalog decides)", at({ modelId: "gpt-4", status: 404, message: "The model gpt-4/mini does not exist" }), "not_found", "model_not_found"],
+    ["qualified id at 404 → not-found class", at({ modelId: "acme/gpt-x-1", status: 404, message: "The model acme/gpt-x-1 does not exist" }), "not_found", "model_not_found"],
     // Deny-by-default round: EVERY structured field vetoes (code, type,
     // status string, details[].reason) and veto beats discontinued/plan
     // codes. Access wording alone is never plan evidence.
@@ -81,17 +81,17 @@ describe("classifyProbeFailure table", () => {
     ["plan message naming model but with access wording → permission veto", at({ modelId: "alpha", status: 403, message: "You do not have access to model alpha; upgrade your plan to continue" }), "account", "permission"],
     ["invalid_token as type + retirement message → auth veto", at({ modelId: "alpha", status: 401, type: "invalid_token", message: "The model alpha does not exist" }), "account", "auth"],
     // Positives that must still act (no veto anywhere).
-    ["plan code carried in type field → not_in_plan", at({ modelId: "alpha", status: 403, type: "model_not_available_on_plan", message: "not available" }), "not_in_plan", "not_in_plan"],
+    ["plan code carried in type field (403) → review, never disable", at({ modelId: "alpha", status: 403, type: "model_not_available_on_plan", message: "not available" }), "review", "possibly_not_in_plan"],
     // Allowlist signatures (positive) and whole-body veto (audit round 3).
-    ["codex signature: 404 + code model_not_found → discontinued", at({ providerId: "codex", modelId: "alpha", status: 404, code: "model_not_found", message: "x" }), "discontinued", "model_not_found"],
-    ["codex code at 400 → review", at({ providerId: "codex", modelId: "alpha", status: 400, code: "model_not_found", message: "x" }), "review", "possibly_discontinued"],
-    ["commandcode signature: code model_deprecated → discontinued", at({ providerId: "commandcode", modelId: "alpha", status: 400, code: "model_deprecated", message: "x" }), "discontinued", "model_deprecated"],
+    ["codex 404 + code model_not_found → not-found class", at({ providerId: "codex", modelId: "alpha", status: 404, code: "model_not_found", message: "x" }), "not_found", "model_not_found"],
+    ["codex code at 400 → not-found class", at({ providerId: "codex", modelId: "alpha", status: 400, code: "model_not_found", message: "x" }), "not_found", "model_not_found"],
+    ["commandcode code model_deprecated → not-found class", at({ providerId: "commandcode", modelId: "alpha", status: 400, code: "model_deprecated", message: "x" }), "not_found", "model_deprecated"],
     ["commandcode numeric code 429 in field + type model_not_found → rate veto", at({ providerId: "commandcode", modelId: "alpha", status: 400, code: "429", type: "model_not_found", message: "x" }), "account", "rate_limited"],
     ["commandcode parsedStatus 429 (HTTP 400) → rate veto", at({ providerId: "commandcode", modelId: "alpha", status: 400, parsedStatus: 429, code: "model_not_found", message: "x" }), "account", "rate_limited"],
-    ["anthropic signature: 404 + not_found_error + exact model: alpha", at({ providerId: "anthropic", modelId: "alpha", status: 404, type: "not_found_error", message: "model: alpha" }), "discontinued", "model_not_found"],
-    ["anthropic not_found_error naming another model → inconclusive", at({ providerId: "anthropic", modelId: "alpha", status: 404, type: "not_found_error", message: "model: beta" }), "inconclusive", "unknown"],
-    ["anthropic not_found_error without exact shape → review", at({ providerId: "anthropic", modelId: "alpha", status: 404, type: "not_found_error", message: "The model alpha was not found" }), "review", "possibly_discontinued"],
-    ["github perfect model_not_found (non-allowlisted) → review, never remove", at({ providerId: "github", modelId: "alpha", status: 404, code: "model_not_found", message: "The model alpha does not exist" }), "review", "possibly_discontinued"],
+    ["anthropic 404 not_found_error → not-found class (catalog separates retired vs org-unavailable)", at({ providerId: "anthropic", modelId: "alpha", status: 404, type: "not_found_error", message: "model: alpha" }), "not_found", "model_not_found"],
+    ["anthropic 404 naming another model → not-found class (catalog decides)", at({ providerId: "anthropic", modelId: "alpha", status: 404, type: "not_found_error", message: "model: beta" }), "not_found", "model_not_found"],
+    ["anthropic 404 without exact shape → not-found class", at({ providerId: "anthropic", modelId: "alpha", status: 404, type: "not_found_error", message: "The model alpha was not found" }), "not_found", "model_not_found"],
+    ["github perfect model_not_found → not-found class (any provider; catalog decides)", at({ providerId: "github", modelId: "alpha", status: 404, code: "model_not_found", message: "The model alpha does not exist" }), "not_found", "model_not_found"],
     ["github structured plan code (non-allowlisted, 403) → review possibly_not_in_plan", at({ providerId: "github", modelId: "alpha", status: 403, code: "model_not_available_on_plan", message: "x" }), "review", "possibly_not_in_plan"],
     ["whole-body veto: metadata.raw insufficient_quota beats openai signature", at({ modelId: "alpha", status: 404, code: "model_not_found", message: "The model alpha does not exist", rawBody: JSON.stringify({ error: { code: "model_not_found", message: "The model alpha does not exist", metadata: { raw: { error: { code: "insufficient_quota" } } } } }) }), "account", "quota"],
     ["whole-body veto: nested numeric code 429 in details beats signature", at({ modelId: "alpha", status: 404, code: "model_not_found", message: "x", rawBody: JSON.stringify({ error: { code: "model_not_found", details: [{ code: 429 }] } }) }), "account", "rate_limited"],
@@ -105,8 +105,17 @@ describe("classifyProbeFailure table", () => {
     ["Kiro USER_REQUEST_RATE_EXCEEDED reason + missing wording → rate veto", at({ providerId: "kiro", modelId: "alpha", status: 400, reasons: ["USER_REQUEST_RATE_EXCEEDED"], message: "The model alpha does not exist" }), "account", "rate_limited"],
     ["Google UNAUTHENTICATED status field + missing wording → auth veto", at({ providerId: "gemini", modelId: "alpha", status: 404, statusField: "UNAUTHENTICATED", message: "The model alpha does not exist" }), "account", "auth"],
     ["codex usage_limit_reached type + model_not_found code → veto beats signature", at({ providerId: "codex", modelId: "alpha", status: 404, code: "model_not_found", type: "usage_limit_reached", message: "x" }), "account", "quota"],
-    ["camelCase modelNotFound code normalized → review at 400 (openai)", at({ modelId: "alpha", status: 400, code: "modelNotFound", message: "x" }), "review", "possibly_discontinued"],
+    ["camelCase modelNotFound code normalized → not-found class at 400", at({ modelId: "alpha", status: 400, code: "modelNotFound", message: "x" }), "not_found", "model_not_found"],
     ["upgrade-to-paid wording naming exact model (403) → review", at({ modelId: "alpha", status: 403, message: "Model alpha requires an upgrade to a paid plan" }), "review", "possibly_not_in_plan"],
+    // Audit round 4: 403 anywhere (status, numeric code, nested details)
+    // vetoes BEFORE any not-found/plan positive; nested textual vetoes
+    ["serialized status_code 429 inside metadata.raw string \u2192 rate veto", at({ modelId: "alpha", status: 404, code: "model_not_found", message: "x", rawBody: JSON.stringify({ error: { code: "model_not_found", metadata: { raw: '{"status_code": 429}' } } }) }), "account", "rate_limited"],
+    ["commandcode HTTP400 numeric code 403 + type model_not_found → permission, never not-found", at({ providerId: "commandcode", modelId: "alpha", status: 400, code: "403", type: "model_not_found", message: "Model alpha not found" }), "account", "permission"],
+    ["openai 404 model_not_found + details status 403 → permission veto", at({ modelId: "alpha", status: 404, code: "model_not_found", message: "x", rawBody: JSON.stringify({ error: { code: "model_not_found", details: [{ status: 403 }] } }) }), "account", "permission"],
+    ["403 subscription_required + expired token in body → auth veto beats plan review", at({ modelId: "alpha", status: 403, code: "subscription_required", message: "Model alpha not available", rawBody: JSON.stringify({ error: { code: "subscription_required", message: "Your token has expired" } }) }), "account", "auth"],
+    ["token-has-expired wording + model_not_found code → auth veto", at({ modelId: "alpha", status: 400, code: "model_not_found", message: "Your token has expired. Model alpha does not exist." }), "account", "auth"],
+    ["not-authorized nested evidence + 404 model_not_found → auth veto", at({ modelId: "alpha", status: 404, code: "model_not_found", message: "x", rawBody: JSON.stringify({ error: { code: "model_not_found", details: [{ message: "You are not authorized for this organization" }] } }) }), "account", "auth"],
+    ["404 with structured plan code → review possibly_not_in_plan (plan evidence blocks removal)", at({ modelId: "alpha", status: 404, code: "model_not_available_on_plan", message: "x" }), "review", "possibly_not_in_plan"],
   ])("%s", (_label, input, category, reasonCode) => {
     expect(classifyProbeFailure(input)).toEqual({ category, reasonCode });
   });
@@ -114,8 +123,8 @@ describe("classifyProbeFailure table", () => {
 
 describe("real provider messages (from executor/test fixtures)", () => {
   it.each([
-    ["OpenAI 404 with backticked id (message only) → review", at({ modelId: "gpt-9", status: 404, message: "The model `gpt-9` does not exist" }), "review", "possibly_discontinued"],
-    ["Ollama 404 quoted id (non-allowlisted) → review", at({ providerId: "ollama", modelId: "foo", status: 404, message: 'model "foo" not found' }), "review", "possibly_discontinued"],
+    ["OpenAI 404 with backticked id (message only) → not-found class", at({ modelId: "gpt-9", status: 404, message: "The model `gpt-9` does not exist" }), "not_found", "model_not_found"],
+    ["Ollama 404 quoted id → not-found class", at({ providerId: "ollama", modelId: "foo", status: 404, message: 'model "foo" not found' }), "not_found", "model_not_found"],
     ["OpenAI quota text (400)", at({ status: 400, message: "You exceeded your current quota, please check your plan and billing details" }), "account", "quota"],
     ["rate limit text (429)", at({ status: 429, message: "Rate limit reached for requests" }), "account", "rate_limited"],
     ["Anthropic overloaded (529)", at({ providerId: "anthropic", status: 529, message: "Overloaded" }), "transient", "upstream_5xx"],

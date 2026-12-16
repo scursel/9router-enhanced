@@ -1,13 +1,14 @@
 // All classifier patterns live here (single file, config-driven).
 // Precedence is enforced in classify.js, not by pattern order.
 //
-// Design (audit round 3): automatic remove/disable happens ONLY for the
-// allowlisted structured signatures in signatures.js, after the
-// whole-body veto below found nothing in the ENTIRE raw upstream body.
+// Design (audit round 4): error text/codes NEVER authorize an action
+// by themselves. The classifier labels a veto-clean not-found probe
+// failure `not_found`; automatic removal additionally requires absence
+// from every eligible account's live catalog (verdict.js/catalog.js).
 // Text that merely looks retired / plan-denied becomes a `review`
 // suggestion (possibly_discontinued / possibly_not_in_plan) — the user
 // decides. There is deliberately NO bare "upgrade" entitlement rule and
-// no text path to `not_in_plan`.
+// no path to an automatic `not_in_plan`.
 
 // Capability/route mismatch wording — moved from
 // src/app/api/models/test/ping.js (which re-imports it). Only these failures
@@ -26,7 +27,7 @@ export const VETO_WORD_GROUPS = [
   { category: "account", reasonCode: "capacity", pattern: /capacity/ },
   { category: "account", reasonCode: "quota", pattern: /quota|limit|exceeded|exhausted|monthly|daily|premium/ },
   { category: "account", reasonCode: "billing", pattern: /credit|balance|billing|payment|insufficient/ },
-  { category: "account", reasonCode: "auth", pattern: /unauthenticated|unauthorized|invalid[_ ]token|expired[_ ]token|invalid[_ ]api[ _-]?key|api[ _-]?key|authentication|suspended|banned/ },
+  { category: "account", reasonCode: "auth", pattern: /unauthenticated|unauthorized|not authorized|invalid[_ ]token|expired[_ ]token|token[^.]{0,24}expired|invalid[_ ]api[ _-]?key|api[ _-]?key|authentication|suspended|banned/ },
   { category: "account", reasonCode: "permission", pattern: /permission|forbidden|access|denied/ },
   { category: "account", reasonCode: "capacity", pattern: /capacity/ },
   { category: "transient", reasonCode: "timeout", pattern: /timeout|timed out/ },
@@ -74,9 +75,9 @@ export const ENTITLEMENT_DENIAL_PATTERNS = [
 export const RETIREMENT_PATTERN = /does not exist|not found|deprecated|decommissioned|retired|no longer available/i;
 export const RETIREMENT_DEPRECATION_PATTERN = /deprecat|decommission|retired|no longer available/i;
 
-// Structured codes — REVIEW evidence (and, for allowlisted providers via
-// signatures.js, automatic evidence). A code here never wins over a
-// whole-body veto.
+// Structured codes — REVIEW / not-found-probe evidence only. A code
+// here never wins over a whole-body veto, and never removes a model by
+// itself (catalog absence is also required — see classify.js).
 export const STRUCTURED_PLAN_CODES = new Set([
   "model_not_available_on_plan",
   "plan_not_supported",
