@@ -12,8 +12,8 @@ let tempDir;
 let db;
 let decideReviewEntry;
 
-const PROVIDER = "providertest";
-const ALIAS = "providertest";
+const PROVIDER = "openai";
+const ALIAS = "openai";
 const entry = (id, type = "llm") => ({
   id, type, reasonCode: "possibly_discontinued", status: 404, at: "2026-12-16T10:00:00.000Z",
 });
@@ -105,6 +105,42 @@ describe("decideReviewEntry", () => {
     } finally {
       await db.releaseProviderLease(PROVIDER, "other-owner");
     }
+  });
+
+  it("alias providerId (cx) → invalid even though it shares codex storage", async () => {
+    await db.setReviewEntries("cx", [entry("m1")]);
+    const out = await decideReviewEntry({ providerId: "cx", modelId: "m1", type: "llm", action: "dismiss" });
+    expect(out.status).toBe("invalid");
+    expect((await db.getReviewEntries("cx")).map((e) => e.id)).toEqual(["m1"]);
+    await db.setReviewEntries("cx", []);
+  });
+
+  it("missing/empty type → invalid (exact type required, no llm default)", async () => {
+    await db.setReviewEntries(ALIAS, [entry("m1")]);
+    expect((await decideReviewEntry({ providerId: PROVIDER, modelId: "m1", action: "dismiss" })).status).toBe("invalid");
+    expect((await decideReviewEntry({ providerId: PROVIDER, modelId: "m1", type: "", action: "dismiss" })).status).toBe("invalid");
+    expect((await db.getReviewEntries(ALIAS)).map((e) => e.id)).toEqual(["m1"]);
+  });
+
+  it("custom remove without a builtin shadow does NOT disable the id", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "only-custom-1", type: "llm", name: "Only" });
+    await db.setReviewEntries(ALIAS, [entry("only-custom-1")]);
+    const out = await decideReviewEntry({ providerId: PROVIDER, modelId: "only-custom-1", type: "llm", action: "remove" });
+    expect(out.status).toBe("ok");
+    expect(out.removed).toEqual(["only-custom-1"]);
+    expect(await db.getCustomModels()).toEqual([]);
+    expect(await db.getDisabledByProvider(ALIAS)).not.toContain("only-custom-1");
+  });
+
+  it("disable with a custom sibling type → dropped + reported, id stays enabled", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "sib-1", type: "embedding", name: "Sib" });
+    await db.setReviewEntries(ALIAS, [entry("sib-1", "llm")]);
+    const out = await decideReviewEntry({ providerId: PROVIDER, modelId: "sib-1", type: "llm", action: "disable" });
+    expect(out.status).toBe("ok");
+    expect(out.disabled).toEqual([]);
+    expect(out.revalidationDropped).toEqual(["sib-1"]);
+    expect(await db.getDisabledByProvider(ALIAS)).toEqual([]);
+    expect((await db.getCustomModels()).map((m) => m.type)).toEqual(["embedding"]);
   });
 
   it("aborted signal → cancelled, entry retained, model untouched", async () => {

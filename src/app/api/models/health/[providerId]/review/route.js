@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
 import { decideReviewEntry } from "@/lib/modelHealth/review.js";
+import { isKnownProvider } from "@/app/api/models/import/isKnownProvider.js";
 
 export const dynamic = "force-dynamic";
 
@@ -24,9 +25,14 @@ export async function POST(request, { params }) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
   const modelId = body?.modelId;
-  const type = typeof body?.type === "string" && body.type !== "" ? body.type : "llm";
+  // Exact type required (no silent "llm" default), and the providerId
+  // must be canonical — display aliases like "cx" share codex storage
+  // under a different lease key and are rejected here.
+  const type = typeof body?.type === "string" && body.type !== "" ? body.type : null;
   const action = body?.action;
-  if (typeof modelId !== "string" || modelId === "" || !["remove", "disable", "dismiss"].includes(action)) {
+  if (!isKnownProvider(providerId)
+    || typeof modelId !== "string" || modelId === "" || type === null
+    || !["remove", "disable", "dismiss"].includes(action)) {
     return NextResponse.json({ error: "invalid_request" }, { status: 400 });
   }
 

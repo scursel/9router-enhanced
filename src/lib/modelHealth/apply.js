@@ -14,6 +14,7 @@ import {
   addRemovedModelsTx,
   setSuspectsTx,
   setReviewEntriesTx,
+  getReviewEntriesTx,
   isLeaseHeldTx,
   getModelGenerationTx,
   getProviderNodePrefixTx,
@@ -47,6 +48,7 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
   const displayAlias = getProviderAlias(providerId);
 
   let leaseLost = false;
+  let reviewStale = false;
   let removed = [];
   let disabled = [];
   let combosChanged = [];
@@ -58,6 +60,20 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
     if (!isLeaseHeldTx(db, providerId, leaseOwner)) {
       leaseLost = true;
       return;
+    }
+
+    // Review decisions revalidate the reviewed entry INSIDE the write
+    // transaction: if another decision already consumed it, abort the
+    // whole apply before any write (no half-applied stale decision).
+    if (review?.expectEntry) {
+      const current = getReviewEntriesTx(db, review.alias);
+      const stillThere = current.some(
+        (e) => e.id === review.expectEntry.id && (e.type || "llm") === review.expectEntry.type,
+      );
+      if (!stillThere) {
+        reviewStale = true;
+        return;
+      }
     }
 
     // Revalidate first, inside the write transaction: drop anything whose
@@ -211,6 +227,12 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
     return {
       removed: [], disabled: [], combosChanged: [], combosSkipped: [],
       aliasesRemoved: [], revalidationDropped: [], status: "lease_lost",
+    };
+  }
+  if (reviewStale) {
+    return {
+      removed: [], disabled: [], combosChanged: [], combosSkipped: [],
+      aliasesRemoved: [], revalidationDropped: [], status: "review_stale",
     };
   }
 

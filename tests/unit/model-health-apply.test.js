@@ -407,4 +407,39 @@ describe("applySweepActions: cancellation, review payload, (id,type) tombstones"
     expect((await db.getCustomModels()).map((m) => m.id)).toContain("dual-2");
     await db.releaseProviderLease(PROVIDER, OWNER);
   });
+
+  it("review expectEntry missing in DB → review_stale, nothing written", async () => {
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "ghost-1", type: "llm", source: "builtin", action: "disable",
+        reasonCode: "not_in_plan", status: 403, generation: null,
+      }],
+      review: { alias: ALIAS, entries: [], expectEntry: { id: "ghost-1", type: "llm" } },
+    });
+    expect(out.status).toBe("review_stale");
+    expect(await db.getDisabledByProvider(ALIAS)).toEqual([]);
+    expect(await db.getRemovedModels(ALIAS)).toEqual([]);
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
+  it("review expectEntry present → applies and writes the remaining entries", async () => {
+    await db.setReviewEntries(ALIAS, [{
+      id: "keep-1", type: "llm", reasonCode: "possibly_not_in_plan", status: 403, at: "2026-12-16T10:00:00.000Z",
+    }]);
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "keep-1", type: "llm", source: "builtin", action: "disable",
+        reasonCode: "not_in_plan", status: 403, generation: null,
+      }],
+      review: { alias: ALIAS, entries: [], expectEntry: { id: "keep-1", type: "llm" } },
+    });
+    expect(out.status).toBe("applied");
+    expect(await db.getDisabledByProvider(ALIAS)).toContain("keep-1");
+    expect(await db.getReviewEntries(ALIAS)).toEqual([]);
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
 });

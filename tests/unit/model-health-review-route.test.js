@@ -26,11 +26,11 @@ vi.mock("@/lib/modelHealth/review.js", () => ({
 const { POST } = await import("@/app/api/models/health/[providerId]/review/route.js");
 
 const ADMIN_COOKIE = { cookie: "auth_token=valid-admin-token" };
-const post = (body, headers = ADMIN_COOKIE) => POST(new Request("http://localhost/api/models/health/cline/review", {
+const post = (body, headers = ADMIN_COOKIE, providerId = "cline") => POST(new Request(`http://localhost/api/models/health/${providerId}/review`, {
   method: "POST",
   headers: { "content-type": "application/json", ...headers },
   body: JSON.stringify(body),
-}), { params: Promise.resolve({ providerId: "cline" }) });
+}), { params: Promise.resolve({ providerId }) });
 
 beforeEach(() => {
   h.calls = [];
@@ -50,9 +50,9 @@ describe("POST review route", () => {
     expect(h.calls).toEqual([]);
   });
 
-  it("admin + valid body → 200 with the apply summary; type defaults to llm", async () => {
+  it("admin + valid body → 200 with the apply summary; exact type is required (no default)", async () => {
     h.result = { status: "ok", removed: ["m1"], disabled: [], combosChanged: [], combosSkipped: [], aliasesRemoved: [], revalidationDropped: [] };
-    const res = await post({ modelId: "m1", action: "remove" });
+    const res = await post({ modelId: "m1", type: "llm", action: "remove" });
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.status).toBe("ok");
@@ -63,10 +63,23 @@ describe("POST review route", () => {
 
   it("not_found → 404, busy → 409, cancelled → 499", async () => {
     h.result = { status: "not_found" };
-    expect((await post({ modelId: "m1", action: "dismiss" })).status).toBe(404);
+    expect((await post({ modelId: "m1", type: "llm", action: "dismiss" })).status).toBe(404);
     h.result = { status: "busy" };
-    expect((await post({ modelId: "m1", action: "dismiss" })).status).toBe(409);
+    expect((await post({ modelId: "m1", type: "llm", action: "dismiss" })).status).toBe(409);
     h.result = { status: "cancelled" };
-    expect((await post({ modelId: "m1", action: "dismiss" })).status).toBe(499);
+    expect((await post({ modelId: "m1", type: "llm", action: "dismiss" })).status).toBe(499);
+  });
+
+  it("missing or empty type → 400, decision never runs (no llm default)", async () => {
+    expect((await post({ modelId: "m1", action: "remove" })).status).toBe(400);
+    expect((await post({ modelId: "m1", type: "", action: "remove" })).status).toBe(400);
+    expect((await post({ modelId: "m1", type: 42, action: "remove" })).status).toBe(400);
+    expect(h.calls).toEqual([]);
+  });
+
+  it("alias providerId (cx for codex) → 400, decision never runs under a foreign lease", async () => {
+    const res = await post({ modelId: "m1", type: "llm", action: "remove" }, ADMIN_COOKIE, "cx");
+    expect(res.status).toBe(400);
+    expect(h.calls).toEqual([]);
   });
 });
