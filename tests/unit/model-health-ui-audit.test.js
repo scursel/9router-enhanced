@@ -51,6 +51,12 @@ describe("AutoModelHealthCard", () => {
     expect(CARD).toContain("lastResult && (");
     expect(CARD).not.toContain("{lastRunAt && lastResult && (");
   });
+
+  it("shows lastResult.at independently — a newer failure is not masked by the previous success time", () => {
+    expect(CARD).toContain("lastResultAt && (");
+    // The old ternary preferred lastRunAt and hid lastResultAt whenever both existed.
+    expect(CARD).not.toMatch(/\{\s*lastRunAt \? \(/);
+  });
 });
 
 describe("ModelHealthSection per-pass counts", () => {

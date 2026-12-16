@@ -178,11 +178,12 @@ export default function AutoModelHealthCard() {
         {lastResult && (
           <div className="pt-4 border-t border-border">
             <p className="text-sm font-medium mb-2">
-              {lastRunAt ? (
-                <><span>{translate("Last run")}</span>: <span className="font-normal text-text-muted">{lastRunAt}</span></>
-              ) : lastResultAt ? (
+              {lastResultAt && (
                 <><span>{translate("Last result")}</span>: <span className="font-normal text-text-muted">{lastResultAt}</span></>
-              ) : null}
+              )}
+              {lastRunAt && (
+                <span className="ml-2"><span>{translate("Last run")}</span>: <span className="font-normal text-text-muted">{lastRunAt}</span></span>
+              )}
             </p>
             <div className="space-y-2">
               {lastResult.providers && lastResult.providers.length > 0 ? (
