@@ -1,0 +1,199 @@
+// Task 8 — apply sweep actions atomically under lease.
+// One transaction: lease check, generation revalidation, delete/disable,
+// tombstones, alias pruning, combo pruning (skip-if-emptied). Rotation
+// reset happens after commit.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+
+const originalDataDir = process.env.DATA_DIR;
+let tempDir;
+let db;
+let applySweepActions;
+
+const PROVIDER = "providertest";
+const ALIAS = "providertest";
+const OWNER = "health-manual:test-owner";
+
+async function gen(id) {
+  const adapter = await db.getAdapter();
+  return db.getModelGenerationTx(adapter, ALIAS, id);
+}
+
+async function lease(owner = OWNER) {
+  await db.acquireProviderLease(PROVIDER, owner === OWNER ? "other-owner" : owner, 60_000).catch(() => {});
+  await db.releaseProviderLease(PROVIDER, "other-owner");
+  await db.acquireProviderLease(PROVIDER, owner, 60_000);
+}
+
+beforeAll(async () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-mh-apply-"));
+  process.env.DATA_DIR = tempDir;
+  vi.resetModules();
+  db = await import("@/lib/db/index.js");
+  ({ applySweepActions } = await import("@/lib/modelHealth/apply.js"));
+  await db.initDb();
+});
+
+afterAll(() => {
+  if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  if (originalDataDir === undefined) delete process.env.DATA_DIR;
+  else process.env.DATA_DIR = originalDataDir;
+});
+
+beforeEach(async () => {
+  for (const m of await db.getCustomModels()) {
+    await db.deleteCustomModel({ providerAlias: m.providerAlias, id: m.id, type: m.type || "llm" });
+  }
+  for (const name of Object.keys(await db.getModelAliases())) await db.deleteModelAlias(name);
+  for (const combo of await db.getCombos()) await db.deleteCombo(combo.id);
+  await db.updateSettings({ comboStrategies: {} });
+  await db.releaseProviderLease(PROVIDER, OWNER);
+  await db.releaseProviderLease(PROVIDER, "other-owner");
+  await db.clearRemovedModels(ALIAS, null);
+  await db.setSuspects(ALIAS, {});
+  await db.enableModels(ALIAS, null);
+});
+
+describe("applySweepActions", () => {
+  it("custom remove → record deleted (right type), tombstone discontinued, alias deleted", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "gone-1", type: "llm", name: "Gone" });
+    await db.setModelAlias("myalias", `${ALIAS}/gone-1`);
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "gone-1", type: "llm", source: "custom", action: "remove",
+        reasonCode: "model_not_found", status: 404, generation: await gen("gone-1"),
+      }],
+    });
+    expect(out.status).toBe("applied");
+    expect(out.removed.map((r) => r.id)).toEqual(["gone-1"]);
+    expect(out.aliasesRemoved).toEqual(["myalias"]);
+    expect(await db.getCustomModels()).toEqual([]);
+    expect(await db.getModelAliases()).toEqual({});
+    expect(await db.getRemovedModels(ALIAS)).toMatchObject([{ id: "gone-1", type: "llm", reason: "discontinued" }]);
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
+  it("builtin remove → disabled + tombstone discontinued (no delete)", async () => {
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "builtin-1", type: "llm", source: "builtin", action: "remove",
+        reasonCode: "model_deprecated", status: 404, generation: await gen("builtin-1"),
+      }],
+    });
+    expect(out.status).toBe("applied");
+    expect(await db.getDisabledByProvider(ALIAS)).toContain("builtin-1");
+    expect(await db.getRemovedModels(ALIAS)).toMatchObject([{ id: "builtin-1", reason: "discontinued" }]);
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
+  it("disable → disabled + tombstone not_in_plan", async () => {
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "plan-1", type: "llm", source: "live", action: "disable",
+        reasonCode: "not_in_plan", status: 403, generation: await gen("plan-1"),
+      }],
+    });
+    expect(out.status).toBe("applied");
+    expect(out.disabled.map((d) => d.id)).toEqual(["plan-1"]);
+    expect(await db.getDisabledByProvider(ALIAS)).toContain("plan-1");
+    expect(await db.getRemovedModels(ALIAS)).toMatchObject([{ id: "plan-1", reason: "not_in_plan" }]);
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
+  it("Review Focus #3: single-member combo untouched + skipped, model still actioned", async () => {
+    await db.createCombo({ name: "solo", models: [`${ALIAS}/only-1`] });
+    await db.createCombo({ name: "pair", models: [`${ALIAS}/only-1`, "other/m2"] });
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "only-1", type: "llm", source: "builtin", action: "disable",
+        reasonCode: "not_in_plan", status: 403, generation: await gen("only-1"),
+      }],
+    });
+    expect(out.status).toBe("applied");
+    expect(out.combosSkipped).toEqual([expect.objectContaining({ name: "solo" })]);
+    expect(out.combosChanged.map((c) => c.name)).toEqual(["pair"]);
+    expect((await db.getComboByName("solo")).models).toEqual([`${ALIAS}/only-1`]);
+    expect((await db.getComboByName("pair")).models).toEqual(["other/m2"]);
+    expect(await db.getDisabledByProvider(ALIAS)).toContain("only-1");
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
+  it("lease not held → nothing written (suspects included)", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "keep-1", type: "llm" });
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "keep-1", type: "llm", source: "custom", action: "remove",
+        reasonCode: "model_not_found", status: 404, generation: await gen("keep-1"),
+      }],
+      suspects: { alias: ALIAS, map: { "keep-1": { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: "2026-12-16T00:00:00.000Z", source: "sweep" } } },
+    });
+    expect(out.status).toBe("lease_lost");
+    expect(await db.getCustomModels()).toHaveLength(1);
+    expect(await db.getRemovedModels(ALIAS)).toEqual([]);
+    expect(await db.getSuspects(ALIAS)).toEqual({});
+  });
+
+  it("identical same-id re-import after the snapshot → revalidation dropped", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "reimp-1", type: "llm", name: "R" });
+    const snapshot = await gen("reimp-1");
+    await db.addCustomModel({ providerAlias: ALIAS, id: "reimp-1", type: "llm", name: "R" }); // identical re-import bumps
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "reimp-1", type: "llm", source: "custom", action: "remove",
+        reasonCode: "model_not_found", status: 404, generation: snapshot,
+      }],
+    });
+    expect(out.status).toBe("applied");
+    expect(out.revalidationDropped).toEqual(["reimp-1"]);
+    expect(out.removed).toEqual([]);
+    expect(await db.getCustomModels()).toHaveLength(1);
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
+  it("a throw inside the transaction leaves the DB unchanged (rollback)", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "roll-1", type: "llm" });
+    await lease();
+    const circular = {};
+    circular.self = circular;
+    await expect(applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "roll-1", type: "llm", source: "custom", action: "remove",
+        reasonCode: "model_not_found", status: 404, generation: await gen("roll-1"),
+      }],
+      suspects: { alias: ALIAS, map: circular },
+    })).rejects.toThrow();
+    // Default adapter (node:sqlite here). driver.js has no test force-switch
+    // for sql.js, so the sql.js rollback run is not duplicated — see report.
+    expect(await db.getCustomModels()).toHaveLength(1);
+    expect(await db.getRemovedModels(ALIAS)).toEqual([]);
+    expect(await db.getSuspects(ALIAS)).toEqual({});
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
+  it("suspects are written in the same transaction when the lease holds", async () => {
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [],
+      suspects: { alias: ALIAS, map: { "s-1": { verdict: "disable", reasonCode: "not_in_plan", firstSeenAt: "2026-12-16T00:00:00.000Z", source: "sweep" } } },
+    });
+    expect(out.status).toBe("applied");
+    expect(await db.getSuspects(ALIAS)).toMatchObject({ "s-1": { verdict: "disable" } });
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+});
