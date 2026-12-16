@@ -487,6 +487,10 @@ export class OpenCodeExecutor extends BaseExecutor {
     // with backoff, and hand back every other response untouched.
     for (let attempt = 1; ; attempt++) {
       const result = await run();
+      // Probe context: exactly one dispatch. No overload retry (a retry
+      // could replace the veto evidence) and no session eviction (the
+      // shared session cache belongs to production traffic).
+      if (isProbeContext()) return result;
       const rejection = await classifyRejection(result?.response);
       if (rejection === "session") {
         // A client-supplied native session is not ours to replace; this only

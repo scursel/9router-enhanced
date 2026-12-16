@@ -602,7 +602,7 @@ async function acquireAccessToken(userToken, signal, log) {
   const json = await resp.json();
   if (json?.code && json.code !== 0) {
     const errMsg = json.msg || json?.data?.biz_msg || `error code ${json.code}`;
-    tokenCache.delete(userToken);
+    if (!isProbeContext()) tokenCache.delete(userToken);
     throw new Error(`DeepSeek rejected token: ${errMsg}`);
   }
   const bizData = json?.data?.biz_data || json?.biz_data;
@@ -841,7 +841,7 @@ export class DeepSeekWebExecutor extends BaseExecutor {
     // Per-connection memory config. Defaults preserve the legacy
     // fresh-session-per-request, last-user-message-only behavior.
     const psd = rawCreds.providerSpecificData ?? {};
-    const persistSession = psd.persistSession === true;
+    const persistSession = psd.persistSession === true && !isProbeContext();
     const historyWindow =
       typeof psd.historyWindow === "number" && psd.historyWindow > 0 ? psd.historyWindow : 0;
 
@@ -943,7 +943,7 @@ export class DeepSeekWebExecutor extends BaseExecutor {
         const status = resp.status;
         let errMsg = `DeepSeek API error (${status})`;
         if (status === 401 || status === 403) {
-          tokenCache.delete(userToken);
+          if (!isProbeContext()) tokenCache.delete(userToken);
           errMsg = "DeepSeek token expired — get a fresh userToken from localStorage.";
         } else if (status === 429) {
           errMsg = "DeepSeek rate limited. Wait and retry.";
@@ -979,7 +979,7 @@ export class DeepSeekWebExecutor extends BaseExecutor {
             const errMsg = `DeepSeek error ${parsed.code}: ${parsed.message}`;
             log?.warn?.("DEEPSEEK-WEB", errMsg);
             const status = parsed.code === 40003 ? 401 : parsed.code === 40002 ? 429 : 502;
-            if (parsed.code === 40003) {
+            if (parsed.code === 40003 && !isProbeContext()) {
               tokenCache.delete(userToken);
             }
             if (persistSession) sessionCache.delete(userToken);
@@ -1034,7 +1034,7 @@ export class DeepSeekWebExecutor extends BaseExecutor {
             transformedBody: requestPayload,
           };
         };
-        if (hasMalformedDeepSeekToolIntent(parsed.content, requestedTools)) {
+        if (!isProbeContext() && hasMalformedDeepSeekToolIntent(parsed.content, requestedTools)) {
           log?.warn?.("DEEPSEEK-WEB", "Malformed tool envelope — retrying once with nonce binding");
           sessionCache.delete(userToken);
           await deleteSessionOnDeepSeek(accessToken, sessionId).catch(() => {});

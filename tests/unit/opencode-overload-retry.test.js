@@ -251,6 +251,31 @@ describe("OpenCodeExecutor session invalidation", () => {
     expect(baseExecuteMock.mock.calls.map(sessionOf)).toEqual([native, native]);
   });
 
+  it("probe context: overload 429 returned as-is after ONE dispatch (no retry)", async () => {
+    baseExecuteMock.mockResolvedValue(upstream(429, OVERLOAD));
+    const { runInProbeContext } = await import("../../open-sse/utils/probeContext.js");
+    const executor = new OpenCodeExecutor("opencode", {});
+    const result = await runInProbeContext(() => run(executor, { debug: vi.fn() }));
+    expect(baseExecuteMock).toHaveBeenCalledTimes(1);
+    expect(result.value.response.status).toBe(429);
+  });
+
+  it("probe context: session rejection does not evict the production session", async () => {
+    const { runInProbeContext } = await import("../../open-sse/utils/probeContext.js");
+    const { stableSessionId } = await import("../../open-sse/executors/opencode.js");
+    const executor = new OpenCodeExecutor("opencode", {});
+    const credentials = { apiKey: "probe-session-key" };
+    // Mint the production stable session outside any probe.
+    baseExecuteMock.mockResolvedValueOnce(upstream(200, "data: ok\n\n"));
+    await run(executor, undefined, credentials);
+    const minted = stableSessionId(credentials);
+    // Probe hits a 403 (session rejection) — must not forget the session.
+    baseExecuteMock.mockResolvedValueOnce(upstream(403, "forbidden"));
+    await runInProbeContext(() => run(executor, undefined, credentials));
+    expect(baseExecuteMock).toHaveBeenCalledTimes(2);
+    expect(stableSessionId(credentials)).toBe(minted);
+  });
+
   it("forgetOpencodeSession ignores ids it never minted", () => {
     expect(forgetOpencodeSession("ses_unknown")).toBe(false);
     expect(forgetOpencodeSession(undefined)).toBe(false);
