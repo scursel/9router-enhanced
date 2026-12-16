@@ -26,7 +26,7 @@
 //  11. a strict policy never downgrades TLS (no insecure retry);
 //  11b. a strict connection never rides a plaintext relay (refused before egress);
 //  12. describeEgressError redacts the proxy for a suppressing policy.
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockRootUndiciFetch } from "../helpers/undiciFetchMock.js";
 
 const { fetchState, db, logger } = vi.hoisted(() => ({
@@ -127,6 +127,15 @@ const claudeConnection = (providerSpecificData) => ({
 
 describe("probe/reset paths keep the connection's egress policy", () => {
   const savedEnv = { ...process.env };
+
+  // The first import of the usage route transforms its whole module graph
+  // (~5s on a cold cache), which pushed the first test past the default 5s
+  // timeout. Warm the transform cache once here, under a generous hook
+  // timeout; vi.resetModules() in beforeEach still gives each test a fresh
+  // module instance, it just no longer pays the transform cost.
+  beforeAll(async () => {
+    await import("../../src/app/api/usage/[connectionId]/route.js");
+  }, 60_000);
 
   beforeEach(async () => {
     vi.resetModules();
