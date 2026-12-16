@@ -3,7 +3,7 @@
 // sweep and import mutations additionally require a verified dashboard
 // session cookie (or the strict local no-login branch).
 
-import { describe, it, expect, vi, beforeEach, afterAll } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from "vitest";
 
 const h = vi.hoisted(() => ({
   settings: { requireLogin: true },
@@ -203,6 +203,13 @@ describe("POST /api/providers/[providerId]/health (current path until Task 10 mo
 });
 
 describe("legacy mutation routes without admin → 403", () => {
+  // The import route's first load transforms a large module graph (~4.5s on
+  // its own, more under load), which pushed the first test past vitest's
+  // default 5s. Pay that once here under a wide hook timeout.
+  beforeAll(async () => {
+    await import("@/app/api/models/import/[providerId]/route.js");
+  }, 60_000);
+
   it("POST /api/models/import/[providerId] without admin → 403", async () => {
     const { POST } = await import("@/app/api/models/import/[providerId]/route.js");
     const res = await POST(req({}, "http://localhost/api/models/import/cline"), params("cline"));
