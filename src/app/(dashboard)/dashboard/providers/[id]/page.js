@@ -19,6 +19,7 @@ import { applyQoderModelNames, getProviderCustomModelRows } from "@/shared/utils
 import { connectionCanSyncCatalog, LIVE_CATALOG_PROVIDERS } from "@/shared/utils/importProviderModels";
 import { readModelTestResult } from "@/shared/utils/modelTestResult";
 import ModelRow from "./ModelRow";
+import ModelHealthSection from "./ModelHealthSection";
 import CompatibleModelsSection from "./CompatibleModelsSection";
 import ImportModelsModal from "./ImportModelsModal";
 import ConnectionRow from "./ConnectionRow";
@@ -52,6 +53,17 @@ const AUTO_PING_SETTINGS_KEYS = {
   claude: "claudeAutoPing",
   codex: "codexAutoPing",
 };
+
+// Live-discovery failures arrive as allowlisted warningCodes (never raw
+// upstream text); map them to user-facing copy here.
+const DISCOVERY_WARNING_MESSAGES = {
+  discovery_http_error: "Live model discovery failed; showing the available catalog.",
+  discovery_network_error: "Live model discovery failed; showing the available catalog.",
+  discovery_blocked_url: "Live model discovery was blocked; showing the available catalog.",
+  discovery_bad_json: "Live model discovery returned an unreadable response; showing the available catalog.",
+};
+const discoveryWarningMessage = (code) =>
+  (code && DISCOVERY_WARNING_MESSAGES[code]) || "Live model discovery did not return models; showing the available catalog.";
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -664,12 +676,12 @@ export default function ProviderDetailPage() {
         if (cancelled) return;
         if (ok && Array.isArray(data?.models) && data.models.length > 0) {
           setLiveModels(data.models);
-          if (providerId === "zed" && data?.warning) setLiveModelsError(data.warning);
+          if (providerId === "zed" && data?.warningCode) setLiveModelsError(discoveryWarningMessage(data.warningCode));
           return;
         }
         if (providerId === "zed") {
           setLiveModels([]);
-          setLiveModelsError(data?.warning || data?.error || "Zed returned no live models.");
+          setLiveModelsError(data?.warningCode ? discoveryWarningMessage(data.warningCode) : "Zed returned no live models.");
         }
       })
       .catch(() => {
@@ -750,6 +762,12 @@ export default function ProviderDetailPage() {
     if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("customModelChanged"));
     refreshModelCaps();
   };
+
+  const handleSweepDone = useCallback(async () => {
+    await Promise.all([fetchCustomModels(), fetchDisabledModels(), fetchCombos(), fetchAliases()]);
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("customModelChanged"));
+    refreshModelCaps();
+  }, [fetchCustomModels, fetchDisabledModels, fetchCombos, fetchAliases]);
 
   const deleteCustomModelNow = async (modelId, type, providerAliasOverride) => {
     try {
@@ -2162,6 +2180,7 @@ export default function ProviderDetailPage() {
         {providerId === "zed" && !!liveModelsError && (
           <p className="text-xs text-red-500 mb-3 break-words">{liveModelsError}</p>
         )}
+        <ModelHealthSection providerId={providerId} onSweepDone={handleSweepDone} />
         {renderModelsSection()}
       </Card>
 
