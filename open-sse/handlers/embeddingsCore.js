@@ -31,6 +31,7 @@ export async function handleEmbeddingsCore({
   log,
   onCredentialsRefreshed,
   onRequestSuccess,
+  clientSignal = null,
 }) {
   const { provider, model } = modelInfo;
 
@@ -81,13 +82,17 @@ export async function handleEmbeddingsCore({
 
   let providerResponse;
   try {
+    const timeoutSignal = typeof AbortSignal?.timeout === "function"
+      ? AbortSignal.timeout(FETCH_CONNECT_TIMEOUT_MS)
+      : null;
+    const fetchSignal = clientSignal
+      ? AbortSignal.any([clientSignal, timeoutSignal].filter(Boolean))
+      : timeoutSignal;
     providerResponse = await fetch(url, {
       method: "POST",
       headers,
       body: JSON.stringify(requestBody),
-      ...(typeof AbortSignal?.timeout === "function"
-        ? { signal: AbortSignal.timeout(FETCH_CONNECT_TIMEOUT_MS) }
-        : {}),
+      ...(fetchSignal ? { signal: fetchSignal } : {}),
     });
   } catch (error) {
     recordProbeUpstreamError({ status: HTTP_STATUS.BAD_GATEWAY, code: null, message: error.message || String(error), local: true });
