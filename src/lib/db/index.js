@@ -60,6 +60,9 @@ export {
   getSuspects, setSuspects, getSuspectsTx, setSuspectsTx,
 } from "./repos/modelHealthSuspectsRepo.js";
 export {
+  getReviewEntries, setReviewEntries, getReviewEntriesTx, setReviewEntriesTx,
+} from "./repos/modelHealthReviewRepo.js";
+export {
   acquireProviderLease, renewProviderLease, releaseProviderLease, isLeaseHeldTx,
 } from "./repos/providerLeaseRepo.js";
 export {
@@ -148,7 +151,7 @@ export async function importDb(payload) {
     db.run(`DELETE FROM proxyPools`);
     db.run(`DELETE FROM apiKeys`);
     db.run(`DELETE FROM combos`);
-    db.run(`DELETE FROM kv WHERE scope IN ('modelAliases', 'customModels', 'mitmAlias', 'pricing', 'disabledModels', 'removedModels', 'modelHealthSuspects', 'providerLeases', 'modelGenerations')`);
+    db.run(`DELETE FROM kv WHERE scope IN ('modelAliases', 'customModels', 'mitmAlias', 'pricing', 'disabledModels', 'removedModels', 'modelHealthSuspects', 'modelHealthReview', 'providerLeases', 'modelGenerations')`);
 
     // Settings
     if (payload.settings) {

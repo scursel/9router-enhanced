@@ -54,6 +54,7 @@ beforeEach(async () => {
   await db.releaseProviderLease(PROVIDER, "other-owner");
   await db.clearRemovedModels(ALIAS, null);
   await db.setSuspects(ALIAS, {});
+  await db.setReviewEntries(ALIAS, []);
   await db.enableModels(ALIAS, null);
 });
 
@@ -283,6 +284,86 @@ describe("applySweepActions", () => {
     });
     expect(out.status).toBe("applied");
     expect(await db.getSuspects(ALIAS)).toMatchObject({ "s-1": { verdict: "disable" } });
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+});
+
+describe("applySweepActions: cancellation, review payload, (id,type) tombstones", () => {
+  it("aborted signal → cancelled before the transaction; nothing written", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "keep-1", type: "llm", name: "Keep" });
+    await lease();
+    const controller = new AbortController();
+    controller.abort();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER, signal: controller.signal,
+      actions: [{
+        id: "keep-1", type: "llm", source: "custom", action: "remove",
+        reasonCode: "model_not_found", status: 404, generation: await gen("keep-1"),
+      }],
+      review: { alias: ALIAS, entries: [{ id: "keep-1", type: "llm", reasonCode: "possibly_discontinued", status: 404, at: "2026-12-16T10:00:00.000Z" }] },
+    });
+    expect(out.status).toBe("cancelled");
+    expect((await db.getCustomModels()).map((m) => m.id)).toContain("keep-1");
+    expect(await db.getRemovedModels(ALIAS)).toEqual([]);
+    expect(await db.getReviewEntries(ALIAS)).toEqual([]);
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
+  it("review payload rides the same transaction as actions", async () => {
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [],
+      review: { alias: ALIAS, entries: [{ id: "rev-1", type: "llm", reasonCode: "possibly_discontinued", status: 404, at: "2026-12-16T10:00:00.000Z" }] },
+    });
+    expect(out.status).toBe("applied");
+    expect(await db.getReviewEntries(ALIAS)).toMatchObject([{ id: "rev-1", type: "llm", reasonCode: "possibly_discontinued", status: 404 }]);
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
+  it("lease lost → review payload not written", async () => {
+    // No lease held by OWNER here.
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [],
+      review: { alias: ALIAS, entries: [{ id: "rev-2", type: "llm", reasonCode: "possibly_discontinued", status: 404, at: "2026-12-16T10:00:00.000Z" }] },
+    });
+    expect(out.status).toBe("lease_lost");
+    expect(await db.getReviewEntries(ALIAS)).toEqual([]);
+  });
+
+  it("tombstone for (id,embedding) does not block remove of custom (id,llm); generation null skips the generation check", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "dual-1", type: "llm", name: "Dual LLM" });
+    await db.addCustomModel({ providerAlias: ALIAS, id: "dual-1", type: "embedding", name: "Dual EMB" });
+    await db.addRemovedModels(ALIAS, [{ id: "dual-1", type: "embedding", reason: "discontinued" }]);
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "dual-1", type: "llm", source: "custom", action: "remove",
+        reasonCode: "model_not_found", status: 404, generation: null,
+      }],
+    });
+    expect(out.status).toBe("applied");
+    expect(out.revalidationDropped).toEqual([]);
+    const remaining = await db.getCustomModels();
+    expect(remaining.map((m) => `${m.id}:${m.type}`)).toEqual(["dual-1:embedding"]);
+    await db.releaseProviderLease(PROVIDER, OWNER);
+  });
+
+  it("tombstone for the SAME (id,type) blocks the action", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "dual-2", type: "llm", name: "Dual2" });
+    await db.addRemovedModels(ALIAS, [{ id: "dual-2", type: "llm", reason: "discontinued" }]);
+    await lease();
+    const out = await applySweepActions({
+      providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: OWNER,
+      actions: [{
+        id: "dual-2", type: "llm", source: "custom", action: "remove",
+        reasonCode: "model_not_found", status: 404, generation: await gen("dual-2"),
+      }],
+    });
+    expect(out.revalidationDropped).toEqual(["dual-2"]);
+    expect((await db.getCustomModels()).map((m) => m.id)).toContain("dual-2");
     await db.releaseProviderLease(PROVIDER, OWNER);
   });
 });

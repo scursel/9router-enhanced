@@ -1,0 +1,51 @@
+import { getAdapter } from "../driver.js";
+import { kvGetTx, kvSetTx, kvDeleteTx } from "../helpers/kvStore.js";
+
+const SCOPE = "modelHealthReview";
+
+// Models flagged "probably discontinued / probably not in plan" by a sweep
+// that could not PROVE it with an allowlisted signature. Automatic action
+// never touches these; the user decides per model (Remove / Disable /
+// Dismiss on the provider page). Value per alias:
+// Array<{ id, type, reasonCode: "possibly_discontinued"|"possibly_not_in_plan", status: number|null, at: ISO }>
+// Codes/ids/status/time only — never raw upstream text. Identity is
+// (id, type): an entry (or action) for one type never suppresses the other.
+
+function normalizeEntry(e) {
+  if (!e || typeof e !== "object" || !e.id) return null;
+  return {
+    id: String(e.id),
+    type: e.type || "llm",
+    reasonCode: e.reasonCode === "possibly_not_in_plan" ? "possibly_not_in_plan" : "possibly_discontinued",
+    status: Number.isFinite(e.status) ? e.status : null,
+    at: typeof e.at === "string" && e.at !== "" ? e.at : new Date().toISOString(),
+  };
+}
+
+export function getReviewEntriesTx(db, alias) {
+  const rows = kvGetTx(db, SCOPE, alias, []);
+  if (!Array.isArray(rows)) return [];
+  return rows.map(normalizeEntry).filter(Boolean);
+}
+
+export function setReviewEntriesTx(db, alias, entries) {
+  const next = (Array.isArray(entries) ? entries : []).map(normalizeEntry).filter(Boolean);
+  if (next.length === 0) {
+    kvDeleteTx(db, SCOPE, alias);
+    return [];
+  }
+  kvSetTx(db, SCOPE, alias, next);
+  return next;
+}
+
+export async function getReviewEntries(alias) {
+  const db = await getAdapter();
+  return getReviewEntriesTx(db, alias);
+}
+
+export async function setReviewEntries(alias, entries) {
+  const db = await getAdapter();
+  let out = [];
+  db.transaction(() => { out = setReviewEntriesTx(db, alias, entries); });
+  return out;
+}

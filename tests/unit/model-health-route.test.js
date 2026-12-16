@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   saveSettingsCalls: [],
   removed: [],
   suspectsMap: {},
+  reviewEntries: [],
 }));
 
 vi.mock("@/lib/auth/dashboardSession.js", () => ({
@@ -36,6 +37,7 @@ vi.mock("@/lib/db/index.js", () => ({
   },
   getRemovedModels: async () => h.removed,
   getSuspects: async () => h.suspectsMap,
+  getReviewEntries: async () => h.reviewEntries || [],
 }));
 vi.mock("@/lib/modelHealth/rules.js", () => ({
   listHealthRules: async () => ({ ...h.rules }),
@@ -284,7 +286,8 @@ describe("GET /api/models/health/[providerId] + PUT rule", () => {
     const body = await okRes.json();
     expect(body.rule).toMatchObject({ enabled: true });
     expect(body.removed).toHaveLength(1);
-    expect(body.suspects).toEqual([{ id: "m7", verdict: "remove", reasonCode: "model_not_found" }]);
+    expect(body.suspects).toEqual([{ id: "m7", type: "llm", verdict: "remove", reasonCode: "model_not_found" }]);
+    expect(body.review).toEqual([]);
     const denied = await health.GET(req({}, "http://localhost/api/models/health/cline", "GET"), params("cline"));
     expect(denied.status).toBe(403);
   });

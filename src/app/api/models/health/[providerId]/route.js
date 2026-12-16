@@ -4,7 +4,7 @@ import { getHealthRule } from "@/lib/modelHealth/rules.js";
 import { runModelHealthSweep } from "@/lib/modelHealth/sweep.js";
 import {
   acquireProviderLease, releaseProviderLease,
-  getRemovedModels, getSuspects,
+  getRemovedModels, getSuspects, getReviewEntries,
 } from "@/lib/db/index.js";
 import { resolveStorageAlias } from "@/lib/modelImport/candidates.js";
 import { LEASE_TTL_MS } from "@/lib/modelHealth/constants.js";
@@ -21,20 +21,27 @@ export const dynamic = "force-dynamic";
 // routes that trigger sweeps.
 
 // GET /api/models/health/[providerId] - saved daily-sweep rule, tombstones,
-// and pending suspects (ids + verdict/reasonCode only).
+// pending suspects ((id, type) + verdict/reasonCode only) and pending
+// review entries ("needs your review": ids/codes/status only).
 export async function GET(request, { params }) {
   if (!(await requireDashboardAdmin(request))) return forbidden();
   const { providerId } = await params;
   const storageAlias = resolveStorageAlias(providerId);
-  const [rule, removed, suspectsMap] = await Promise.all([
+  const [rule, removed, suspectsMap, review] = await Promise.all([
     getHealthRule(providerId),
     getRemovedModels(storageAlias),
     getSuspects(storageAlias),
+    getReviewEntries(storageAlias),
   ]);
-  const suspects = Object.entries(suspectsMap || {}).map(([id, s]) => ({
-    id, verdict: s.verdict, reasonCode: s.reasonCode,
-  }));
-  return NextResponse.json({ rule, removed, suspects });
+  const suspects = Object.entries(suspectsMap || {}).map(([key, s]) => {
+    const sep = key.indexOf("\u0000");
+    return {
+      id: sep >= 0 ? key.slice(0, sep) : key,
+      type: sep >= 0 ? key.slice(sep + 1) : (s?.type || "llm"),
+      verdict: s?.verdict, reasonCode: s?.reasonCode,
+    };
+  });
+  return NextResponse.json({ rule, removed, suspects, review: review || [] });
 }
 
 // POST /api/models/health/[providerId] - run a manual sweep, NDJSON events.

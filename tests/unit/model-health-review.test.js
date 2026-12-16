@@ -1,0 +1,119 @@
+// Review-list decisions: a user Remove/Disable/Dismiss on a "needs your
+// review" entry applies through the same lease + single-transaction apply
+// path as a sweep, removes the entry, and is keyed by (id, type).
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+
+const originalDataDir = process.env.DATA_DIR;
+let tempDir;
+let db;
+let decideReviewEntry;
+
+const PROVIDER = "providertest";
+const ALIAS = "providertest";
+const entry = (id, type = "llm") => ({
+  id, type, reasonCode: "possibly_discontinued", status: 404, at: "2026-12-16T10:00:00.000Z",
+});
+
+beforeAll(async () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-mh-review-"));
+  process.env.DATA_DIR = tempDir;
+  vi.resetModules();
+  db = await import("@/lib/db/index.js");
+  ({ decideReviewEntry } = await import("@/lib/modelHealth/review.js"));
+  await db.initDb();
+});
+
+afterAll(() => {
+  if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  if (originalDataDir === undefined) delete process.env.DATA_DIR;
+  else process.env.DATA_DIR = originalDataDir;
+});
+
+beforeEach(async () => {
+  for (const m of await db.getCustomModels()) {
+    await db.deleteCustomModel({ providerAlias: m.providerAlias, id: m.id, type: m.type || "llm" });
+  }
+  for (const combo of await db.getCombos()) await db.deleteCombo(combo.id);
+  await db.clearRemovedModels(ALIAS, null);
+  await db.setReviewEntries(ALIAS, []);
+  await db.enableModels(ALIAS, null);
+});
+
+describe("decideReviewEntry", () => {
+  it("dismiss removes only the entry; the model is untouched", async () => {
+    await db.setReviewEntries(ALIAS, [entry("m1"), entry("m2")]);
+    const out = await decideReviewEntry({ providerId: PROVIDER, modelId: "m1", type: "llm", action: "dismiss" });
+    expect(out.status).toBe("ok");
+    expect((await db.getReviewEntries(ALIAS)).map((e) => e.id)).toEqual(["m2"]);
+    expect(await db.getRemovedModels(ALIAS)).toEqual([]);
+    expect(await db.getDisabledByProvider(ALIAS)).toEqual([]);
+  });
+
+  it("remove on a custom model deletes the record, tombstones it, clears the entry", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "gone-1", type: "llm", name: "Gone" });
+    await db.setReviewEntries(ALIAS, [entry("gone-1")]);
+    const out = await decideReviewEntry({ providerId: PROVIDER, modelId: "gone-1", type: "llm", action: "remove" });
+    expect(out.status).toBe("ok");
+    expect(out.removed).toEqual(["gone-1"]);
+    expect(await db.getCustomModels()).toEqual([]);
+    expect(await db.getRemovedModels(ALIAS)).toMatchObject([{ id: "gone-1", type: "llm", reason: "discontinued" }]);
+    expect(await db.getReviewEntries(ALIAS)).toEqual([]);
+  });
+
+  it("disable on a model with no custom record lands in the disabled list", async () => {
+    await db.setReviewEntries(ALIAS, [entry("builtin-1")]);
+    const out = await decideReviewEntry({ providerId: PROVIDER, modelId: "builtin-1", type: "llm", action: "disable" });
+    expect(out.status).toBe("ok");
+    expect(out.disabled).toEqual(["builtin-1"]);
+    expect(await db.getDisabledByProvider(ALIAS)).toEqual(["builtin-1"]);
+    expect(await db.getReviewEntries(ALIAS)).toEqual([]);
+  });
+
+  it("actions are keyed by (id, type): removing (id,llm) leaves the (id,embedding) entry and record", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "dual", type: "llm", name: "Dual LLM" });
+    await db.addCustomModel({ providerAlias: ALIAS, id: "dual", type: "embedding", name: "Dual EMB" });
+    await db.setReviewEntries(ALIAS, [entry("dual", "llm"), entry("dual", "embedding")]);
+    const out = await decideReviewEntry({ providerId: PROVIDER, modelId: "dual", type: "llm", action: "remove" });
+    expect(out.status).toBe("ok");
+    expect((await db.getReviewEntries(ALIAS)).map((e) => `${e.id}:${e.type}`)).toEqual(["dual:embedding"]);
+    expect((await db.getCustomModels()).map((m) => `${m.id}:${m.type}`)).toEqual(["dual:embedding"]);
+  });
+
+  it("missing entry → not_found, nothing written", async () => {
+    const out = await decideReviewEntry({ providerId: PROVIDER, modelId: "nope", type: "llm", action: "dismiss" });
+    expect(out.status).toBe("not_found");
+  });
+
+  it("invalid action → invalid", async () => {
+    await db.setReviewEntries(ALIAS, [entry("m1")]);
+    const out = await decideReviewEntry({ providerId: PROVIDER, modelId: "m1", type: "llm", action: "explode" });
+    expect(out.status).toBe("invalid");
+    expect((await db.getReviewEntries(ALIAS)).map((e) => e.id)).toEqual(["m1"]);
+  });
+
+  it("lease held by someone else → busy, entry retained", async () => {
+    await db.setReviewEntries(ALIAS, [entry("m1")]);
+    await db.acquireProviderLease(PROVIDER, "other-owner", 60_000);
+    try {
+      const out = await decideReviewEntry({ providerId: PROVIDER, modelId: "m1", type: "llm", action: "dismiss" });
+      expect(out.status).toBe("busy");
+      expect((await db.getReviewEntries(ALIAS)).map((e) => e.id)).toEqual(["m1"]);
+    } finally {
+      await db.releaseProviderLease(PROVIDER, "other-owner");
+    }
+  });
+
+  it("aborted signal → cancelled, entry retained, model untouched", async () => {
+    await db.setReviewEntries(ALIAS, [entry("m1")]);
+    const controller = new AbortController();
+    controller.abort();
+    const out = await decideReviewEntry({ providerId: PROVIDER, modelId: "m1", type: "llm", action: "remove", signal: controller.signal });
+    expect(out.status).toBe("cancelled");
+    expect((await db.getReviewEntries(ALIAS)).map((e) => e.id)).toEqual(["m1"]);
+    expect(await db.getRemovedModels(ALIAS)).toEqual([]);
+  });
+});

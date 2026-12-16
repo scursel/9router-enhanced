@@ -13,6 +13,7 @@ import {
   removeModelFromCombosTx,
   addRemovedModelsTx,
   setSuspectsTx,
+  setReviewEntriesTx,
   isLeaseHeldTx,
   getModelGenerationTx,
   getProviderNodePrefixTx,
@@ -28,10 +29,21 @@ import { resetComboRotation } from "open-sse/services/combo.js";
 /**
  * @param {{ providerId: string, storageAlias: string, leaseOwner: string,
  *   actions: Array<{ id: string, type: string, source: "builtin"|"custom"|"live", action: "remove"|"disable", reasonCode: string, status: number|null, generation: number }>,
- *   suspects?: { alias: string, map: object } }} input
+ *   suspects?: { alias: string, map: object },
+ *   review?: { alias: string, entries: Array<object> },
+ *   signal?: AbortSignal }} input
  */
-export async function applySweepActions({ providerId, storageAlias, leaseOwner, actions = [], suspects } = {}) {
+export async function applySweepActions({ providerId, storageAlias, leaseOwner, actions = [], suspects, review, signal = null } = {}) {
   const db = await getAdapter();
+  // Cancellation gate: an abort that landed while awaiting the adapter
+  // (e.g. inside the sweep's applying callback) must never enter the
+  // transaction. Checked after the await, immediately before the write.
+  if (signal?.aborted) {
+    return {
+      removed: [], disabled: [], combosChanged: [], combosSkipped: [],
+      aliasesRemoved: [], revalidationDropped: [], status: "cancelled",
+    };
+  }
   const displayAlias = getProviderAlias(providerId);
 
   let leaseLost = false;
@@ -53,16 +65,24 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
     // deleted, ... mid-sweep), anything disabled/tombstoned meanwhile,
     // and custom records that no longer exist.
     const disabledNow = new Set(getDisabledTx(db, storageAlias));
+    // Tombstones are keyed by (id, type): one type's tombstone must not
+    // block an action on the other type of the same id.
     const removedNow = new Set(
-      (getRemovedModelsTx(db, storageAlias) || []).map((e) => e?.id).filter(Boolean),
+      (getRemovedModelsTx(db, storageAlias) || [])
+        .filter((e) => e?.id)
+        .map((e) => `${e.id}\u0000${e.type || "llm"}`),
     );
     const applied = [];
     for (const action of actions || []) {
-      const stale = getModelGenerationTx(db, storageAlias, action.id) !== action.generation
+      const actionType = action.type || "llm";
+      // generation null = "current at apply time" (user-driven review
+      // actions): only the disabled/tombstone/custom-presence checks apply.
+      const stale = (action.generation != null
+          && getModelGenerationTx(db, storageAlias, action.id) !== action.generation)
         || disabledNow.has(action.id)
-        || removedNow.has(action.id)
+        || removedNow.has(`${action.id}\u0000${actionType}`)
         || (action.source === "custom"
-          && !getCustomModelTx(db, storageAlias, action.id, action.type || "llm"));
+          && !getCustomModelTx(db, storageAlias, action.id, actionType));
       if (stale) {
         revalidationDropped.push(action.id);
       } else {
@@ -152,6 +172,11 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
     // failure anywhere above still rolls the whole apply back.
     if (suspects) {
       setSuspectsTx(db, suspects.alias, suspects.map);
+    }
+    // Review entries likewise (same transaction — a rolled-back apply
+    // never half-records a review list).
+    if (review) {
+      setReviewEntriesTx(db, review.alias, review.entries);
     }
   });
 
