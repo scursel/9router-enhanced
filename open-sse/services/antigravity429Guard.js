@@ -18,6 +18,7 @@
  */
 
 import crypto from "crypto";
+import { isProbeContext } from "../utils/probeContext.js";
 
 export const ANTIGRAVITY_429_ATTEMPTS_DEFAULT = 2;
 const ANTIGRAVITY_429_ATTEMPTS_MAX = 12;
@@ -92,6 +93,7 @@ function pruneRefusals(now) {
  * stated (Retry-After header or "resets in" text), if any.
  */
 export function rememberAntigravity429Refusal(key, upstreamHintMs, now = Date.now()) {
+  if (isProbeContext()) return null;
   if (!key) return null;
   const previous = refusals.get(key);
   const strikes = previous && previous.blockedUntil + REFUSAL_STRIKE_WINDOW_MS >= now

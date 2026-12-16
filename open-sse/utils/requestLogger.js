@@ -1,3 +1,5 @@
+import { isProbeContext } from "./probeContext.js";
+
 // Check if running in Node.js environment (has fs module)
 const isNode = typeof process !== "undefined" && process.versions?.node && typeof window === "undefined";
 
@@ -111,8 +113,8 @@ function createNoOpLogger() {
  * @returns {Promise<object>} Promise that resolves to logger object with methods to log each stage
  */
 export async function createRequestLogger(sourceFormat, targetFormat, model) {
-  // Return no-op logger if logging is disabled
-  if (!LOGGING_ENABLED) {
+  // Return no-op logger if logging is disabled, and always in probe context
+  if (isProbeContext() || !LOGGING_ENABLED) {
     return createNoOpLogger();
   }
   
@@ -228,6 +230,7 @@ export async function createRequestLogger(sourceFormat, targetFormat, model) {
 export function logRequest() {}
 export function logResponse() {}
 export function logError(provider, { error, url, model, requestBody }) {
+  if (isProbeContext()) return;
   if (!fs || !LOGS_DIR) return;
   
   try {

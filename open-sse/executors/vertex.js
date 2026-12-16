@@ -3,6 +3,7 @@ import { PROVIDERS } from "../config/providers.js";
 import { getModelMeta } from "../config/providerModels.js";
 import { parseVertexSaJson, refreshVertexToken, refreshGoogleToken } from "../services/tokenRefresh.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { isProbeContext } from "../utils/probeContext.js";
 
 // Cache project IDs resolved from raw API keys { apiKey → projectId }
 const projectIdCache = new Map();
@@ -45,7 +46,7 @@ async function resolveProjectId(apiKey) {
   const match = msg.match(/projects\/([^/]+)\//);
   const projectId = match?.[1] || null;
 
-  if (projectId) projectIdCache.set(apiKey, projectId);
+  if (projectId && !isProbeContext()) projectIdCache.set(apiKey, projectId);
   return projectId;
 }
 

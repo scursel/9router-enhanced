@@ -12,6 +12,7 @@ import { getGeminiThoughtSignature, getGeminiThoughtSignatureSync } from "../ser
 import { GEMINI_LONG_DECODE_MAX_OUTPUT, supportsGeminiLongDecode, wantsGeminiLongDecode, withGeminiLongDecode } from "../utils/geminiLongDecode.js";
 import { isGemini4Model } from "../providers/capabilities.js";
 import { errorResponse } from "../utils/error.js";
+import { isProbeContext } from "../utils/probeContext.js";
 import {
   buildAntigravityRefusalReplayResponse,
   fingerprintAntigravityRequest,
@@ -322,7 +323,7 @@ export class AntigravityExecutor extends BaseExecutor {
     // locally, then retry once with the system text moved into the first user turn, so a
     // new fingerprint costs one extra round trip instead of failing every request.
     // Image requests never send systemInstruction, so there is nothing to move for them.
-    if (result?.response?.status === HTTP_STATUS.RATE_LIMITED && !isImageModel(args.model)) {
+    if (!isProbeContext() && result?.response?.status === HTTP_STATUS.RATE_LIMITED && !isImageModel(args.model)) {
       const rejected = isAntigravityPromptRejection(
         result.response.status,
         await readBodyOnce(result.response),
@@ -375,6 +376,7 @@ export class AntigravityExecutor extends BaseExecutor {
     // Gemini 4 long decode: Cloud Code takes the token inside the envelope (request.continuationToken).
     const finalBody = result.transformedBody;
     if (!wantsGeminiLongDecode(this.provider, finalBody?.model || args.model, finalBody?.request?.generationConfig)) return result;
+    if (isProbeContext()) return result;
     const nextHop = async (continuationToken) =>
       (await super.execute({ ...args, body: { ...args.body, request: { ...args.body?.request, continuationToken } } })).response;
     return withGeminiLongDecode(result, { stream: args.stream, nextHop, signal: args.signal, log: args.log });

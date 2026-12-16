@@ -5,6 +5,7 @@ import { refreshWithRetry } from "../services/tokenRefresh.js";
 import { getEmbeddingAdapter } from "./embeddingProviders/index.js";
 import { PROVIDER_ID_TO_ALIAS, getModelParams } from "../config/providerModels.js";
 import { resolveInputType } from "../config/embeddingParams.js";
+import { isProbeContext, recordProbeUpstreamError } from "../utils/probeContext.js";
 
 /**
  * Resolve `input_type` for models that declare it (registry `models[].params`).
@@ -71,6 +72,7 @@ export async function handleEmbeddingsCore({
       ...(inputType ? { input_type: inputType } : {}),
     });
   } catch (error) {
+    recordProbeUpstreamError({ status: HTTP_STATUS.BAD_REQUEST, code: null, message: error.message || String(error), local: true });
     log?.debug?.("EMBEDDINGS", `Request build failed: ${error.message}`);
     return createErrorResult(HTTP_STATUS.BAD_REQUEST, `[${provider}/${model}] ${error.message}`);
   }
@@ -88,6 +90,7 @@ export async function handleEmbeddingsCore({
         : {}),
     });
   } catch (error) {
+    recordProbeUpstreamError({ status: HTTP_STATUS.BAD_GATEWAY, code: null, message: error.message || String(error), local: true });
     const errMsg = formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY);
     log?.debug?.("EMBEDDINGS", `Fetch error: ${errMsg}`);
     return createErrorResult(HTTP_STATUS.BAD_GATEWAY, errMsg);
@@ -96,6 +99,7 @@ export async function handleEmbeddingsCore({
   // Handle 401/403 — try token refresh (skip for noAuth providers)
   const executor = getExecutor(provider);
   if (
+    !isProbeContext() &&
     !executor?.noAuth &&
     (providerResponse.status === HTTP_STATUS.UNAUTHORIZED ||
       providerResponse.status === HTTP_STATUS.FORBIDDEN)

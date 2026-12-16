@@ -21,6 +21,7 @@ import { STREAM_FIRST_CHUNK_TIMEOUT_MS } from "../config/runtimeConfig.js";
 import { AWS_EVENTSTREAM } from "../config/awsConstants.js";
 import { crc32, parseEventFrame } from "../utils/awsEventStream.js";
 import { buildKiroIdentityHeaders } from "../shared/kiroIdentity.js";
+import { isProbeContext } from "../utils/probeContext.js";
 
 const KIRO_REPAIR_BUFFER_MAX_BYTES = 8 * 1024 * 1024;
 // Regions per service host; a region outside the set is never spliced into the hostname.
@@ -389,7 +390,7 @@ export class KiroExecutor extends BaseExecutor {
     // CreateResponse fallback: accounts enrolled in the create_response_api
     // experiment receive 429 USER_REQUEST_RATE_EXCEEDED on legacy generateAssistantResponse
     // even with full quota (see #5631). Fall back to POST runtime.<region>.kiro.dev/v1/responses.
-    if (result?.response?.status === 429 && args?.body?.conversationState && crMode !== "off") {
+    if (!isProbeContext() && result?.response?.status === 429 && args?.body?.conversationState && crMode !== "off") {
       let isRateExceeded = false;
       let errorBody = "";
       try {
@@ -456,7 +457,7 @@ export class KiroExecutor extends BaseExecutor {
 
       // Kiro upstream enforces a strict 1-concurrent-request window. If rapid sequential
       // or parallel requests hit /v1/responses, retry once after 1500ms backoff to absorb it.
-      if (response.status === 429 && !signal?.aborted) {
+      if (!isProbeContext() && response.status === 429 && !signal?.aborted) {
         log?.warn?.("KIRO", "CreateResponse received 429, waiting 1500ms before retry...");
         await new Promise((resolve) => setTimeout(resolve, 1500));
         if (!signal?.aborted) {
@@ -568,6 +569,7 @@ export class KiroExecutor extends BaseExecutor {
     if (first.kind === "invalid_tool" && !options.repairEnabled) {
       return encodeSSEError("invalid_kiro_tool_call", first.message, first.diagnostics);
     }
+    if (isProbeContext()) return this.integrityFailureSSE(first);
 
     const repairKind = ["ellipsis", "short_final", "invalid_tool"].includes(first.kind)
       ? first.kind

@@ -16,6 +16,7 @@ import {
     ANTIGRAVITY_ONBOARD_POLL_MS,
     ANTIGRAVITY_ONBOARD_TIMEOUT_MS,
 } from "../config/appConstants.js";
+import { isProbeContext } from "../utils/probeContext.js";
 
 // ─── Cache ────────────────────────────────────────────────────────────────────
 // connectionId -> { projectId: string, fetchedAt: number }
@@ -125,11 +126,13 @@ export async function getProjectIdForConnection(connectionId, accessToken, provi
         try {
             const projectId = await fetchProjectId(accessToken, controller.signal, provider);
             if (projectId) {
-                projectIdCache.set(connectionId, {projectId, fetchedAt: Date.now()});
-                discoveryBackoff.delete(connectionId);
+                if (!isProbeContext()) {
+                    projectIdCache.set(connectionId, {projectId, fetchedAt: Date.now()});
+                    discoveryBackoff.delete(connectionId);
+                }
                 return projectId;
             }
-            discoveryBackoff.set(connectionId, Date.now() + DISCOVERY_BACKOFF_MS);
+            if (!isProbeContext()) discoveryBackoff.set(connectionId, Date.now() + DISCOVERY_BACKOFF_MS);
             console.warn("[ProjectId] could not fetch projectId for connection", connectionId.slice(0, 8));
             return null;
         } catch (error) {
@@ -140,7 +143,7 @@ export async function getProjectIdForConnection(connectionId, accessToken, provi
         }
     })();
 
-    pendingFetches.set(connectionId, {promise, controller, startedAt: Date.now()});
+    if (!isProbeContext()) pendingFetches.set(connectionId, {promise, controller, startedAt: Date.now()});
     return promise;
 }
 

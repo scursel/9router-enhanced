@@ -4,6 +4,7 @@
 // guarded by a DeepSeekHashV1 proof-of-work header; auth is the `userToken` from
 // DeepSeek localStorage exchanged for a short-lived access token via /users/current.
 import { BaseExecutor } from "./base.js";
+import { isProbeContext } from "../utils/probeContext.js";
 import { ACCEPT_ENCODING } from "../utils/zstdCompat.js";
 import { SSE_DONE, SSE_HEADERS_NO_BUFFER } from "../utils/sseConstants.js";
 import { sseChunk } from "../utils/sse.js";
@@ -611,11 +612,13 @@ async function acquireAccessToken(userToken, signal, log) {
   }
 
   const accessToken = bizData.token;
-  evictOldest(tokenCache);
-  tokenCache.set(userToken, {
-    accessToken,
-    expiresAt: Math.floor(Date.now() / 1000) + 3600,
-  });
+  if (!isProbeContext()) {
+    evictOldest(tokenCache);
+    tokenCache.set(userToken, {
+      accessToken,
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+  }
 
   log?.info?.("DEEPSEEK-WEB", `Access token acquired (${accessToken.length} chars)`);
   return accessToken;
@@ -898,8 +901,10 @@ export class DeepSeekWebExecutor extends BaseExecutor {
           const cached = sessionCache.get(userToken);
           if (cached) return { sessionId: cached.sessionId, reused: true };
           const created = await createSession(accessToken, signal);
-          evictOldest(sessionCache);
-          sessionCache.set(userToken, { sessionId: created, createdAt: Date.now() });
+          if (!isProbeContext()) {
+            evictOldest(sessionCache);
+            sessionCache.set(userToken, { sessionId: created, createdAt: Date.now() });
+          }
           return { sessionId: created, reused: false };
         }
         return { sessionId: await createSession(accessToken, signal), reused: false };
@@ -926,8 +931,10 @@ export class DeepSeekWebExecutor extends BaseExecutor {
         log?.warn?.("DEEPSEEK-WEB", "Reused session failed — retrying with a fresh session");
         sessionCache.delete(userToken);
         sessionId = await createSession(accessToken, signal);
-        evictOldest(sessionCache);
-        sessionCache.set(userToken, { sessionId, createdAt: Date.now() });
+        if (!isProbeContext()) {
+          evictOldest(sessionCache);
+          sessionCache.set(userToken, { sessionId, createdAt: Date.now() });
+        }
         reusedSession = false;
         ({ resp, reqHeaders, requestPayload } = await performCompletion(sessionId));
       }
@@ -1033,8 +1040,10 @@ export class DeepSeekWebExecutor extends BaseExecutor {
           await deleteSessionOnDeepSeek(accessToken, sessionId).catch(() => {});
           sessionId = await createSession(accessToken, signal);
           if (persistSession) {
-            evictOldest(sessionCache);
-            sessionCache.set(userToken, { sessionId, createdAt: Date.now() });
+            if (!isProbeContext()) {
+              evictOldest(sessionCache);
+              sessionCache.set(userToken, { sessionId, createdAt: Date.now() });
+            }
           }
           const repairPrompt = [
             prompt,

@@ -7,6 +7,7 @@ import { injectReasoningContent } from "../utils/reasoningContentInjector.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { isMuseSparkModel } from "../providers/models/helpers.js";
 import { applyFingerprintTools } from "../utils/opencodeFingerprint.js";
+import { isProbeContext } from "../utils/probeContext.js";
 import { opencodeTlsFetch } from "../services/opencodeTlsClient.js";
 import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
 import {
@@ -136,10 +137,12 @@ export function translateSessionId(sessionId, clientTool = "") {
     return existing.sessionId;
   }
   const translated = `ses_${descendingTimeHex(Date.now(), 1)}${unstableRandom()}`;
-  if (translatedOpencodeSessions.size >= MAX_TRANSLATED_SESSIONS) {
-    translatedOpencodeSessions.delete(translatedOpencodeSessions.keys().next().value);
+  if (!isProbeContext()) {
+    if (translatedOpencodeSessions.size >= MAX_TRANSLATED_SESSIONS) {
+      translatedOpencodeSessions.delete(translatedOpencodeSessions.keys().next().value);
+    }
+    translatedOpencodeSessions.set(key, { sessionId: translated, lastUsed: Date.now() });
   }
-  translatedOpencodeSessions.set(key, { sessionId: translated, lastUsed: Date.now() });
   return translated;
 }
 
@@ -201,10 +204,12 @@ export function stableSessionId(credentials) {
     return existing.sessionId;
   }
   const sessionId = generateSessionId();
-  if (stableOpencodeSessions.size >= MAX_STABLE_SESSIONS) {
-    stableOpencodeSessions.delete(stableOpencodeSessions.keys().next().value);
+  if (!isProbeContext()) {
+    if (stableOpencodeSessions.size >= MAX_STABLE_SESSIONS) {
+      stableOpencodeSessions.delete(stableOpencodeSessions.keys().next().value);
+    }
+    stableOpencodeSessions.set(key, { sessionId, lastUsed: Date.now() });
   }
-  stableOpencodeSessions.set(key, { sessionId, lastUsed: Date.now() });
   return sessionId;
 }
 

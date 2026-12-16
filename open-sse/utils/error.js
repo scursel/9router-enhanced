@@ -1,4 +1,5 @@
 import { ERROR_TYPES, DEFAULT_ERROR_MESSAGES } from "../config/errorConfig.js";
+import { recordProbeUpstreamError } from "./probeContext.js";
 
 /**
  * Build OpenAI-compatible error response body
@@ -64,11 +65,39 @@ export async function parseUpstreamError(response, executor = null) {
     bodyText = "";
   }
 
+  // Probe capture BEFORE executor parsing: extract {code, message} from the
+  // raw JSON first so executor parseError overrides (which may drop the code)
+  // cannot lose structured evidence. In-memory only (probeContext); a no-op
+  // outside a probe context. Strings only.
+  let jsonCode = null;
+  let jsonMessage = null;
+  let parsedJson = null;
+  try { parsedJson = JSON.parse(bodyText); } catch { parsedJson = null; }
+  if (parsedJson && typeof parsedJson === "object") {
+    const rawCode = parsedJson.error?.code ?? parsedJson.code ?? parsedJson.error?.type ?? null;
+    jsonCode = typeof rawCode === "string" ? rawCode : null;
+    const rawMessage = parsedJson.error?.message ?? parsedJson.message
+      ?? (typeof parsedJson.error === "string" ? parsedJson.error : null);
+    jsonMessage = typeof rawMessage === "string" ? rawMessage : null;
+  }
+  recordProbeUpstreamError({
+    status: response.status,
+    code: jsonCode,
+    message: jsonMessage ?? bodyText,
+  });
+
   // Let executor-specific parser extract provider-specific fields (e.g. codex resetsAtMs)
   if (executor && typeof executor.parseError === "function") {
     try {
       const parsed = executor.parseError(response, bodyText);
       if (parsed && typeof parsed === "object") {
+        if (typeof parsed.code === "string") {
+          recordProbeUpstreamError({
+            status: parsed.status || response.status,
+            code: parsed.code,
+            message: typeof parsed.message === "string" ? parsed.message : (jsonMessage ?? ""),
+          });
+        }
         const msg = parsed.message || DEFAULT_ERROR_MESSAGES[response.status] || `Upstream error: ${response.status}`;
         return { statusCode: parsed.status || response.status, message: msg, resetsAtMs: parsed.resetsAtMs };
       }

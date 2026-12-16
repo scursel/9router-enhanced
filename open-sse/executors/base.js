@@ -4,6 +4,7 @@ import { proxyAwareFetch } from "../utils/proxyFetch.js";
 import { dbg } from "../utils/debugLog.js";
 import { ANTHROPIC_API_VERSION, OPENAI_COMPAT_BASE, ANTHROPIC_COMPAT_BASE } from "../providers/shared.js";
 import { resolveOpenAICompatibleApiType } from "../services/provider.js";
+import { isProbeContext } from "../utils/probeContext.js";
 
 /**
  * BaseExecutor - Base class for provider executors
@@ -110,6 +111,7 @@ export class BaseExecutor {
   // 3×) then only delays the fallback that answers the client; the provider's
   // own baseUrls are still walked — those are other endpoints, not retries.
   async execute({ model, body, stream, credentials, signal, log, proxyOptions = null, providerOverrides = null, skipUpstreamRetry = false, directFetch = null }) {
+    const probeMode = isProbeContext();
     const fallbackCount = this.getFallbackCount();
     let lastError = null;
     let lastStatus = 0;
@@ -122,7 +124,7 @@ export class BaseExecutor {
     // Schedule retry via retryConfig[statusKey]. Returns true when caller should `urlIndex--; continue`
     // response (optional) lets a subclass hook compute a dynamic delay (e.g. antigravity Retry-After).
     const tryRetry = async (urlIndex, statusKey, reason, response = null) => {
-      if (skipUpstreamRetry) return false;
+      if (skipUpstreamRetry || probeMode) return false;
       const { attempts, delayMs } = resolveRetryEntry(retryConfig[statusKey]);
       if (attempts <= 0 || retryAttemptsByUrl[urlIndex] >= attempts) return false;
       // Hook: subclass may derive delay from the response (headers/body). null → skip retry, use fallback.
@@ -203,7 +205,7 @@ export class BaseExecutor {
           continue;
         }
 
-        if (retryAllowed && this.shouldRetry(response.status, urlIndex)) {
+        if (!probeMode && retryAllowed && this.shouldRetry(response.status, urlIndex)) {
           log?.debug?.("RETRY", `${response.status} on ${url}, trying fallback ${urlIndex + 1}`);
           lastStatus = response.status;
           continue;
@@ -233,7 +235,7 @@ export class BaseExecutor {
           continue;
         }
 
-        if (urlIndex + 1 < fallbackCount) {
+        if (!probeMode && urlIndex + 1 < fallbackCount) {
           log?.debug?.("RETRY", `Error on ${url}, trying fallback ${urlIndex + 1}`);
           continue;
         }

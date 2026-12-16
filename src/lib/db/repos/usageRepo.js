@@ -4,6 +4,7 @@ import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { getMeta, setMeta } from "../helpers/metaStore.js";
 import { recordLocalBalanceSpend, invalidateLocalBalanceCache } from "@/lib/localBalanceGuard.js";
+import { isProbeContext } from "open-sse/utils/probeContext.js";
 
 /**
  * A row written by the combo attempt collector (D13/CB2) carries
@@ -206,6 +207,9 @@ export function getActiveProviders() {
 }
 
 export function trackPendingRequest(model, provider, connectionId, started, error = false) {
+  if (isProbeContext()) {
+    return started ? { finish() {}, touch() {} } : undefined;
+  }
   const key = JSON.stringify([connectionId, model, provider]);
   let group = pendingGroups.get(key);
   if (!started) {
@@ -310,6 +314,7 @@ export async function getActiveRequests() {
  * (`saveRequestUsage(...).catch(() => {})`).
  */
 export function saveRequestUsage(entry) {
+  if (isProbeContext()) return Promise.resolve();
   const promise = persistUsageEvent(entry);
   pendingUsage.inflight.add(promise);
   // Remove on settle; a rejection is already handled/logged inside, so this

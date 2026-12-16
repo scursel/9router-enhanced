@@ -15,6 +15,7 @@ import {
 import { MEMORY_CONFIG } from "../config/runtimeConfig.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { getConsistentMachineId } from "../shared/machineId.js";
+import { isProbeContext } from "../utils/probeContext.js";
 
 // Server-generated item id prefixes that /responses cannot resolve when store=false
 const SERVER_ID_PATTERN = /^(rs|fc|resp|msg)_/;
@@ -99,15 +100,16 @@ export function resolveGrokCliTurnIdx(sessionId, input, requestKey = null) {
   const prev = existing && now - existing.lastUsed <= MEMORY_CONFIG.sessionTtlMs
     ? existing.turn
     : 0;
-  if (existing) sessionTurnStore.delete(sessionId);
-
   // A new delta-style request advances the turn; retries reuse requestKey.
   const turn = prev > 0 ? Math.max(fromInput, prev + (requestKey ? 1 : 0)) : fromInput;
-  while (sessionTurnStore.size >= GROK_CLI_TURN_STORE_MAX) {
-    sessionTurnStore.delete(sessionTurnStore.keys().next().value);
+  if (!isProbeContext()) {
+    if (existing) sessionTurnStore.delete(sessionId);
+    while (sessionTurnStore.size >= GROK_CLI_TURN_STORE_MAX) {
+      sessionTurnStore.delete(sessionTurnStore.keys().next().value);
+    }
+    sessionTurnStore.set(sessionId, { turn, lastUsed: now });
+    if (requestKey) requestTurnStore.set(requestKey, turn);
   }
-  sessionTurnStore.set(sessionId, { turn, lastUsed: now });
-  if (requestKey) requestTurnStore.set(requestKey, turn);
   return turn;
 }
 

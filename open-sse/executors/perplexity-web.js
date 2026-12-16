@@ -2,6 +2,7 @@ import { BaseExecutor } from "./base.js";
 import { PROVIDERS } from "../config/providers.js";
 import { SSE_DONE, SSE_HEADERS_NO_BUFFER } from "../utils/sseConstants.js";
 import { sseChunk } from "../utils/sse.js";
+import { isProbeContext } from "../utils/probeContext.js";
 
 const PPLX_SSE_ENDPOINT = PROVIDERS["perplexity-web"].baseUrl;
 const PPLX_API_VERSION = "2.18";
@@ -60,6 +61,7 @@ function sessionLookup(history) {
 }
 
 function sessionStore(history, currentMsg, responseText, backendUuid) {
+  if (isProbeContext()) return;
   if (!backendUuid) return;
   const full = [...history, { role: "user", content: currentMsg }, { role: "assistant", content: responseText }];
   const key = sessionKey(full);

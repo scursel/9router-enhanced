@@ -1,5 +1,6 @@
 import { getAdapter, getAdapterSync } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
+import { isProbeContext } from "open-sse/utils/probeContext.js";
 
 const DEFAULT_MAX_RECORDS = 200;
 const DEFAULT_BATCH_SIZE = 20;
@@ -220,6 +221,7 @@ async function flushToDatabase() {
 }
 
 export async function saveRequestDetail(detail) {
+  if (isProbeContext()) return;
   if (!detail) return;
 
   let config = null;

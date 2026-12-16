@@ -12,6 +12,7 @@ import {
   webSearchUrl,
 } from "../providers/commandcodeWebSearch.js";
 import { SSE_DONE } from "../utils/sseConstants.js";
+import { isProbeContext } from "../utils/probeContext.js";
 
 /**
  * CommandCodeExecutor — talks to https://api.commandcode.ai/alpha/generate
@@ -123,7 +124,7 @@ export class CommandCodeExecutor extends BaseExecutor {
       };
     }
 
-    const maxRetries = 2;
+    const maxRetries = isProbeContext() ? 0 : 2;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const result = await super.execute(opts);
       if (!result?.response?.ok || !result.response.body) return result;

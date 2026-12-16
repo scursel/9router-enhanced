@@ -17,6 +17,7 @@ import { ensureStreamReadiness } from "../utils/streamReadiness.js";
 import { upstreamResponseHeaders } from "../utils/upstreamHeaders.js";
 import { handleBypassRequest } from "../utils/bypassHandler.js";
 import { trackPendingRequest, appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
+import { isProbeContext, recordProbeUpstreamError } from "../utils/probeContext.js";
 import { triggerReactiveModelSync } from "@/lib/modelSync/reactive.js";
 import * as streamModule from "../utils/stream.js";
 import { getExecutor } from "../executors/index.js";
@@ -661,9 +662,14 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       if (isConnectTimeout) return createErrorResult(HTTP_STATUS.REQUEST_TIMEOUT, "Upstream connect timeout");
       return createErrorResult(CLIENT_ABORTED_STATUS, "Request aborted");
     }
+    recordProbeUpstreamError({ status: mappedStatus, code: null, message: error?.message || String(error), local: true });
     const errMsg = formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY);
     if (log?.errorLine) {
-      log.errorLine(reqTag, "✗", `ERROR 502 · ${provider}/${model} · ${Date.now() - requestStartTime}ms\n    ${errMsg}${error.stack ? `\n    ${error.stack}` : ""}`);
+      if (isProbeContext()) {
+        log.errorLine(reqTag, "✗", `ERROR 502 · ${provider}/${model} · ${Date.now() - requestStartTime}ms`);
+      } else {
+        log.errorLine(reqTag, "✗", `ERROR 502 · ${provider}/${model} · ${Date.now() - requestStartTime}ms\n    ${errMsg}${error.stack ? `\n    ${error.stack}` : ""}`);
+      }
     }
     return createErrorResult(HTTP_STATUS.BAD_GATEWAY, errMsg);
   }
@@ -672,7 +678,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // credentials the executor cannot refresh — e.g. a plain API key, where the
   // retry ladder only delays the fallback). Executors without the capability
   // check keep the historical always-try behaviour.
-  if (!executor.noAuth && executor.canRefreshCredentials?.(credentials) !== false && (providerResponse.status === HTTP_STATUS.UNAUTHORIZED || providerResponse.status === HTTP_STATUS.FORBIDDEN)) {
+  if (!isProbeContext() && !executor.noAuth && executor.canRefreshCredentials?.(credentials) !== false && (providerResponse.status === HTTP_STATUS.UNAUTHORIZED || providerResponse.status === HTTP_STATUS.FORBIDDEN)) {
     try {
       // F26/RH3: route the reactive refresh through the same single-flight
       // lock the proactive path uses (key = provider:connectionId), so N
@@ -758,8 +764,12 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
     const errMsg = formatProviderError(new Error(message), provider, model, statusCode);
     if (log?.errorLine) {
-      const urlStr = providerUrl ? `\n    URL: ${providerUrl}` : "";
-      log.errorLine(reqTag, "✗", `ERROR ${statusCode} · ${provider}/${model} · ${Date.now() - requestStartTime}ms${urlStr}\n    ${errMsg}`);
+      if (isProbeContext()) {
+        log.errorLine(reqTag, "✗", `ERROR ${statusCode} · ${provider}/${model} · ${Date.now() - requestStartTime}ms`);
+      } else {
+        const urlStr = providerUrl ? `\n    URL: ${providerUrl}` : "";
+        log.errorLine(reqTag, "✗", `ERROR ${statusCode} · ${provider}/${model} · ${Date.now() - requestStartTime}ms${urlStr}\n    ${errMsg}`);
+      }
     }
     reqLogger.logError(new Error(message), finalBody || translatedBody);
     return createErrorResult(statusCode, errMsg, resetsAtMs, headers);
@@ -776,7 +786,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     // THIS connection (cooldown/dedupe/kill-switch live in the trigger). Not
     // awaited: the original error below propagates exactly as before — the
     // failing request is never retried or delayed by this hook.
-    if (statusCode === HTTP_STATUS.NOT_FOUND) {
+    if (!isProbeContext() && statusCode === HTTP_STATUS.NOT_FOUND) {
       triggerReactiveModelSync({ connectionId, provider, model }, { log });
     }
     // Upstream (v0.5.91): pass the provider's rate-limit headers through to the client.
