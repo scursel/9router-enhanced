@@ -1,9 +1,8 @@
 // User decisions on sweep `review` entries ("needs your review").
 //
 // A review entry is a model a sweep flagged as probably discontinued /
-// probably not in plan WITHOUT catalog-absence proof. Automatic action
-// never touches it; only the user's explicit Remove / Disable /
-// Dismiss does — applied here through the same lease-guarded single
+// probably not in plan. The sweep never acts on its own; only the user's
+// explicit Remove / Disable / Dismiss does — applied here through the same lease-guarded single
 // transaction as a sweep apply (applySweepActions), so tombstones,
 // disabled-list writes and combo pruning (skip-if-emptied) behave
 // identically. The entry is removed by the same transaction, and its
@@ -53,7 +52,7 @@ const summaryOf = (applyResult) => ({
 /**
  * @param {{ providerId: string, modelId: string, type: string,
  *   action: "remove"|"disable"|"dismiss", signal?: AbortSignal|null }} input
- * @returns {Promise<{ status: "ok"|"invalid"|"not_found"|"busy"|"cancelled"|"lease_lost", ... }>}
+ * @returns {Promise<{ status: "ok"|"invalid"|"not_found"|"changed"|"conflict"|"busy"|"cancelled"|"lease_lost", ... }>}
  */
 export async function decideReviewEntry({ providerId, modelId, type, action, signal = null } = {}) {
   // Exact type required — no silent "llm" default for malformed input.
@@ -100,16 +99,24 @@ export async function decideReviewEntry({ providerId, modelId, type, action, sig
     const canonicalId = resolveProviderId(providerId);
     let source = "builtin";
     let shadowedSources = [];
-    let generation = null;
+    // The generation recorded when the sweep tested the model: a model
+    // re-imported / replaced since then fails revalidation in apply and
+    // the decision is refused. Legacy entries without one fall back to
+    // the current generation (disabled/tombstone/custom checks still run).
+    let generation = Number.isInteger(entry.generation) ? entry.generation : null;
     try {
       const adapter = await getAdapter();
       adapter.transaction(() => {
         if (getCustomModelTx(adapter, storageAlias, modelId, modelType)) {
           source = "custom";
         }
-        generation = getModelGenerationTx(adapter, storageAlias, modelId);
+        if (generation === null) generation = getModelGenerationTx(adapter, storageAlias, modelId);
       });
-    } catch { /* fall back to builtin handling below */ }
+    } catch {
+      // Fail closed: without a reliable read we cannot tell what we would
+      // be removing.
+      return { status: "changed" };
+    }
     try {
       const builtinModels = getModelsByProviderId(canonicalId);
       if (builtinModels.some((m) => m?.id === modelId && (m.type || m.kind || "llm") === modelType)) {
@@ -121,20 +128,23 @@ export async function decideReviewEntry({ providerId, modelId, type, action, sig
     // custom records) that is not part of this decision blocks the
     // id-wide effects in apply (per-type delete still proceeds).
     const siblingTypes = new Set();
+    let siblingLookupFailed = false;
     try {
       for (const m of getModelsByProviderId(canonicalId)) {
         if (m?.id === modelId) siblingTypes.add(m.type || m.kind || "llm");
       }
-    } catch { /* best-effort */ }
+    } catch { siblingLookupFailed = true; }
     try {
       for (const m of await getCustomModels()) {
         if (m?.providerAlias === storageAlias && m?.id === modelId) {
           siblingTypes.add(m.type || "llm");
         }
       }
-    } catch { /* best-effort */ }
+    } catch { siblingLookupFailed = true; }
     siblingTypes.delete(modelType);
-    const idWideConfirmed = siblingTypes.size === 0;
+    // Fail closed: an unreadable sibling set never authorizes id-wide
+    // effects (apply then refuses the decision as a conflict).
+    const idWideConfirmed = !siblingLookupFailed && siblingTypes.size === 0;
 
     const out = await applySweepActions({
       providerId, storageAlias, leaseOwner: owner,
@@ -155,8 +165,36 @@ export async function decideReviewEntry({ providerId, modelId, type, action, sig
     if (out.status === "cancelled") return { status: "cancelled" };
     if (out.status === "lease_lost") return { status: "lease_lost" };
     if (out.status === "review_stale") return { status: "not_found" };
+    if (out.status === "review_changed") return { status: "changed" };
+    if (out.status === "review_conflict") return { status: "conflict" };
     return { status: "ok", ...summaryOf(out) };
   } finally {
     try { await releaseProviderLease(providerId, owner); } catch { /* best-effort */ }
   }
+}
+
+/**
+ * "Apply all suggestions": every pending entry gets its suggested action —
+ * possibly_not_in_plan → disable, possibly_discontinued → remove — each
+ * through decideReviewEntry (own lease, own transaction, same
+ * revalidation). Sequential; stops on cancel/busy. Entries refused as
+ * changed/conflict stay pending and are reported.
+ *
+ * @returns {Promise<{ status: "ok"|"invalid"|"busy"|"cancelled", results?: Array<{ id, type, action, status }> }>}
+ */
+export async function decideAllReviewEntries({ providerId, signal = null } = {}) {
+  if (!isCanonicalProviderId(providerId)) return { status: "invalid" };
+  const storageAlias = resolveStorageAlias(providerId);
+  const entries = await getReviewEntries(storageAlias);
+  const results = [];
+  for (const entry of entries) {
+    if (signal?.aborted) return { status: "cancelled", results };
+    const action = entry.reasonCode === "possibly_not_in_plan" ? "disable" : "remove";
+    const type = entry.type || "llm";
+    const out = await decideReviewEntry({ providerId, modelId: entry.id, type, action, signal });
+    results.push({ id: entry.id, type, action, status: out.status });
+    if (out.status === "cancelled") return { status: "cancelled", results };
+    if (out.status === "busy") return { status: "busy", results };
+  }
+  return { status: "ok", results };
 }

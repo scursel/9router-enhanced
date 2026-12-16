@@ -7,6 +7,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const h = vi.hoisted(() => ({
   settings: { requireLogin: true },
   calls: [],
+  allCalls: [],
+  allResult: { status: "ok", results: [] },
   result: { status: "ok", removed: [], disabled: [], combosChanged: [], combosSkipped: [], aliasesRemoved: [], revalidationDropped: [] },
 }));
 
@@ -21,6 +23,10 @@ vi.mock("@/lib/modelHealth/review.js", () => ({
     h.calls.push(args);
     return h.result;
   },
+  decideAllReviewEntries: async (args) => {
+    h.allCalls.push(args);
+    return h.allResult;
+  },
 }));
 
 const { POST } = await import("@/app/api/models/health/[providerId]/review/route.js");
@@ -34,6 +40,8 @@ const post = (body, headers = ADMIN_COOKIE, providerId = "cline") => POST(new Re
 
 beforeEach(() => {
   h.calls = [];
+  h.allCalls = [];
+  h.allResult = { status: "ok", results: [] };
   h.result = { status: "ok", removed: [], disabled: [], combosChanged: [], combosSkipped: [], aliasesRemoved: [], revalidationDropped: [] };
 });
 
@@ -81,5 +89,36 @@ describe("POST review route", () => {
     const res = await post({ modelId: "m1", type: "llm", action: "remove" }, ADMIN_COOKIE, "cx");
     expect(res.status).toBe(400);
     expect(h.calls).toEqual([]);
+  });
+
+  it("model changed since the test → 409 model_changed; type conflict → 409 type_conflict", async () => {
+    h.result = { status: "changed" };
+    let res = await post({ modelId: "m1", type: "llm", action: "remove" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe("model_changed");
+    h.result = { status: "conflict" };
+    res = await post({ modelId: "m1", type: "llm", action: "disable" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe("type_conflict");
+  });
+
+  it("apply_all is admin-gated like single decisions", async () => {
+    const res = await post({ action: "apply_all" }, {});
+    expect(res.status).toBe(403);
+    expect(h.allCalls).toEqual([]);
+  });
+
+  it("apply_all returns per-entry ids/types/actions/status codes only", async () => {
+    h.allResult = { status: "ok", results: [{ id: "m1", type: "llm", action: "remove", status: "ok" }, { id: "m2", type: "llm", action: "disable", status: "conflict" }] };
+    const res = await post({ action: "apply_all" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: "ok", results: h.allResult.results });
+    expect(h.allCalls[0]).toMatchObject({ providerId: "cline" });
+  });
+
+  it("apply_all with an alias providerId → 400, never runs", async () => {
+    const res = await post({ action: "apply_all" }, ADMIN_COOKIE, "cx");
+    expect(res.status).toBe(400);
+    expect(h.allCalls).toEqual([]);
   });
 });

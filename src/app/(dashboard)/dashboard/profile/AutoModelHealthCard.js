@@ -138,7 +138,7 @@ export default function AutoModelHealthCard() {
             Daily Model Health Test
           </h3>
           <p className="text-xs sm:text-sm text-text-muted">
-            {translate("Probe models daily and clean up discontinued ones")}
+            {translate("Test models daily and list problems for your review — nothing changes without you")}
           </p>
         </div>
       </div>

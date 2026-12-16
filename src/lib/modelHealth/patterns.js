@@ -1,10 +1,9 @@
 // All classifier patterns live here (single file, config-driven).
 // Precedence is enforced in classify.js, not by pattern order.
 //
-// Design (audit round 4): error text/codes NEVER authorize an action
-// by themselves. The classifier labels a veto-clean not-found probe
-// failure `not_found`; automatic removal additionally requires absence
-// from every eligible account's live catalog (verdict.js/catalog.js).
+// Design (audit round 5): error text/codes NEVER authorize an action.
+// The classifier labels a veto-clean not-found probe failure `not_found`,
+// which verdict.js turns into a `review` suggestion like everything else.
 // Text that merely looks retired / plan-denied becomes a `review`
 // suggestion (possibly_discontinued / possibly_not_in_plan) — the user
 // decides. There is deliberately NO bare "upgrade" entitlement rule and

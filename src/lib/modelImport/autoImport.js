@@ -132,7 +132,13 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
     }
 
     // Suspects + confirmations, written in one lease-checked transaction.
-    const verdictFailures = (result.failed || []).filter((f) => f.verdict === "remove" || f.verdict === "disable");
+    // A flagged import probe ("review" — the probe never returns
+    // remove/disable anymore; legacy values still count) only excludes a
+    // NOT-YET-IMPORTED candidate from future auto-imports once confirmed
+    // on a later day. It never touches a model the user already has, and
+    // a manual import clears the exclusion.
+    const isFlagged = (f) => f.verdict === "review" || f.verdict === "remove" || f.verdict === "disable";
+    const verdictFailures = (result.failed || []).filter(isFlagged);
     // Ratio denominator = models actually probed. Untestable kinds (never
     // dispatched) and other unprobed rows must not dilute the guard.
     const testedCount = (result.imported || []).length
@@ -172,7 +178,7 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
         for (const f of result.failed || []) {
           const fType = kindById.get(f.id) || f.type || f.kind || "llm";
           const fKey = sKey(f.id, fType);
-          if (f.verdict === "remove" || f.verdict === "disable") {
+          if (isFlagged(f)) {
             if (suspicious) continue;
             // Composite (id, type) only: a legacy bare-id chain must
             // never confirm another type's failure (audit round 4).
@@ -198,7 +204,7 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
               tombstones.push({
                 id: f.id,
                 type: fType,
-                reason: f.verdict === "remove" ? "discontinued" : "not_in_plan",
+                reason: (f.verdict === "disable" || f.reasonCode === "possibly_not_in_plan") ? "not_in_plan" : "discontinued",
               });
               deleteSuspect(f.id, fType);
             } else {

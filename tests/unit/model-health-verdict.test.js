@@ -1,8 +1,7 @@
 // Combine per-account probe results into one verdict.
-// Catalog-absence rule (audit round 4): a not-found probe class on every
-// account removes ONLY with independent catalog evidence (catalogAbsent);
-// without it the same answers are a review suggestion. Plan evidence is
-// NEVER an automatic disable — it is always review. Any ok → ok; any
+// Review-only (audit round 5): no combination of probe answers is ever
+// destructive. Unanimous not-found and any plan evidence become a review
+// suggestion for the user. Any ok → ok; any
 // account/transient/capability/inconclusive/blocked vetoes everything.
 
 import { describe, it, expect } from "vitest";
@@ -33,13 +32,13 @@ describe("combineAccountResults", () => {
     expect(r).toMatchObject({ verdict: "none", vetoedBy: "blocked", reasonCode: "cooldown", status: null });
   });
 
-  it("[not_found, not_found] + catalog absent everywhere → remove", () => {
+  it("[not_found, not_found] (even with a legacy catalogAbsent flag) → review, never remove", () => {
     const r = combineAccountResults({
       results: [nf("a"), nf("b")],
       vetoes: [],
       catalogAbsent: true,
     });
-    expect(r).toMatchObject({ verdict: "remove", reasonCode: "model_not_found", status: 404 });
+    expect(r).toMatchObject({ verdict: "review", reasonCode: "possibly_discontinued", status: 404 });
   });
 
   it("[not_found, not_found] without catalog proof → review possibly_discontinued", () => {

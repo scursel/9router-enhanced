@@ -303,3 +303,38 @@ Quatro rodadas de auditoria mostraram que decidir "descontinuado/fora do plano" 
 7. **Persistência da review:** a rotina diária só acrescenta/atualiza — um resultado ok/inconclusivo do dia **não apaga** item pendente que o usuário ainda não decidiu (o reteste manual continua podendo superseder itens dos modelos testados).
 8. **UI:** tipo exibido ao lado do id (chips, linhas de review, suspeitos), conflitos e ações descartadas reportados (`revalidationDropped`), aviso de catálogo suspeito, e a contagem do Perfil soma **todos** os aliases com entries pendentes (reviews só-manuais contam).
 9. **Privacidade:** o store do contexto de probe é limpo ao sair (o corpo bruto nunca fica grudado em recursos async herdados); capturas acumulam corpos/mensagens distintos (evidência original sobrevive às reescritas dos executors: commandcode preserva o código estruturado do erro de stream, cursor mantém a mensagem original acima do título de debug); replay em nível de transporte (`execute` + `chatCore` + rewrites reais, duas contas, duas passadas) trava o comportamento ponta a ponta.
+
+## Rodada 5 — decisão final: nada automático, só lista de revisão (2026-12-16)
+
+Esta seção **substitui** as regras de ação automática de todas as seções anteriores (incluindo as rodadas 3 e 4).
+
+A quinta auditoria reproduziu remoção indevida mesmo com a regra de "ausência no catálogo vivo". O catálogo também não é prova:
+- vem filtrado pelo plano ou pela organização da conta;
+- é paginado e só a primeira página era lida;
+- às vezes responde 200 com um erro embutido;
+- fica em cache (Kiro 5 min, MiniMax 10 min);
+- usa ids diferentes do 9Router (`[1m]`, o prefixo `models/` do Gemini).
+
+O Command Code ainda transformava "conta não encontrada" em 404. Com mais de 70 providers, cada um com seus formatos de erro e de catálogo, não existe sinal automático que prove "descontinuado" ou "fora do plano" sem risco de apagar um modelo bom por causa de um problema de conta. O usuário aprovou trocar a ação automática pela revisão.
+
+1. **A varredura só testa e lista.**
+   - O botão (agora "Test models") e a rotina diária fazem uma passada única pelos modelos, sem segunda passada e sem confirmação por dia.
+   - Um modelo com sinal de "provavelmente descontinuado" (`possibly_discontinued`) ou "provavelmente fora do plano" (`possibly_not_in_plan`) entra na lista "Needs your review", por `(id, tipo)`, com o motivo e o status HTTP.
+   - Nenhum `remove`/`disable` sai do probe (`verdict.js`). Um veredito legado é rebaixado para review em `sweep.js`, e `apply` só é chamado com a lista de ações vazia, para gravar a lista de revisão na transação sob lease.
+   - A consulta ao catálogo vivo (`catalog.js`) foi removida, junto com a superfície de SSRF e credenciais que ela trazia.
+2. **Erro de conta nunca entra na lista.** Continua valendo o veto sobre o corpo bruto inteiro (só em memória) para cota, limite, capacidade, cobrança, auth, permissão, 403 e transitórios. Esses casos ficam "inconclusivo" e nada é listado.
+3. **O usuário decide.**
+   - Por modelo: Remove, Disable ou Dismiss.
+   - Em massa: "Apply all suggestions", com segundo clique de confirmação, aplica remove a `possibly_discontinued` e disable a `possibly_not_in_plan`.
+   - A rota `POST /api/models/health/[providerId]/review` exige admin, para `{modelId, type, action}` e também para `{action: "apply_all"}`.
+   - Cada decisão roda em transação própria sob lease, com tombstone, lista de desativados, aliases e poda de combos (combo que esvaziaria fica intocado).
+4. **A decisão é tudo ou nada e é revalidada.**
+   - A entrada guarda a geração do modelo capturada antes do teste.
+   - Se o modelo mudou desde então (geração diferente, desativado ou tombstonado, ou registro custom sumiu), a decisão é recusada com `model_changed` e a entrada continua pendente.
+   - Se a ação exigiria efeito no id inteiro enquanto existe outro tipo com o mesmo id, ou se não deu para ler os tipos irmãos, é recusada com `type_conflict`.
+   - Nos dois casos nada é gravado.
+5. **Persistência da lista.**
+   - A rotina diária só acrescenta ou atualiza: um modelo que passou hoje não apaga uma entrada pendente.
+   - O teste manual substitui as entradas dos modelos que testou.
+   - Freios (aquecimento, 3 erros de conta seguidos, >80% de ≥5 sinalizados) param a varredura sem listar nada.
+6. **Import automático.** Um candidato de import que falha no teste com sinal de review entra na cadeia de suspeitos do import. Confirmado em dia local posterior, ele é **apenas excluído do import automático** por tombstone. Nunca toca em um modelo que o usuário já tem, e o import manual limpa a exclusão.

@@ -60,10 +60,16 @@ describe("AutoModelHealthCard", () => {
   });
 });
 
-describe("ModelHealthSection per-pass counts", () => {
-  it("pass-2 tested events do not increment the pass-1 counter past total", () => {
-    expect(SECTION).toContain("confirmCount");
-    expect(SECTION).toMatch(/pass === 1/);
+describe("ModelHealthSection review-only sweep (audit round 5)", () => {
+  it("is a single pass: no confirmation pass, no automatic-removal summary", () => {
+    expect(SECTION).not.toContain("confirmCount");
+    expect(SECTION).not.toContain('translate("Removed")');
+    expect(SECTION).toContain("Nothing is removed or disabled automatically");
+  });
+
+  it("offers Apply all suggestions behind a second click", () => {
+    expect(SECTION).toContain('"apply_all"');
+    expect(SECTION).toContain("confirmAll");
   });
 });
 
@@ -93,12 +99,9 @@ describe("catalog-rule UI contracts (audit round 4)", () => {
     expect(SECTION).toContain("s.type");
   });
 
-  it("reports dropped actions (revalidation) in decisions and in the sweep summary", () => {
-    expect(SECTION).toContain("revalidationDropped");
-  });
-
-  it("surfaces a suspicious catalog instead of silently removing nothing", () => {
-    expect(SECTION).toContain("catalogSuspicious");
+  it("reports refused decisions (model changed / type conflict) instead of failing silently", () => {
+    expect(SECTION).toContain("model_changed");
+    expect(SECTION).toContain("type_conflict");
   });
 
   it("profile pending count spans every alias with review entries, not only ruled providers", () => {

@@ -4,11 +4,13 @@ import { parseJson } from "../helpers/jsonCol.js";
 
 const SCOPE = "modelHealthReview";
 
-// Models flagged "probably discontinued / probably not in plan" by a sweep
-// that could not PROVE it with an allowlisted signature. Automatic action
-// never touches these; the user decides per model (Remove / Disable /
-// Dismiss on the provider page). Value per alias:
-// Array<{ id, type, reasonCode: "possibly_discontinued"|"possibly_not_in_plan", status: number|null, at: ISO }>
+// Models flagged "probably discontinued / probably not in plan" by a sweep.
+// The sweep never acts on its own; the user decides per model (Remove /
+// Disable / Dismiss on the provider page). Value per alias:
+// Array<{ id, type, reasonCode: "possibly_discontinued"|"possibly_not_in_plan", status: number|null, at: ISO, generation: number|null }>
+// `generation` is the model generation snapshotted before the sweep probed
+// it; a decision is revalidated against it so a model replaced since the
+// test is never removed through an old suggestion.
 // Codes/ids/status/time only — never raw upstream text. Identity is
 // (id, type): an entry (or action) for one type never suppresses the other.
 
@@ -20,6 +22,7 @@ function normalizeEntry(e) {
     reasonCode: e.reasonCode === "possibly_not_in_plan" ? "possibly_not_in_plan" : "possibly_discontinued",
     status: Number.isFinite(e.status) ? e.status : null,
     at: typeof e.at === "string" && e.at !== "" ? e.at : new Date().toISOString(),
+    generation: Number.isInteger(e.generation) ? e.generation : null,
   };
 }
 

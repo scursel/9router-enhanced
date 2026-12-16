@@ -49,6 +49,8 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
 
   let leaseLost = false;
   let reviewStale = false;
+  let reviewChanged = false;
+  let reviewConflict = false;
   let removed = [];
   let disabled = [];
   let combosChanged = [];
@@ -119,6 +121,26 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
       else wide = !hasCustomModelOfOtherTypeTx(db, storageAlias, action.id, action.type || "llm");
       const prev = wideById.get(action.id);
       wideById.set(action.id, prev === undefined ? wide : (prev && wide));
+    }
+
+    // A user review decision is all-or-nothing and is refused BEFORE any
+    // write when it cannot be applied exactly as shown: the model changed
+    // since the sweep tested it (generation moved, disabled/tombstoned or
+    // deleted meanwhile) → "changed"; or the action would need id-wide
+    // effects while another type of the same id exists → "conflict". The
+    // entry stays pending so the user sees the outcome and can re-test.
+    if (review?.expectEntry && (actions || []).length > 0) {
+      if (applied.length < actions.length) {
+        reviewChanged = true;
+        return;
+      }
+      for (const action of applied) {
+        const perTypeOnly = action.action === "remove" && action.source === "custom";
+        if (!perTypeOnly && wideById.get(action.id) !== true) {
+          reviewConflict = true;
+          return;
+        }
+      }
     }
 
     const aliasesMap = getModelAliasesTx(db);
@@ -233,6 +255,13 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
     return {
       removed: [], disabled: [], combosChanged: [], combosSkipped: [],
       aliasesRemoved: [], revalidationDropped: [], status: "review_stale",
+    };
+  }
+  if (reviewChanged || reviewConflict) {
+    return {
+      removed: [], disabled: [], combosChanged: [], combosSkipped: [],
+      aliasesRemoved: [], revalidationDropped: [],
+      status: reviewChanged ? "review_changed" : "review_conflict",
     };
   }
 

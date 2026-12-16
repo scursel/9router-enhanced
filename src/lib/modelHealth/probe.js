@@ -26,7 +26,6 @@ import { FORMATS } from "open-sse/translator/formats.js";
 import { runInProbeContext } from "open-sse/utils/probeContext.js";
 import { classifyProbeFailure } from "./classify.js";
 import { combineAccountResults } from "./verdict.js";
-import { fetchCatalogsForConnections, catalogAbsence } from "./catalog.js";
 import { PROBE_TIMEOUT_MS, PROBE_SEMAPHORE_WAIT_MS } from "./constants.js";
 
 const silentLogger = {
@@ -259,12 +258,10 @@ export async function probeModelOnAccount({ providerId, modelId, kind, account, 
 /**
  * Probe one model on every eligible account, sequentially, and combine.
  * Resolves modelInfo once; accounts are probed in order with that modelInfo.
- * `catalogs` (fresh per-account live catalogs, see catalog.js) may be
- * passed by the sweep — one fetch per pass instead of per model; when
- * omitted they are fetched here for this model's accounts. Removal
- * requires the model to be absent from EVERY account's catalog.
+ * The combined verdict is never destructive (see verdict.js): "ok",
+ * "review" (a suggestion for the user) or "none" (vetoed/inconclusive).
  */
-export async function probeModelAllAccounts({ providerId, modelId, kind, signal = null, catalogs = null }) {
+export async function probeModelAllAccounts({ providerId, modelId, kind, signal = null }) {
   if (kind !== "llm" && kind !== "embedding") {
     return { verdict: "none", reasonCode: "untestable_kind", status: null, accounts: [] };
   }
@@ -276,23 +273,9 @@ export async function probeModelAllAccounts({ providerId, modelId, kind, signal 
 
   const { accounts, vetoes } = await listProbeAccounts(modelInfo.provider, modelInfo.model, { requestedModel: modelId });
 
-  let effectiveCatalogs = catalogs;
-  if (!effectiveCatalogs) {
-    try {
-      effectiveCatalogs = await fetchCatalogsForConnections(
-        accounts.map((a) => a?.connection).filter(Boolean),
-        { providerId: modelInfo.provider, signal },
-      );
-    } catch { effectiveCatalogs = []; }
-  }
-  const absent = catalogAbsence(
-    effectiveCatalogs,
-    accounts.map((a) => a?.connection?.id),
-    [modelId, modelInfo.model],
-  );
-
   const results = [];
   for (const acct of accounts) {
+    if (signal?.aborted) break;
     results.push(await probeModelOnAccount({
       providerId: modelInfo.provider,
       modelId: modelInfo.model,
@@ -302,6 +285,9 @@ export async function probeModelAllAccounts({ providerId, modelId, kind, signal 
       modelInfo,
     }));
   }
+  if (signal?.aborted) {
+    return { verdict: "none", reasonCode: "timeout", status: null, vetoedBy: "transient", accounts: [] };
+  }
 
-  return { ...combineAccountResults({ results, vetoes, catalogAbsent: absent }), catalogAbsent: absent };
+  return combineAccountResults({ results, vetoes });
 }

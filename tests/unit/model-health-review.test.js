@@ -11,6 +11,7 @@ const originalDataDir = process.env.DATA_DIR;
 let tempDir;
 let db;
 let decideReviewEntry;
+let decideAllReviewEntries;
 
 const PROVIDER = "openai";
 const ALIAS = "openai";
@@ -23,7 +24,7 @@ beforeAll(async () => {
   process.env.DATA_DIR = tempDir;
   vi.resetModules();
   db = await import("@/lib/db/index.js");
-  ({ decideReviewEntry } = await import("@/lib/modelHealth/review.js"));
+  ({ decideReviewEntry, decideAllReviewEntries } = await import("@/lib/modelHealth/review.js"));
   await db.initDb();
 });
 
@@ -132,15 +133,14 @@ describe("decideReviewEntry", () => {
     expect(await db.getDisabledByProvider(ALIAS)).not.toContain("only-custom-1");
   });
 
-  it("disable with a custom sibling type → dropped + reported, id stays enabled", async () => {
+  it("disable with a custom sibling type → refused as conflict, entry kept, id stays enabled", async () => {
     await db.addCustomModel({ providerAlias: ALIAS, id: "sib-1", type: "embedding", name: "Sib" });
     await db.setReviewEntries(ALIAS, [entry("sib-1", "llm")]);
     const out = await decideReviewEntry({ providerId: PROVIDER, modelId: "sib-1", type: "llm", action: "disable" });
-    expect(out.status).toBe("ok");
-    expect(out.disabled).toEqual([]);
-    expect(out.revalidationDropped).toEqual(["sib-1"]);
+    expect(out.status).toBe("conflict");
     expect(await db.getDisabledByProvider(ALIAS)).toEqual([]);
     expect((await db.getCustomModels()).map((m) => m.type)).toEqual(["embedding"]);
+    expect((await db.getReviewEntries(ALIAS)).map((e) => e.id)).toEqual(["sib-1"]);
   });
 
   it("aborted signal → cancelled, entry retained, model untouched", async () => {
@@ -151,5 +151,75 @@ describe("decideReviewEntry", () => {
     expect(out.status).toBe("cancelled");
     expect((await db.getReviewEntries(ALIAS)).map((e) => e.id)).toEqual(["m1"]);
     expect(await db.getRemovedModels(ALIAS)).toEqual([]);
+  });
+});
+
+async function currentGeneration(id) {
+  const adapter = await db.getAdapter();
+  return db.getModelGenerationTx(adapter, ALIAS, id);
+}
+async function bumpGeneration(id) {
+  const adapter = await db.getAdapter();
+  adapter.transaction(() => { db.bumpModelGenerationTx(adapter, ALIAS, id); });
+}
+
+describe("decisions are revalidated against the generation the sweep saw", () => {
+  it("model replaced since the test (generation moved) → changed; nothing written, entry kept", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "swap-1", type: "llm", name: "Swap" });
+    const generation = await currentGeneration("swap-1");
+    await db.setReviewEntries(ALIAS, [{ ...entry("swap-1"), generation }]);
+    await bumpGeneration("swap-1"); // e.g. the user re-imported a fresh copy
+    const out = await decideReviewEntry({ providerId: PROVIDER, modelId: "swap-1", type: "llm", action: "remove" });
+    expect(out.status).toBe("changed");
+    expect((await db.getCustomModels()).map((m) => m.id)).toContain("swap-1");
+    expect(await db.getRemovedModels(ALIAS)).toEqual([]);
+    expect((await db.getReviewEntries(ALIAS)).map((e) => e.id)).toEqual(["swap-1"]);
+  });
+
+  it("same generation → the decision applies", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "same-1", type: "llm", name: "Same" });
+    const generation = await currentGeneration("same-1");
+    await db.setReviewEntries(ALIAS, [{ ...entry("same-1"), generation }]);
+    const out = await decideReviewEntry({ providerId: PROVIDER, modelId: "same-1", type: "llm", action: "remove" });
+    expect(out.status).toBe("ok");
+    expect((await db.getCustomModels()).map((m) => m.id)).not.toContain("same-1");
+  });
+});
+
+describe("decideAllReviewEntries (Apply all suggestions)", () => {
+  it("discontinued → remove, not-in-plan → disable; applied entries leave the list", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "old-1", type: "llm", name: "Old" });
+    await db.setReviewEntries(ALIAS, [
+      entry("old-1"),
+      { ...entry("plan-1"), reasonCode: "possibly_not_in_plan", status: 403 },
+    ]);
+    const out = await decideAllReviewEntries({ providerId: PROVIDER });
+    expect(out.status).toBe("ok");
+    expect(out.results).toEqual([
+      { id: "old-1", type: "llm", action: "remove", status: "ok" },
+      { id: "plan-1", type: "llm", action: "disable", status: "ok" },
+    ]);
+    expect((await db.getCustomModels()).map((m) => m.id)).not.toContain("old-1");
+    expect(await db.getDisabledByProvider(ALIAS)).toContain("plan-1");
+    expect(await db.getReviewEntries(ALIAS)).toEqual([]);
+  });
+
+  it("a refused entry (type conflict) stays pending and is reported; the rest apply", async () => {
+    await db.addCustomModel({ providerAlias: ALIAS, id: "sib-2", type: "embedding", name: "Sib" });
+    await db.setReviewEntries(ALIAS, [
+      { ...entry("sib-2", "llm"), reasonCode: "possibly_not_in_plan" },
+      { ...entry("plan-2"), reasonCode: "possibly_not_in_plan" },
+    ]);
+    const out = await decideAllReviewEntries({ providerId: PROVIDER });
+    expect(out.results).toEqual([
+      { id: "sib-2", type: "llm", action: "disable", status: "conflict" },
+      { id: "plan-2", type: "llm", action: "disable", status: "ok" },
+    ]);
+    expect((await db.getReviewEntries(ALIAS)).map((e) => e.id)).toEqual(["sib-2"]);
+    expect(await db.getDisabledByProvider(ALIAS)).toEqual(["plan-2"]);
+  });
+
+  it("alias providerId → invalid", async () => {
+    expect((await decideAllReviewEntries({ providerId: "cx" })).status).toBe("invalid");
   });
 });

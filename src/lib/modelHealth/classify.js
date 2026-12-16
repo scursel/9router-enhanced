@@ -9,10 +9,8 @@
 //   - not_found — the probe failed with a not-found CLASS (HTTP 404 or a
 //     structured model_not_found / model_deprecated code) and the
 //     whole-body veto found nothing. This is only a probe-level signal:
-//     automatic removal additionally requires the model to be ABSENT
-//     FROM THE PROVIDER'S LIVE CATALOG on every eligible account
-//     (see verdict.js + catalog.js). Without that independent evidence
-//     the same answers become a `review` suggestion downstream.
+//     it becomes a `review` suggestion downstream (verdict.js) and never
+//     authorizes an automatic removal.
 //   - review — probably discontinued / probably not in plan by text or
 //     non-404 structured codes. Recorded for the user, never applied.
 //
