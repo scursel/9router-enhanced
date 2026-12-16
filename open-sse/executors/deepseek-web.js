@@ -578,7 +578,10 @@ export function messagesToPrompt(messages, historyWindow = 0) {
 // ── DeepSeek API calls (Bearer token auth) ──────────────────────────────
 
 async function acquireAccessToken(userToken, signal, log) {
-  const cached = tokenCache.get(userToken);
+  // Probe mode bypasses the production token cache entirely (no read, and
+  // the guarded write below already skips storing): a probe must neither
+  // consume nor disturb real-traffic token state.
+  const cached = isProbeContext() ? null : tokenCache.get(userToken);
   if (cached && cached.expiresAt > Math.floor(Date.now() / 1000)) {
     return cached.accessToken;
   }

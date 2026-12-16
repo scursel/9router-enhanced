@@ -40,6 +40,8 @@ const { BaseExecutor } = await import("../../open-sse/executors/base.js");
 const { CommandCodeExecutor } = await import("../../open-sse/executors/commandcode.js");
 const { CodexExecutor } = await import("../../open-sse/executors/codex.js");
 const { AntigravityExecutor } = await import("../../open-sse/executors/antigravity.js");
+const { translateSessionId, stableSessionId, forgetOpencodeSession } = await import("../../open-sse/executors/opencode.js");
+const { DeepSeekWebExecutor, tokenCache, sessionCache } = await import("../../open-sse/executors/deepseek-web.js");
 const { handleChatCore } = await import("../../open-sse/handlers/chatCore.js");
 
 const jsonResponse = (status, body) =>
@@ -483,6 +485,117 @@ describe("probe helper failures never log raw upstream text (sentinel)", () => {
       expect(printed()).not.toContain(SENTINEL);
     } finally {
       globalThis.fetch = realFetch;
+    }
+  });
+});
+
+describe("opencode session caches in probe mode: hits must not mutate production state", () => {
+  it("stable-session cache hit in probe does not reorder the LRU", async () => {
+    const ids = [];
+    for (let i = 0; i < 1000; i++) ids.push(stableSessionId({ connectionId: `lru-${i}` }));
+    // Probe hit on the oldest entry: reads the id, must not refresh/reorder it.
+    const { value } = await runInProbeContext(async () => stableSessionId({ connectionId: "lru-0" }));
+    expect(value).toBe(ids[0]);
+    stableSessionId({ connectionId: "lru-new" }); // evicts the LRU-oldest entry
+    // Fixed: lru-0 was evicted (probe hit did not protect it) → fresh mint.
+    // Old code: probe hit reordered it newest → same id survives.
+    expect(stableSessionId({ connectionId: "lru-0" })).not.toBe(ids[0]);
+  });
+
+  it("forgetOpencodeSession is a no-op in probe mode (production session survives)", async () => {
+    const sid = stableSessionId({ connectionId: "forget-1" });
+    const { value } = await runInProbeContext(async () => forgetOpencodeSession(sid));
+    expect(value).toBe(false);
+    expect(stableSessionId({ connectionId: "forget-1" })).toBe(sid);
+    expect(forgetOpencodeSession(sid)).toBe(true);
+  });
+
+  it("translated session ids: probe mint is not stored; probe hit returns the production id", async () => {
+    const sid = translateSessionId("probe-hit-check-1", "toolx");
+    const { value } = await runInProbeContext(async () => translateSessionId("probe-hit-check-1", "toolx"));
+    expect(value).toBe(sid);
+    const probeMint = await runInProbeContext(async () => translateSessionId("probe-mint-check-1", "toolx"));
+    expect(translateSessionId("probe-mint-check-1", "toolx")).not.toBe(probeMint.value);
+  });
+});
+
+describe("deepseek-web execute in probe mode: production token/session caches bypassed", () => {
+  const silent = { debug() {}, info() {}, warn() {}, error() {} };
+  const USER_TOKEN = "user-token-1";
+
+  function installFetchMock() {
+    const calls = [];
+    const mock = vi.fn(async (url, init = {}) => {
+      const u = String(url);
+      calls.push({ url: u, auth: init?.headers?.Authorization ?? null });
+      if (u.includes("/v0/users/current")) {
+        return jsonResponse(200, { code: 0, data: { biz_data: { token: "FRESH-PROBE-TOKEN" } } });
+      }
+      if (u.includes("/v0/chat_session/create")) {
+        return jsonResponse(200, { code: 0, data: { biz_data: { chat_session: { id: "probe-sess-1" } } } });
+      }
+      if (u.includes("create_pow_challenge")) {
+        // Stop the execute right after token+session acquisition (no PoW solve).
+        return jsonResponse(400, { code: -1, msg: "no pow in tests" });
+      }
+      return jsonResponse(404, { code: -1 });
+    });
+    vi.stubGlobal("fetch", mock);
+    return { mock, calls };
+  }
+
+  const execArgs = () => ({
+    model: "deepseek-web",
+    body: { messages: [{ role: "user", content: "hi" }] },
+    stream: false,
+    credentials: { apiKey: USER_TOKEN, providerSpecificData: { persistSession: true } },
+    signal: undefined,
+    log: silent,
+  });
+
+  function seedProductionCaches() {
+    tokenCache.set(USER_TOKEN, {
+      accessToken: "PROD-CACHED-TOKEN",
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    sessionCache.set(USER_TOKEN, { sessionId: "prod-session", createdAt: Date.now() });
+  }
+
+  it("probe execute fetches a fresh token (cache bypassed) and leaves both caches untouched", async () => {
+    seedProductionCaches();
+    const { calls } = installFetchMock();
+    try {
+      const { value } = await runInProbeContext(() => new DeepSeekWebExecutor().execute(execArgs()));
+      expect(value.response.status).toBe(502); // pow stubbed to fail after token+session
+      const currentCalls = calls.filter((c) => c.url.includes("/v0/users/current"));
+      expect(currentCalls).toHaveLength(1); // RED before fix: cached token used, 0 calls
+      const createCalls = calls.filter((c) => c.url.includes("/v0/chat_session/create"));
+      expect(createCalls).toHaveLength(1);
+      expect(createCalls[0].auth).toBe("Bearer FRESH-PROBE-TOKEN");
+      expect(tokenCache.get(USER_TOKEN)?.accessToken).toBe("PROD-CACHED-TOKEN");
+      expect(sessionCache.get(USER_TOKEN)?.sessionId).toBe("prod-session");
+    } finally {
+      vi.unstubAllGlobals();
+      tokenCache.delete(USER_TOKEN);
+      sessionCache.delete(USER_TOKEN);
+    }
+  });
+
+  it("outside probe mode the cached token/session ARE used (unchanged behavior)", async () => {
+    seedProductionCaches();
+    const { calls } = installFetchMock();
+    try {
+      const value = await new DeepSeekWebExecutor().execute(execArgs());
+      expect(value.response.status).toBe(502);
+      expect(calls.filter((c) => c.url.includes("/v0/users/current"))).toHaveLength(0);
+      expect(calls.filter((c) => c.url.includes("/v0/chat_session/create"))).toHaveLength(0);
+      const powCalls = calls.filter((c) => c.url.includes("create_pow_challenge"));
+      expect(powCalls).toHaveLength(1);
+      expect(powCalls[0].auth).toBe("Bearer PROD-CACHED-TOKEN");
+    } finally {
+      vi.unstubAllGlobals();
+      tokenCache.delete(USER_TOKEN);
+      sessionCache.delete(USER_TOKEN);
     }
   });
 });

@@ -133,7 +133,9 @@ export function translateSessionId(sessionId, clientTool = "") {
   const key = `${clientTool || "generic"}\0${sessionId || ""}`;
   const existing = translatedOpencodeSessions.get(key);
   if (existing) {
-    existing.lastUsed = Date.now();
+    // Probe mode reads the memoized id but must not mutate production
+    // cache state (lastUsed feeds TTL eviction of real traffic).
+    if (!isProbeContext()) existing.lastUsed = Date.now();
     return existing.sessionId;
   }
   const translated = `ses_${descendingTimeHex(Date.now(), 1)}${unstableRandom()}`;
@@ -198,9 +200,13 @@ export function stableSessionId(credentials) {
   const key = identityKey(credentials);
   const existing = stableOpencodeSessions.get(key);
   if (existing) {
-    existing.lastUsed = Date.now();
-    stableOpencodeSessions.delete(key);
-    stableOpencodeSessions.set(key, existing);
+    // Probe mode must not mutate production cache state (no lastUsed
+    // refresh, no LRU reorder) — read-only hit.
+    if (!isProbeContext()) {
+      existing.lastUsed = Date.now();
+      stableOpencodeSessions.delete(key);
+      stableOpencodeSessions.set(key, existing);
+    }
     return existing.sessionId;
   }
   const sessionId = generateSessionId();
@@ -219,7 +225,8 @@ export function stableSessionId(credentials) {
 // one. Match by value, not identity key: a concurrent request may already have
 // minted a replacement, which must survive.
 export function forgetOpencodeSession(sessionId) {
-  if (!sessionId) return false;
+  // A probe-mode rejection must never evict the production session.
+  if (!sessionId || isProbeContext()) return false;
   let removed = false;
   for (const store of [stableOpencodeSessions, translatedOpencodeSessions]) {
     for (const [key, entry] of store) {
