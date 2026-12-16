@@ -19,6 +19,7 @@ const localDb = vi.hoisted(() => ({
   updateSettings: vi.fn(),
 }));
 vi.mock("@/lib/localDb", () => localDb);
+vi.mock("@/lib/auth/requireDashboardAdmin.js", () => ({ requireDashboardAdmin: async () => true }));
 vi.mock("@/lib/network/outboundProxy", () => ({ applyOutboundProxyEnv: vi.fn() }));
 vi.mock("open-sse/services/combo.js", () => ({ resetComboRotation: vi.fn() }));
 
