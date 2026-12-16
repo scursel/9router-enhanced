@@ -751,6 +751,24 @@ describe("catalog-absence rule: origin, sanity, both passes, plan verdicts", () 
     expect(await db.getSuspects(ALIAS)).toEqual({});
   });
 
+  it("daily merge preserves pending review entries on ok/inconclusive (manual retest may drop)", async () => {
+    const seed = [
+      { id: "m1", type: "llm", reasonCode: "possibly_discontinued", status: 404, at: "2026-12-16T09:00:00.000Z" },
+      { id: "m2", type: "llm", reasonCode: "possibly_not_in_plan", status: 403, at: "2026-12-16T09:00:00.000Z" },
+    ];
+    await db.setReviewEntries(ALIAS, seed);
+    const { deps } = makeDeps({
+      models: manualModels(["m1", "m2"]),
+      probeImpl: (a) => (a.modelId === "m1" ? verdictOk() : verdictNoneTransient()),
+    });
+    await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps });
+    expect(await db.getReviewEntries(ALIAS)).toMatchObject(seed);
+    // A user-run manual sweep is fresh evidence: ok/inconclusive today
+    // supersedes the stale pending entries for probed models.
+    await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
+    expect(await db.getReviewEntries(ALIAS)).toEqual([]);
+  });
+
   it("a probe 'disable' verdict is recorded as review, never applied", async () => {
     const { state, deps } = makeDeps({
       models: manualModels(["warm-ok", "alpha"]),

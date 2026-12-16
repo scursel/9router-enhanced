@@ -515,16 +515,17 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
       } catch { /* suspects untouched */ }
     }
 
-    // Review list merge (both modes): entries for models tested today are
-    // rewritten from today's evidence (review verdicts upserted; ok /
-    // inconclusive / applied models drop out); untested entries survive.
-    // Daily runs only ADD here — they never act on the review list.
+    // Review list merge: today's review verdicts are upserted. Pending
+    // entries the user has not decided SURVIVE a daily run untouched
+    // (an ok/inconclusive daily result must never delete a pending
+    // review); a manual retest is fresh user-requested evidence and
+    // supersedes pending entries for models probed today.
     let reviewPayload;
     try {
       const existing = await loadReviewEntries(storageAlias);
-      const mergedReview = (existing || []).filter(
-        (e) => !probedKeys.has(keyOf(e.id, e.type)),
-      );
+      const mergedReview = mode === "daily"
+        ? [...(existing || [])]
+        : (existing || []).filter((e) => !probedKeys.has(keyOf(e.id, e.type)));
       for (const rv of reviewVerdicts) {
         const entry = {
           id: rv.model.id,
