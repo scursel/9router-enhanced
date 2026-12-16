@@ -800,7 +800,9 @@ export async function GET(request, { params }) {
       const listed = await listConnectionModels(connection);
       if (listed.error) {
         return NextResponse.json(
-          { error: listed.error },
+          listed.errorCode
+            ? { error: "Failed to fetch models (network error)", errorCode: listed.errorCode }
+            : { error: listed.error },
           { status: listed.status || 400 },
         );
       }

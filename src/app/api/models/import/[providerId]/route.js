@@ -50,8 +50,8 @@ export async function GET(request, { params }) {
     const rule = await getImportRule(providerId);
     return NextResponse.json({ ...candidates, rule });
   } catch (error) {
-    console.log("Error listing import candidates:", error);
-    return NextResponse.json({ error: error?.message || String(error) }, { status: 502 });
+    console.log("Error listing import candidates (candidates_failed)");
+    return NextResponse.json({ error: "candidates_failed" }, { status: 502 });
   }
 }
 

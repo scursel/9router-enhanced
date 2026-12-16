@@ -193,6 +193,22 @@ describe("listConnectionModels", () => {
     expect(result.models[0].tier).toBe("free");
     expect(result.models[1].tier).toBe("paid");
   });
+
+  it("network exception maps to a fixed code — raw message never surfaces", async () => {
+    installFetch(async () => {
+      throw new Error("connect ECONNREFUSED 10.0.0.5:8080 SENTINEL_NET_777");
+    });
+    const result = await listConnectionModels({
+      id: "conn-cline-2",
+      provider: "cline",
+      accessToken: "cline-token",
+      providerSpecificData: {},
+    });
+    expect(result.status).toBe(502);
+    expect(result.errorCode).toBe("discovery_network_error");
+    expect(JSON.stringify(result)).not.toContain("SENTINEL_NET_777");
+    expect(JSON.stringify(result)).not.toContain("ECONNREFUSED");
+  });
 });
 
 describe("normalizedModels", () => {

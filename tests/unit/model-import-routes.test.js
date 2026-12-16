@@ -133,13 +133,13 @@ describe("GET [providerId]", () => {
     expect(listImportCandidates).toHaveBeenCalledWith(KNOWN_PROVIDER);
   });
 
-  it("502s with the error message when listImportCandidates throws", async () => {
+  it("502s with a fixed code (never the raw message) when listImportCandidates throws", async () => {
     listImportCandidates.mockRejectedValue(new Error("upstream exploded"));
     const req = new Request(`http://localhost/api/models/import/${KNOWN_PROVIDER}`);
     const res = await candidatesGET(req, paramsFor(KNOWN_PROVIDER));
     expect(res.status).toBe(502);
     const data = await res.json();
-    expect(data.error).toBe("upstream exploded");
+    expect(data.error).toBe("candidates_failed");
   });
 
   it("404s for an unknown provider without calling the lib", async () => {

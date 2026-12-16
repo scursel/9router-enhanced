@@ -184,7 +184,9 @@ export async function listConnectionModels(connection) {
   try {
     ({ response } = await fetchWithRetry(url, { headers: authHeaders(connection) }));
   } catch (error) {
-    return { error: error?.message || "network error", status: 502, models: [] };
+    // Fixed code only: raw network exception messages can carry internal
+    // hosts/ports and must never reach logs or the UI.
+    return { error: "Failed to fetch models (network error)", errorCode: "discovery_network_error", status: 502, models: [] };
   }
   if (!response.ok) {
     return {
