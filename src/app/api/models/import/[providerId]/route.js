@@ -2,8 +2,9 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { listImportCandidates, resolveStorageAlias } from "@/lib/modelImport/candidates.js";
 import {
-  acquireProviderLease, releaseProviderLease,
+  acquireProviderLease, renewProviderLease, releaseProviderLease,
   clearRemovedModels, getSuspects, setSuspects,
+  getAdapter, isLeaseHeldTx,
 } from "@/lib/db/index.js";
 import { LEASE_TTL_MS } from "@/lib/modelHealth/constants.js";
 import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
@@ -116,11 +117,26 @@ export async function POST(request, { params }) {
         }
       };
 
+      const renewLease = async () => {
+        try { return await renewProviderLease(providerId, leaseOwner, LEASE_TTL_MS); }
+        catch { return false; }
+      };
       try {
-        const result = await runImport({ providerId, storageAlias, models, testFirst, forceKind, signal: request.signal, onEvent: emit });
+        const result = await runImport({
+          providerId, storageAlias, models, testFirst, forceKind, signal: request.signal, onEvent: emit,
+          deps: { onEachModel: renewLease, beforeWrite: renewLease },
+        });
         const importedIds = result?.imported || [];
         if (importedIds.length > 0) {
           try {
+            // Ownership-checked cleanup: if another workflow took the lease
+            // over during a long import, this stale holder writes nothing.
+            const adapter = await getAdapter();
+            let stillOwner = false;
+            adapter.transaction(() => {
+              stillOwner = isLeaseHeldTx(adapter, providerId, leaseOwner);
+            });
+            if (!stillOwner) throw new Error("lease_lost");
             await clearRemovedModels(storageAlias, importedIds);
             const suspects = await getSuspects(storageAlias);
             const remaining = Object.fromEntries(Object.entries(suspects).filter(([id]) => !importedIds.includes(id)));

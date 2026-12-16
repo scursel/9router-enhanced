@@ -1,9 +1,6 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
-import {
-  getHealthRule,
-  saveHealthSettings,
-} from "@/lib/modelHealth/rules.js";
+import { getHealthRule } from "@/lib/modelHealth/rules.js";
 import { runModelHealthSweep } from "@/lib/modelHealth/sweep.js";
 import {
   acquireProviderLease, releaseProviderLease,
@@ -61,6 +58,10 @@ export async function POST(request, { params }) {
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
+    cancel() {
+      // Client went away mid-sweep: abort the run (nothing applied).
+      abortController.abort();
+    },
     async start(controller) {
       let closed = false;
       const send = (event) => {
@@ -89,13 +90,15 @@ export async function POST(request, { params }) {
       } catch {
         threw = true;
         result = errorResult;
+      } finally {
+        // Lease release is unconditional. NOTE: a manual run never writes
+        // the global daily settings (lastRunAt/lastResult) — those belong
+        // to runAllHealthSweeps; a cancelled/failed manual run must not
+        // mark the daily routine done or skip other providers.
+        try { await releaseProviderLease(providerId, leaseOwner); } catch { /* best-effort */ }
       }
-      try {
-        await saveHealthSettings({ lastRunAt: new Date().toISOString(), lastResult: result });
-      } catch { /* bookkeeping must not break the stream */ }
       if (threw) send({ type: "done", result });
       closed = true;
-      try { await releaseProviderLease(providerId, leaseOwner); } catch { /* best-effort */ }
       request?.signal?.removeEventListener?.("abort", onAbort);
       try { controller.close(); } catch { /* already closed */ }
     },

@@ -106,6 +106,11 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
             if (!ok) leaseLost = true;
             return ok;
           },
+          beforeWrite: async () => {
+            const ok = await renewLease(providerId, owner, LEASE_TTL_MS).catch(() => false);
+            if (!ok) leaseLost = true;
+            return ok;
+          },
         },
       });
     } catch {

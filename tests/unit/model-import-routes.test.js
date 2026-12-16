@@ -17,6 +17,9 @@ const releaseProviderLease = vi.fn(async () => {});
 const clearRemovedModels = vi.fn(async () => []);
 const getSuspects = vi.fn(async () => ({}));
 const setSuspects = vi.fn(async (alias, map) => map);
+const renewProviderLease = vi.fn(async () => true);
+const isLeaseHeldTx = vi.fn(() => true);
+const getAdapter = vi.fn(async () => ({ transaction: (fn) => fn() }));
 
 vi.mock("@/lib/modelImport/candidates.js", () => ({
   listImportCandidates: (...args) => listImportCandidates(...args),
@@ -42,6 +45,9 @@ vi.mock("@/lib/db/index.js", () => ({
   acquireProviderLease: (...args) => acquireProviderLease(...args),
   releaseProviderLease: (...args) => releaseProviderLease(...args),
   clearRemovedModels: (...args) => clearRemovedModels(...args),
+  renewProviderLease: (...args) => renewProviderLease(...args),
+  getAdapter: (...args) => getAdapter(...args),
+  isLeaseHeldTx: (...args) => isLeaseHeldTx(...args),
   getSuspects: (...args) => getSuspects(...args),
   setSuspects: (...args) => setSuspects(...args),
 }));
@@ -76,6 +82,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   resolveStorageAlias.mockImplementation((providerId) => `alias-${providerId}`);
   acquireProviderLease.mockResolvedValue(true);
+  renewProviderLease.mockResolvedValue(true);
+  isLeaseHeldTx.mockReturnValue(true);
+  getAdapter.mockResolvedValue({ transaction: (fn) => fn() });
   getSuspects.mockResolvedValue({});
 });
 
@@ -357,6 +366,33 @@ describe("POST lease and resurrection clearing", () => {
     });
     const owner = acquireProviderLease.mock.calls[0][1];
     expect(releaseProviderLease).toHaveBeenCalledWith(KNOWN_PROVIDER, owner);
+  });
+
+  it("lease lost before cleanup → tombstones/suspects NOT cleared", async () => {
+    runImport.mockImplementation(async () => ({ imported: ["m1"], failed: [] }));
+    isLeaseHeldTx.mockReturnValue(false);
+    const res = await candidatesPOST(
+      postReq2(KNOWN_PROVIDER, { models: [{ id: "m1" }] }),
+      paramsFor(KNOWN_PROVIDER),
+    );
+    expect(res.status).toBe(200);
+    await readNdjson(res);
+    expect(clearRemovedModels).not.toHaveBeenCalled();
+    expect(setSuspects).not.toHaveBeenCalled();
+  });
+
+  it("manual import renews its lease during the batch (onEachModel wired)", async () => {
+    runImport.mockImplementation(async ({ deps }) => {
+      await deps.onEachModel();
+      return { imported: ["m1"], failed: [] };
+    });
+    const res = await candidatesPOST(
+      postReq2(KNOWN_PROVIDER, { models: [{ id: "m1" }] }),
+      paramsFor(KNOWN_PROVIDER),
+    );
+    expect(res.status).toBe(200);
+    await readNdjson(res);
+    expect(renewProviderLease).toHaveBeenCalledWith(KNOWN_PROVIDER, expect.stringMatching(/^import-manual:/), expect.any(Number));
   });
 
   it("testFirst probe failure leaves tombstone and suspect untouched (nothing imported)", async () => {

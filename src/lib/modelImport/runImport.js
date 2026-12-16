@@ -37,6 +37,7 @@ export async function runImport({
   const addModel = deps.addModel || addCustomModel;
   const saveMeta = deps.saveMeta || ((...args) => setModelMeta(...args));
   const onEachModel = deps.onEachModel || null;
+  const beforeWrite = deps.beforeWrite || null;
 
   const deduped = dedupeById(models);
   const imported = [];
@@ -65,6 +66,17 @@ export async function runImport({
   emit({ type: "start", total: deduped.length, testFirst });
 
   const importModel = async (model, kindOverride) => {
+    // Lease ownership is re-checked (and renewed) immediately before the
+    // write: a workflow that lost its lease mid-batch must not keep writing.
+    if (beforeWrite) {
+      let ok = false;
+      try { ok = (await beforeWrite()) !== false; } catch { ok = false; }
+      if (!ok) {
+        failed.push({ id: model.id, verdict: "none", reasonCode: "lease_lost", status: null, accounts: [] });
+        emit({ type: "failed", id: model.id, verdict: "none", reasonCode: "lease_lost", status: null });
+        return;
+      }
+    }
     try {
       await addModel({
         providerAlias: storageAlias,

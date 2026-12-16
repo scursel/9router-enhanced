@@ -184,6 +184,15 @@ describe("POST /api/providers/[providerId]/health (current path until Task 10 mo
     expect(h.sweepArgs).toBeNull();
   });
 
+  it("cancelled manual run does NOT overwrite global daily history; lease still released", async () => {
+    h.sweepImpl = async () => ({ providerId: "cline", storageAlias: "cline", status: "cancelled", ok: [], removed: [], disabled: [], suspects: [], inconclusive: [], untestable: [], combosChanged: [], combosSkipped: [], aliasesRemoved: [] });
+    const res = await health.POST(req(ADMIN), params("cline"));
+    expect(res.status).toBe(200);
+    await res.text();
+    expect(h.saveSettingsCalls).toEqual([]);
+    expect(h.released).toHaveLength(1);
+  });
+
   it("lease held → 409 before streaming, sweep never called", async () => {
     h.acquireOk = false;
     const res = await health.POST(req(ADMIN), params("cline"));
