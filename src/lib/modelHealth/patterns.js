@@ -13,9 +13,34 @@ export const ACCOUNT_VOCAB_PATTERNS = [
   { reasonCode: "quota", pattern: /quota/i },
   { reasonCode: "billing", pattern: /insufficient (?:balance|credits?|funds)|credit insufficient|insufficient balance|payment required|billing/i },
   { reasonCode: "rate_limited", pattern: /rate[_ ]limit|too many requests|throttl/i },
+  { reasonCode: "capacity", pattern: /no capacity|insufficient capacity|out of capacity|capacity (?:exceeded|unavailable|reached)/i },
   { reasonCode: "auth", pattern: /unauthorized|invalid (?:api[_-]?key|access token|token)|api[_-]?key (?:is )?(?:invalid|required|missing)|authentication (?:failed|error)|invalid credentials/i },
   { reasonCode: "auth", pattern: /account (?:is )?(?:suspended|banned|disabled)|suspended|banned/i },
 ];
+
+// Structured account codes — a veto from the code field alone, even when the
+// message also names the model with retirement wording (audit repro:
+// HTTP 400 code `insufficient_quota` + "Model alpha not found" must never
+// classify as discontinued). Matched as substrings of the normalized code.
+export const ACCOUNT_CODE_PATTERNS = [
+  { reasonCode: "quota", pattern: /quota/ },
+  { reasonCode: "billing", pattern: /billing|payment_required|insufficient_(?:balance|credit|funds)|credit.*insufficient/ },
+  { reasonCode: "rate_limited", pattern: /rate_limit|too_many_requests|throttl/ },
+  { reasonCode: "capacity", pattern: /capacity/ },
+  { reasonCode: "auth", pattern: /unauthorized|invalid_api_key|authentication|account_suspended|account_banned|invalid_credentials|access_denied/ },
+];
+
+// Structured transient codes (veto like account codes).
+export const TRANSIENT_CODE_PATTERNS = [
+  { reasonCode: "timeout", pattern: /timeout|timed_out/ },
+  { reasonCode: "upstream_5xx", pattern: /overload|temporarily_unavailable|service_unavailable|server_error|internal_error/ },
+  { reasonCode: "network", pattern: /network|connection_(?:reset|refused|failed)|econn|enotfound/ },
+];
+
+// Permission-ambiguous wording: the provider cannot distinguish "missing"
+// from "not yours to see". Never destructive evidence.
+export const PERMISSION_AMBIGUITY_PATTERN =
+  /not found or no access|missing or no access|no access[^.]{0,40}not found|not found[^.]{0,40}no access|permission[^.]{0,40}not found/i;
 
 // Transient evidence: timeouts and network failures.
 export const TIMEOUT_PATTERN = /timed? ?out|timeout|ETIMEDOUT|aborted|abort/i;

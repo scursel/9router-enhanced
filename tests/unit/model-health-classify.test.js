@@ -49,6 +49,19 @@ describe("classifyProbeFailure table", () => {
     ["entitlement pattern without model token → not not_in_plan", at({ status: 403, message: "This model is not available on your current plan" }), "account", "permission"],
     ["decommissioned code maps to model_deprecated", at({ status: 400, code: "model_decommissioned", message: "x" }), "discontinued", "model_deprecated"],
     ["retired message naming model", at({ status: 404, message: "gpt-x-1 was retired last month" }), "discontinued", "model_deprecated"],
+    // Audit repros: structured account/transient codes must veto even when
+    // the message also carries retirement wording naming the model.
+    ["400 insufficient_quota code + not found message → account veto", at({ status: 400, code: "insufficient_quota", message: "Model gpt-x-1 not found" }), "account", "quota"],
+    ["404 no capacity + deployment not found → account veto", at({ status: 404, message: "No capacity for gpt-x-1, deployment not found" }), "account", "capacity"],
+    ["408 request timeout + not found → transient", at({ status: 408, message: "Model gpt-x-1 not found" }), "transient", "timeout"],
+    ["403 model_not_found code + Forbidden → account, never discontinued", at({ status: 403, code: "model_not_found", message: "Forbidden" }), "account", "permission"],
+    ["404 missing-or-no-access ambiguity → inconclusive", at({ status: 404, message: "Model gpt-x-1 not found or no access" }), "inconclusive", "unknown"],
+    ["rate_limited structured code vetoes discontinued message", at({ status: 400, code: "rate_limited", message: "gpt-x-1 does not exist" }), "account", "rate_limited"],
+    ["overloaded structured code vetoes discontinued message", at({ status: 400, code: "overloaded", message: "gpt-x-1 does not exist" }), "transient", "upstream_5xx"],
+    ["billing structured code vetoes discontinued message", at({ status: 400, code: "insufficient_balance", message: "gpt-x-1 does not exist" }), "account", "billing"],
+    // Slash-qualified exact-token tightening.
+    ["gpt-4 must not match gpt-4/mini", at({ modelId: "gpt-4", status: 404, message: "The model gpt-4/mini does not exist" }), "inconclusive", "unknown"],
+    ["qualified id matches its own qualified mention", at({ modelId: "acme/gpt-x-1", status: 404, message: "The model acme/gpt-x-1 does not exist" }), "discontinued", "model_not_found"],
   ])("%s", (_label, input, category, reasonCode) => {
     expect(classifyProbeFailure(input)).toEqual({ category, reasonCode });
   });
