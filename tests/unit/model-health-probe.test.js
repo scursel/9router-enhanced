@@ -223,6 +223,54 @@ describe("probeModelOnAccount (llm)", () => {
   });
 });
 
+describe("probe preparation bounds (refresh + projectId discovery)", () => {
+  it("hanging token refresh is bounded by the probe signal; underlying refresh still completes", async () => {
+    let releaseRefresh;
+    let refreshCompleted = false;
+    h.checkRefresh.mockImplementation(async (_p, creds) => {
+      await new Promise((r) => { releaseRefresh = r; });
+      refreshCompleted = true;
+      return { ...creds, accessToken: "AT2" };
+    });
+    // Safety release so a regression fails by assertion, not by test timeout.
+    setTimeout(() => { try { releaseRefresh?.(); } catch { /* already released */ } }, 1500);
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 80);
+    const started = Date.now();
+    const out = await probeModelOnAccount({
+      providerId: "cline", modelId: "m1", kind: "llm", account: account(), signal: ac.signal, modelInfo,
+    });
+    expect(Date.now() - started).toBeLessThan(1200);
+    expect(out).toMatchObject({ ok: false, category: "account", reasonCode: "refresh_failed" });
+    expect(h.chatMock).not.toHaveBeenCalled();
+    // The refresh itself was NOT interrupted: releasing it lets the
+    // pipeline finish (rotating-token persistence lives inside it).
+    releaseRefresh();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(refreshCompleted).toBe(true);
+  });
+
+  it("hanging projectId discovery is bounded by the probe signal", async () => {
+    let releaseDiscovery;
+    h.getProjectId.mockImplementation(async () => {
+      await new Promise((r) => { releaseDiscovery = r; });
+      return "proj-x";
+    });
+    setTimeout(() => { try { releaseDiscovery?.(); } catch { /* already released */ } }, 1500);
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 80);
+    const started = Date.now();
+    const out = await probeModelOnAccount({
+      providerId: "antigravity", modelId: "m1", kind: "llm", account: account(),
+      signal: ac.signal, modelInfo: { provider: "antigravity", model: "m1" },
+    });
+    expect(Date.now() - started).toBeLessThan(1200);
+    // Discovery ate the whole probe budget → transient timeout, promptly.
+    expect(out).toMatchObject({ ok: false, category: "transient", reasonCode: "timeout" });
+    releaseDiscovery?.();
+  });
+});
+
 describe("probeModelOnAccount (embedding)", () => {
   it("aborted caller signal is propagated to the core; result transient/timeout", async () => {
     const controller = new AbortController();

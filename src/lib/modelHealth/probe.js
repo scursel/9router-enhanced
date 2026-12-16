@@ -33,6 +33,39 @@ const silentLogger = {
   line() {}, errorLine() {}, tagForSession: () => "", nextTag: () => "",
 };
 
+// Bound a preparation step (token refresh, projectId discovery) by the
+// probe's combined timeout WITHOUT cancelling the underlying work: when
+// the signal fires we stop waiting, but the promise keeps running —
+// token-refresh persistence (rotating RT) lives inside it and must
+// finish. Handlers stay attached so a late rejection is never unhandled.
+function raceWithProbeSignal(promise, signal) {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(Object.assign(new Error("probe timeout"), { name: "AbortError" }));
+    };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+    Promise.resolve(promise).then(
+      (v) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener?.("abort", onAbort);
+        resolve(v);
+      },
+      (e) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener?.("abort", onAbort);
+        reject(e);
+      },
+    );
+  });
+}
+
 async function isChatSuccess(result) {
   if (!result?.success || !result.response) return false;
   try {
@@ -82,7 +115,13 @@ export async function probeModelOnAccount({ providerId, modelId, kind, account, 
     const { value, upstreamError } = await runInProbeContext(async () => {
       let credentials;
       try {
-        credentials = await checkAndRefreshToken(provider, account.credentials);
+        // Bounded by the probe timeout, but never cancelled: if we stop
+        // waiting, the refresh (and its rotating-token persistence)
+        // still completes in the background.
+        credentials = await raceWithProbeSignal(
+          checkAndRefreshToken(provider, account.credentials),
+          combinedSignal,
+        );
       } catch {
         return { refreshFailed: true };
       }
@@ -96,9 +135,14 @@ export async function probeModelOnAccount({ providerId, modelId, kind, account, 
       if ((provider === "antigravity" || provider === "gemini-cli") && !credentials.projectId) {
         try {
           // In-memory only for this probe: projectId discovery must not
-          // persist or touch the shared cache (spec arbitration). The
-          // combined probe timeout bounds the discovery.
-          const pid = await getProjectIdForConnection(connectionId, credentials.accessToken, provider, { signal: combinedSignal });
+          // persist or touch the shared cache (spec arbitration). Bounded
+          // by the combined probe timeout — including the case where this
+          // call merely joins a pending production lookup (the race stops
+          // our wait without disturbing that lookup).
+          const pid = await raceWithProbeSignal(
+            getProjectIdForConnection(connectionId, credentials.accessToken, provider, { signal: combinedSignal }),
+            combinedSignal,
+          );
           if (pid) credentials.projectId = pid;
         } catch { /* fall through with whatever credentials we have */ }
       }

@@ -120,14 +120,43 @@ export async function getProjectIdForConnection(connectionId, accessToken, provi
     // A recent discovery found nothing; do not repeat the onboarding poll yet.
     if ((discoveryBackoff.get(connectionId) || 0) > Date.now()) return null;
 
-    // Deduplicate concurrent fetches for the same connection
+    const callerSignal = options?.signal || null;
+
+    // Deduplicate concurrent fetches for the same connection. A caller
+    // that passes a signal (e.g. a model-health probe with its own
+    // timeout) bounds only its WAIT for the joined lookup — the shared
+    // fetch itself is never disturbed by the joiner's abort.
     if (pendingFetches.has(connectionId)) {
-        return pendingFetches.get(connectionId).promise;
+        const joined = pendingFetches.get(connectionId).promise;
+        if (!callerSignal) return joined;
+        if (callerSignal.aborted) return null;
+        return new Promise((resolve) => {
+            let settled = false;
+            const onAbort = () => {
+                if (settled) return;
+                settled = true;
+                resolve(null);
+            };
+            callerSignal.addEventListener("abort", onAbort, { once: true });
+            joined.then(
+                (v) => {
+                    if (settled) return;
+                    settled = true;
+                    callerSignal.removeEventListener("abort", onAbort);
+                    resolve(v);
+                },
+                () => {
+                    if (settled) return;
+                    settled = true;
+                    callerSignal.removeEventListener("abort", onAbort);
+                    resolve(null);
+                },
+            );
+        });
     }
 
     // Each fetch gets its own AbortController so it can be canceled via removeConnection()
     const controller = new AbortController();
-    const callerSignal = options?.signal || null;
     const forwardCallerAbort = () => { try { controller.abort(); } catch (_) { /* ignore */ } };
     if (callerSignal) {
         if (callerSignal.aborted) controller.abort();

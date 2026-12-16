@@ -489,6 +489,37 @@ describe("probe helper failures never log raw upstream text (sentinel)", () => {
   });
 });
 
+describe("probe preparation bounds: joined pending projectId lookup", () => {
+  it("a probe joining a pending production lookup gives up at its own signal instead of waiting", async () => {
+    let releaseFetch;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(() => new Promise((resolve) => {
+      releaseFetch = () => resolve(new Response(
+        JSON.stringify({ cloudaicompanionProject: "proj-joined" }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ));
+    }));
+    // Safety release so a regression fails by assertion, not test timeout.
+    setTimeout(() => { try { releaseFetch?.(); } catch { /* already released */ } }, 1500);
+    try {
+      const { getProjectIdForConnection } = await import("../../open-sse/services/projectId.js");
+      const probe = await import("../../open-sse/utils/probeContext.js");
+      const prodPromise = getProjectIdForConnection("joined-conn-1", "tok", "gemini-cli");
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(), 60);
+      const started = Date.now();
+      const { value } = await probe.runInProbeContext(() =>
+        getProjectIdForConnection("joined-conn-1", "tok", "gemini-cli", { signal: ac.signal }));
+      expect(Date.now() - started).toBeLessThan(1200);
+      expect(value).toBeNull();
+      releaseFetch();
+      expect(await prodPromise).toBe("proj-joined");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
 describe("opencode session caches in probe mode: hits must not mutate production state", () => {
   it("stable-session cache hit in probe does not reorder the LRU", async () => {
     const ids = [];
