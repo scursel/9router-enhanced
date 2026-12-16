@@ -155,7 +155,7 @@ describe("CommandCode catalog — failure handling", () => {
     // The resolver falls back to the static catalog rather than failing the request.
     expect(res.status).toBe(200);
     const data = await res.json();
-    expect(data.warning).toMatch(/no live models/i);
+    expect(data.warningCode).toBe("discovery_http_error");
     expect(data.models.length).toBeGreaterThan(0);
   });
 

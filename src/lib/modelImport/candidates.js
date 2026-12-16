@@ -53,43 +53,62 @@ export function importPrefixes(providerId) {
   return [...new Set(prefixes.filter(Boolean))];
 }
 
-export async function listImportCandidates(providerId, { fetchImpl = fetch } = {}) {
-  const storageAlias = resolveStorageAlias(providerId);
-  const prefixes = importPrefixes(providerId);
-
+/**
+ * Fetch the live model list from the provider's own connections (the
+ * /api/providers/[id]/models route per connection), trying up to
+ * MAX_CONNECTION_ATTEMPTS healthiest-first accounts. Throws the last error
+ * when no connection answered at all.
+ * @returns {Promise<{ models: Array, connectionId: string|null, source: string, warningCode?: string }>}
+ */
+export async function fetchLiveModels(providerId, { fetchImpl = fetch } = {}) {
   const connections = await getProviderConnections({ provider: providerId });
   const activeConnections = connections
     .filter((c) => c.isActive !== false)
     // Stable sort: keeps priority order within the healthy and unhealthy groups.
     .sort((a, b) => Number(UNHEALTHY_STATUSES.has(a.testStatus)) - Number(UNHEALTHY_STATUSES.has(b.testStatus)));
 
-  let source = "none";
+  if (activeConnections.length === 0) {
+    return { models: [], connectionId: null, source: "none" };
+  }
+
+  // Account pools (zed, kimchi) hold 100+ accounts and the first one may have a
+  // dead token: /models then answers 200 with an empty list and a warning.
+  // Try a few accounts, healthiest first, before calling the provider empty.
+  let lastError = null;
+  let answered = false;
   let connectionId = null;
   let models = [];
-  let warning;
-
-  if (activeConnections.length > 0) {
-    source = "connection";
-    // Account pools (zed, kimchi) hold 100+ accounts and the first one may have a
-    // dead token: /models then answers 200 with an empty list and a warning.
-    // Try a few accounts, healthiest first, before calling the provider empty.
-    let lastError = null;
-    let answered = false;
-    for (const conn of activeConnections.slice(0, MAX_CONNECTION_ATTEMPTS)) {
-      let body;
-      try {
-        body = await fetchInternalEndpoint(`${internalBaseUrl()}/api/providers/${conn.id}/models`, fetchImpl);
-      } catch (error) {
-        lastError = error;
-        continue;
-      }
-      answered = true;
-      connectionId = conn.id;
-      models = body.models || [];
-      warning = models.length > 0 ? undefined : body.warning;
-      if (models.length > 0) break;
+  let warningCode;
+  for (const conn of activeConnections.slice(0, MAX_CONNECTION_ATTEMPTS)) {
+    let body;
+    try {
+      body = await fetchInternalEndpoint(`${internalBaseUrl()}/api/providers/${conn.id}/models`, fetchImpl);
+    } catch (error) {
+      lastError = error;
+      continue;
     }
-    if (!answered) throw lastError;
+    answered = true;
+    connectionId = conn.id;
+    models = body.models || [];
+    warningCode = models.length > 0 ? undefined : body.warningCode;
+    if (models.length > 0) break;
+  }
+  if (!answered) throw lastError;
+  return { models, connectionId, source: "connection", ...(warningCode ? { warningCode } : {}) };
+}
+
+export async function listImportCandidates(providerId, { fetchImpl = fetch } = {}) {
+  const storageAlias = resolveStorageAlias(providerId);
+  const prefixes = importPrefixes(providerId);
+
+  const live = await fetchLiveModels(providerId, { fetchImpl });
+  let source = live.source;
+  let connectionId = live.connectionId;
+  let models = live.models;
+  let warningCode = live.warningCode;
+
+  if (source !== "none") {
+    // Live list fetched from a connection (see fetchLiveModels).
   } else {
     const fetcher = AI_PROVIDERS[providerId]?.modelsFetcher;
     if (fetcher?.url && fetcher?.type) {
@@ -134,5 +153,5 @@ export async function listImportCandidates(providerId, { fetchImpl = fetch } = {
 
   const candidates = buildImportCandidates({ models, existingIds, prefixes, providerId });
 
-  return { providerId, storageAlias, source, connectionId, candidates, ...(warning ? { warning } : {}) };
+  return { providerId, storageAlias, source, connectionId, candidates, ...(warningCode ? { warningCode } : {}) };
 }

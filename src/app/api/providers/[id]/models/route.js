@@ -21,6 +21,29 @@ import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import codexProvider from "open-sse/providers/registry/codex.js";
+import { fetchPublic } from "@/shared/utils/ssrfGuard.js";
+
+// Live-discovery failures surface ONLY as allowlisted warningCodes — never
+// raw upstream bodies or exception messages (they can carry secrets).
+// Empty/no-models resolver results map to discovery_http_error: at this
+// layer the precise cause (empty catalog vs upstream failure) is unknown.
+const discoveryLog = {
+  log: (...a) => console.log(...a.slice(0, 1)),
+  warn: (...a) => console.warn(...a.slice(0, 1)),
+  error: (...a) => console.error(...a.slice(0, 1)),
+  info: (...a) => console.info(...a.slice(0, 1)),
+  debug: (...a) => console.debug(...a.slice(0, 1)),
+};
+
+function discoveryWarningCodeForError(error) {
+  const msg = String(error?.message || "");
+  if (/blocked url|redirect/i.test(msg)) return "discovery_blocked_url";
+  return "discovery_network_error";
+}
+
+function originOf(url) {
+  try { return new URL(url).origin; } catch { return null; }
+}
 
 /**
  * Fill in what the provider omitted, in the field names the pickers already read.
@@ -140,7 +163,7 @@ const buildOAuthResolver = ({ refreshFn, fetchFn, parseFn, errorLabel }) => asyn
   if (!accessToken) {
     return { error: "No valid token found", status: 401 };
   }
-  let warning;
+  let warningCode;
   try {
     let response = await fetchFn(accessToken, connection);
     if (!response.ok && (response.status === 401 || response.status === 403) && refreshToken) {
@@ -157,19 +180,24 @@ const buildOAuthResolver = ({ refreshFn, fetchFn, parseFn, errorLabel }) => asyn
       }
     }
     if (response.ok) {
-      const data = await response.json();
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        console.log(`${errorLabel} failed (discovery_bad_json)`);
+        return { models: [], warningCode: "discovery_bad_json" };
+      }
       const models = parseFn(data);
       if (models.length > 0) return { models };
     } else {
-      const errorText = await response.text();
-      warning = `${errorLabel}: ${response.status} ${errorText}`;
-      console.log(`${errorLabel} (falling back to static):`, errorText);
+      warningCode = "discovery_http_error";
+      console.log(`${errorLabel} failed with status ${response.status} (discovery_http_error)`);
     }
   } catch (error) {
-    warning = `${errorLabel}: ${error.message}`;
-    console.log(`${errorLabel} (falling back to static):`, error.message);
+    warningCode = discoveryWarningCodeForError(error);
+    console.log(`${errorLabel} failed (${warningCode})`);
   }
-  return { models: [], warning };
+  return { models: [], ...(warningCode ? { warningCode } : {}) };
 };
 
 // Qoder shares one resolver across intl (qoder) and CN (qoder-cn); the
@@ -187,7 +215,7 @@ function buildQoderModelsResolver(providerId) {
         displayName: connection.displayName,
         providerSpecificData: connection.providerSpecificData || {},
       };
-      let warning;
+      let warningCode;
       try {
         const result = await resolveQoderModels(credentials, { forceRefresh: true });
         if (result?.models?.length) {
@@ -210,12 +238,12 @@ function buildQoderModelsResolver(providerId) {
             })),
           };
         }
-        warning = "Qoder returned no models; falling back to static catalog.";
+        warningCode = "discovery_http_error";
       } catch (error) {
-        warning = `Failed to fetch Qoder models: ${error.message}`;
-        console.log("Failed to fetch Qoder models dynamically, falling back to static:", error.message);
+        warningCode = discoveryWarningCodeForError(error);
+        console.log(`Failed to fetch Qoder models (${warningCode})`);
       }
-      return { models: getStaticProviderModels(providerId), warning };
+      return { models: getStaticProviderModels(providerId), ...(warningCode ? { warningCode } : {}) };
     },
   };
 }
@@ -256,6 +284,7 @@ const PROVIDER_MODELS_CONFIG = {
       refreshFn: (conn) => refreshCodexToken(conn.refreshToken),
       fetchFn: (token) => fetch(CODEX_MODELS_URL, {
         method: "GET",
+        redirect: "error",
         headers: {
           "Content-Type": "application/json",
           "Accept": "application/json",
@@ -333,7 +362,7 @@ const PROVIDER_MODELS_CONFIG = {
       if (result?.models?.length) return { models: result.models };
       return {
         models: getStaticProviderModels("commandcode"),
-        warning: "CommandCode returned no live models; falling back to static catalog.",
+        warningCode: "discovery_http_error",
       };
     },
   },
@@ -354,7 +383,7 @@ const PROVIDER_MODELS_CONFIG = {
         : await resolveMiniMaxModels(conn);
       return live ?? {
         models: getStaticProviderModels("minimax"),
-        warning: "MiniMax returned no live models; falling back to static catalog.",
+        warningCode: "discovery_http_error",
       };
     },
   },
@@ -432,13 +461,13 @@ const PROVIDER_MODELS_CONFIG = {
         accessToken: connection.accessToken,
         apiKey: connection.apiKey,
         providerSpecificData: connection.providerSpecificData || {},
-      }, { forceRefresh: true, log: console });
+      }, { forceRefresh: true, log: discoveryLog });
       if (result?.models?.length) {
         return { models: result.models };
       }
       return {
         models: getStaticProviderModels("kimchi"),
-        warning: "Kimchi returned no live models; falling back to static catalog.",
+        warningCode: "discovery_http_error",
       };
     }
   },
@@ -447,11 +476,11 @@ const PROVIDER_MODELS_CONFIG = {
       const result = await resolveCursorModels({
         accessToken: connection.accessToken,
         providerSpecificData: connection.providerSpecificData || {},
-      }, { forceRefresh: true, log: console });
+      }, { forceRefresh: true, log: discoveryLog });
       if (result?.models?.length) return { models: result.models };
       return {
         models: getStaticProviderModels("cursor"),
-        warning: "Cursor returned no live models; falling back to static catalog.",
+        warningCode: "discovery_http_error",
       };
     },
   },
@@ -486,10 +515,11 @@ const PROVIDER_MODELS_CONFIG = {
             supportsParallelToolCalls: m.supportsParallelToolCalls,
           }));
         if (models.length > 0) return { models };
-        return { models: [], warning: "Zed returned no live models." };
+        return { models: [], warningCode: "discovery_http_error" };
       } catch (error) {
-        console.log("Failed to fetch Zed models dynamically:", error.message);
-        return { models: [], warning: `Failed to fetch Zed models: ${error.message}` };
+        const warningCode = discoveryWarningCodeForError(error);
+        console.log(`Failed to fetch Zed models (${warningCode})`);
+        return { models: [], warningCode };
       }
     },
   },
@@ -507,7 +537,7 @@ const PROVIDER_MODELS_CONFIG = {
       if (result?.models?.length) return { models: result.models };
       return {
         models: getStaticProviderModels("cline"),
-        warning: "Cline returned no live models; falling back to static catalog.",
+        warningCode: "discovery_http_error",
       };
     },
   },
@@ -520,7 +550,7 @@ const PROVIDER_MODELS_CONFIG = {
       if (result?.models?.length) return { models: result.models };
       return {
         models: getStaticProviderModels("clinepass"),
-        warning: "ClinePass returned no live models; falling back to static catalog.",
+        warningCode: "discovery_http_error",
       };
     },
   },
@@ -533,10 +563,10 @@ const PROVIDER_MODELS_CONFIG = {
         refreshToken: connection.refreshToken,
         providerSpecificData: connection.providerSpecificData || {}
       };
-      let warning;
+      let warningCode;
       try {
         const result = await resolveKiroModels(credentials, {
-          log: console,
+          log: discoveryLog,
           onCredentialsRefreshed: async (refreshed) => {
             if (refreshed?.accessToken) {
               await updateProviderCredentials(connection.id, {
@@ -562,12 +592,12 @@ const PROVIDER_MODELS_CONFIG = {
             }))
           };
         }
-        warning = "Kiro returned no models; falling back to static catalog.";
+        warningCode = "discovery_http_error";
       } catch (error) {
-        warning = `Failed to fetch Kiro models: ${error.message}`;
-        console.log("Failed to fetch Kiro models dynamically, falling back to static:", error.message);
+        warningCode = discoveryWarningCodeForError(error);
+        console.log(`Failed to fetch Kiro models (${warningCode})`);
       }
-      return { models: [], warning };
+      return { models: [], ...(warningCode ? { warningCode } : {}) };
     }
   },
   qoder: buildQoderModelsResolver("qoder"),
@@ -580,6 +610,7 @@ const PROVIDER_MODELS_CONFIG = {
         const body = projectId ? { project: projectId } : {};
         return fetch(GEMINI_CLI_MODELS_URL, {
           method: "POST",
+          redirect: "error",
           headers: {
             "Content-Type": "application/json",
             "Authorization": `Bearer ${token}`,
@@ -600,7 +631,7 @@ const PROVIDER_MODELS_CONFIG = {
         ...connection,
         connectionId: connection.id,
       }, {
-        log: console,
+        log: discoveryLog,
         proxyOptions: {
           connectionProxyEnabled: proxy.connectionProxyEnabled === true,
           connectionProxyUrl: proxy.connectionProxyUrl || "",
@@ -618,23 +649,36 @@ const PROVIDER_MODELS_CONFIG = {
       if (result.models.length) return result;
       return {
         models: getStaticProviderModels("grok-cli"),
-        warning: result.warning || "Grok CLI returned no live models; using static catalog.",
+        warningCode: "discovery_http_error",
       };
     },
   },
   "ollama-local": {
     customResolver: async (connection) => {
-      const url = `${resolveOllamaLocalHost(connection)}/api/tags`;
-      const response = await fetch(url, {
-        method: "GET",
-        headers: { "Content-Type": "application/json" }
-      });
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.log("Error fetching models from ollama-local:", errorText);
-        return { error: `Failed to fetch models: ${response.status}`, status: response.status };
+      const host = resolveOllamaLocalHost(connection);
+      const url = `${host}/api/tags`;
+      let response;
+      try {
+        response = await fetchPublic(url, {
+          method: "GET",
+          headers: { "Content-Type": "application/json" }
+        }, { trustedOrigins: [originOf(host)].filter(Boolean) });
+      } catch (error) {
+        const warningCode = discoveryWarningCodeForError(error);
+        console.log(`Error fetching models from ollama-local (${warningCode})`);
+        return { error: "Failed to fetch models", status: 502, warningCode };
       }
-      const data = await response.json();
+      if (!response.ok) {
+        console.log(`Error fetching models from ollama-local with status ${response.status} (discovery_http_error)`);
+        return { error: `Failed to fetch models: ${response.status}`, status: response.status, warningCode: "discovery_http_error" };
+      }
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        console.log("Error fetching models from ollama-local (discovery_bad_json)");
+        return { error: "Failed to fetch models", status: 502, warningCode: "discovery_bad_json" };
+      }
       return { models: parseOpenAIStyleModels(data) };
     }
   }
@@ -658,24 +702,36 @@ export async function GET(request, { params }) {
         return NextResponse.json({ error: "No base URL configured for OpenAI compatible provider" }, { status: 400 });
       }
       const url = `${baseUrl.replace(/\/$/, "")}/models`;
-      const response = await fetch(url, {
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${connection.apiKey}`,
-        },
-      });
+      let response;
+      try {
+        response = await fetchPublic(url, {
+          method: "GET",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${connection.apiKey}`,
+          },
+        }, { trustedOrigins: [originOf(baseUrl)].filter(Boolean) });
+      } catch (error) {
+        const warningCode = discoveryWarningCodeForError(error);
+        console.log(`Error fetching models from ${connection.provider} (${warningCode})`);
+        return NextResponse.json({ error: "Failed to fetch models", warningCode }, { status: 502 });
+      }
 
       if (!response.ok) {
-        const errorText = await response.text();
-        console.log(`Error fetching models from ${connection.provider}:`, errorText);
+        console.log(`Error fetching models from ${connection.provider} with status ${response.status} (discovery_http_error)`);
         return NextResponse.json(
-          { error: `Failed to fetch models: ${response.status}` },
+          { error: `Failed to fetch models: ${response.status}`, warningCode: "discovery_http_error" },
           { status: response.status }
         );
       }
 
-      const data = await response.json();
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        console.log(`Error fetching models from ${connection.provider} (discovery_bad_json)`);
+        return NextResponse.json({ error: "Failed to fetch models", warningCode: "discovery_bad_json" }, { status: 502 });
+      }
       const models = data.data || data.models || [];
 
       return NextResponse.json({
@@ -697,26 +753,38 @@ export async function GET(request, { params }) {
       }
 
       const url = `${baseUrl}/models`;
-      const response = await fetch(url, {
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": connection.apiKey,
-          "anthropic-version": "2023-06-01",
-          "Authorization": `Bearer ${connection.apiKey}`
-        },
-      });
+      let response;
+      try {
+        response = await fetchPublic(url, {
+          method: "GET",
+          headers: {
+            "Content-Type": "application/json",
+            "x-api-key": connection.apiKey,
+            "anthropic-version": "2023-06-01",
+            "Authorization": `Bearer ${connection.apiKey}`
+          },
+        }, { trustedOrigins: [originOf(baseUrl)].filter(Boolean) });
+      } catch (error) {
+        const warningCode = discoveryWarningCodeForError(error);
+        console.log(`Error fetching models from ${connection.provider} (${warningCode})`);
+        return NextResponse.json({ error: "Failed to fetch models", warningCode }, { status: 502 });
+      }
 
       if (!response.ok) {
-        const errorText = await response.text();
-        console.log(`Error fetching models from ${connection.provider}:`, errorText);
+        console.log(`Error fetching models from ${connection.provider} with status ${response.status} (discovery_http_error)`);
         return NextResponse.json(
-          { error: `Failed to fetch models: ${response.status}` },
+          { error: `Failed to fetch models: ${response.status}`, warningCode: "discovery_http_error" },
           { status: response.status }
         );
       }
 
-      const data = await response.json();
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        console.log(`Error fetching models from ${connection.provider} (discovery_bad_json)`);
+        return NextResponse.json({ error: "Failed to fetch models", warningCode: "discovery_bad_json" }, { status: 502 });
+      }
       const models = data.data || data.models || [];
 
       return NextResponse.json({
@@ -747,13 +815,16 @@ export async function GET(request, { params }) {
     if (typeof config.customResolver === "function") {
       const result = await config.customResolver(connection);
       if (result.error) {
-        return NextResponse.json({ error: result.error }, { status: result.status || 500 });
+        return NextResponse.json(
+          { error: result.error, ...(result.warningCode ? { warningCode: result.warningCode } : {}) },
+          { status: result.status || 500 },
+        );
       }
       return NextResponse.json({
         provider: connection.provider,
         connectionId: connection.id,
         models: withModelCapabilities(connection.provider, result.models),
-        ...(result.warning ? { warning: result.warning } : {})
+        ...(result.warningCode ? { warningCode: result.warningCode } : {})
       });
     }
 
@@ -775,28 +846,42 @@ export async function GET(request, { params }) {
       headers[config.authHeader] = (config.authPrefix || "") + token;
     }
 
-    // Make request
+    // Make request (fixed vendor URL from PROVIDER_MODELS_CONFIG: plain
+    // fetch, but never follow redirects)
     const fetchOptions = {
       method: config.method,
-      headers
+      headers,
+      redirect: "error",
     };
 
     if (config.body && config.method === "POST") {
       fetchOptions.body = JSON.stringify(config.body);
     }
 
-    const response = await fetch(url, fetchOptions);
+    let response;
+    try {
+      response = await fetch(url, fetchOptions);
+    } catch (error) {
+      const warningCode = discoveryWarningCodeForError(error);
+      console.log(`Error fetching models from ${connection.provider} (${warningCode})`);
+      return NextResponse.json({ error: "Failed to fetch models", warningCode }, { status: 502 });
+    }
 
     if (!response.ok) {
-      const errorText = await response.text();
-      console.log(`Error fetching models from ${connection.provider}:`, errorText);
+      console.log(`Error fetching models from ${connection.provider} with status ${response.status} (discovery_http_error)`);
       return NextResponse.json(
-        { error: `Failed to fetch models: ${response.status}` },
+        { error: `Failed to fetch models: ${response.status}`, warningCode: "discovery_http_error" },
         { status: response.status }
       );
     }
 
-    const data = await response.json();
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      console.log(`Error fetching models from ${connection.provider} (discovery_bad_json)`);
+      return NextResponse.json({ error: "Failed to fetch models", warningCode: "discovery_bad_json" }, { status: 502 });
+    }
     const models = config.parseResponse(data);
 
     return NextResponse.json({
@@ -805,7 +890,8 @@ export async function GET(request, { params }) {
       models: withModelCapabilities(connection.provider, models)
     });
   } catch (error) {
-    console.log("Error fetching provider models:", error);
-    return NextResponse.json({ error: "Failed to fetch models" }, { status: 500 });
+    const warningCode = discoveryWarningCodeForError(error);
+    console.log(`Error fetching provider models (${warningCode})`);
+    return NextResponse.json({ error: "Failed to fetch models", warningCode }, { status: 500 });
   }
 }

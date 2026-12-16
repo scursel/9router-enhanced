@@ -22,6 +22,17 @@ import { MODEL_CHIP_CLASS } from "./ModelMetaChips";
 
 const TIER_BADGE_VARIANT = { free: "success", paid: "default", credits: "warning", unknown: "default" };
 
+// Live-discovery failures arrive as allowlisted warningCodes (never raw
+// upstream text); map them to user-facing copy here.
+const DISCOVERY_WARNING_MESSAGES = {
+  discovery_http_error: "Live model discovery failed; showing the available catalog.",
+  discovery_network_error: "Live model discovery failed; showing the available catalog.",
+  discovery_blocked_url: "Live model discovery was blocked; showing the available catalog.",
+  discovery_bad_json: "Live model discovery returned an unreadable response; showing the available catalog.",
+};
+const discoveryWarningMessage = (code) =>
+  (code && DISCOVERY_WARNING_MESSAGES[code]) || "Live model discovery did not return models; showing the available catalog.";
+
 function capitalize(text) {
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
 }
@@ -112,7 +123,7 @@ export default function ImportModelsModal({ isOpen, onClose, providerId, onImpor
       .then((data) => {
         if (cancelled) return;
         setCandidates(Array.isArray(data?.candidates) ? data.candidates : []);
-        setListWarning(data?.warning || null);
+        setListWarning(data?.warningCode ? discoveryWarningMessage(data.warningCode) : null);
         if (data?.rule) {
           setRule(data.rule);
           setFilters(normalizeImportFilters(data.rule.filters));

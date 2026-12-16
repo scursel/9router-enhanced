@@ -143,7 +143,7 @@ describe("criterion 4b — empty catalog → explicit warning", () => {
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.models).toEqual([]);
-    expect(data.warning).toMatch(/no live models/i);
+    expect(data.warningCode).toBe("discovery_http_error");
   });
 });
 
@@ -155,7 +155,7 @@ describe("criterion 5 — resolver failure → useful warning, no crash", () => 
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.models).toEqual([]);
-    expect(data.warning).toMatch(/failed to fetch zed models/i);
+    expect(data.warningCode).toBe("discovery_network_error");
   });
 });
 

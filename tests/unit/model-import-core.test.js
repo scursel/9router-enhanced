@@ -185,14 +185,14 @@ describe("listImportCandidates", () => {
       const id = String(url).match(/providers\/([^/]+)\/models/)[1];
       calls.push(id);
       const models = id === "conn-good" ? [{ id: "model-a" }] : [];
-      return { ok: true, status: 200, json: async () => ({ models, warning: id === "conn-empty" ? "no models" : undefined }) };
+      return { ok: true, status: 200, json: async () => ({ models, warningCode: id === "conn-empty" ? "discovery_http_error" : undefined }) };
     });
 
     const result = await listImportCandidates("openrouter", { fetchImpl });
     expect(calls).toEqual(["conn-empty", "conn-good"]);
     expect(result.connectionId).toBe("conn-good");
     expect(result.candidates.map((c) => c.id)).toEqual(["model-a"]);
-    expect(result.warning).toBeUndefined();
+    expect(result.warningCode).toBeUndefined();
   });
 
   it("stops after MAX_CONNECTION_ATTEMPTS accounts and reports the last warning", async () => {
@@ -202,13 +202,13 @@ describe("listImportCandidates", () => {
     const fetchImpl = vi.fn(async () => ({
       ok: true,
       status: 200,
-      json: async () => ({ models: [], warning: "Failed to fetch Zed models: Invalid Authorization header" }),
+      json: async () => ({ models: [], warningCode: "discovery_http_error" }),
     }));
 
     const result = await listImportCandidates("zed", { fetchImpl });
     expect(fetchImpl).toHaveBeenCalledTimes(MAX_CONNECTION_ATTEMPTS);
     expect(result.candidates).toEqual([]);
-    expect(result.warning).toBe("Failed to fetch Zed models: Invalid Authorization header");
+    expect(result.warningCode).toBe("discovery_http_error");
   });
 
   it("uses a later account when an earlier one errors, but throws when every attempt errors", async () => {
