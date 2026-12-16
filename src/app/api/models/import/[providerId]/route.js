@@ -89,20 +89,9 @@ export async function POST(request, { params }) {
   if (!acquired) {
     return NextResponse.json({ error: "busy" }, { status: 409 });
   }
-  // Manual resurrection: imported ids lose their tombstone and any pending
-  // health suspect before the write lands.
-  try {
-    const importedIds = models.map((m) => m.id);
-    await clearRemovedModels(storageAlias, importedIds);
-    const suspects = await getSuspects(storageAlias);
-    const remaining = Object.fromEntries(Object.entries(suspects).filter(([id]) => !importedIds.includes(id)));
-    if (Object.keys(remaining).length !== Object.keys(suspects).length) {
-      await setSuspects(storageAlias, remaining);
-    }
-  } catch {
-    await releaseProviderLease(providerId, leaseOwner).catch(() => {});
-    return NextResponse.json({ error: "import_failed" }, { status: 500 });
-  }
+  // Manual resurrection clears tombstones/suspects only for ids that were
+  // actually imported (after runImport) — pre-clearing would resurrect a
+  // model whose testFirst probe failed and nothing was imported.
   const forceKind =
     isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId) ? "llm" : null;
   const encoder = new TextEncoder();
@@ -128,7 +117,22 @@ export async function POST(request, { params }) {
       };
 
       try {
-        await runImport({ providerId, storageAlias, models, testFirst, forceKind, signal: request.signal, onEvent: emit });
+        const result = await runImport({ providerId, storageAlias, models, testFirst, forceKind, signal: request.signal, onEvent: emit });
+        const importedIds = result?.imported || [];
+        if (importedIds.length > 0) {
+          try {
+            await clearRemovedModels(storageAlias, importedIds);
+            const suspects = await getSuspects(storageAlias);
+            const remaining = Object.fromEntries(Object.entries(suspects).filter(([id]) => !importedIds.includes(id)));
+            if (Object.keys(remaining).length !== Object.keys(suspects).length) {
+              await setSuspects(storageAlias, remaining);
+            }
+          } catch {
+            // The import already landed; a lingering tombstone only blocks
+            // the next auto-import until the user re-imports. Never fail the
+            // stream for resurrection bookkeeping.
+          }
+        }
       } catch {
         emit({ type: "error", error: "import_failed" });
       } finally {

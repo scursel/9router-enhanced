@@ -335,7 +335,11 @@ describe("POST lease and resurrection clearing", () => {
     expect(releaseProviderLease).not.toHaveBeenCalled();
   });
 
-  it("acquires import-manual lease, clears tombstones + suspects for imported ids, releases at stream end", async () => {
+  it("acquires import-manual lease, clears tombstones + suspects only for ids actually imported, releases at stream end", async () => {
+    runImport.mockImplementation(async ({ onEvent }) => {
+      onEvent({ type: "done", imported: 2, failed: 0 });
+      return { imported: ["m1", "m2"], failed: [] };
+    });
     getSuspects.mockResolvedValue({
       m1: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
       keep: { verdict: "disable", reasonCode: "not_in_plan", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
@@ -353,6 +357,51 @@ describe("POST lease and resurrection clearing", () => {
     });
     const owner = acquireProviderLease.mock.calls[0][1];
     expect(releaseProviderLease).toHaveBeenCalledWith(KNOWN_PROVIDER, owner);
+  });
+
+  it("testFirst probe failure leaves tombstone and suspect untouched (nothing imported)", async () => {
+    runImport.mockImplementation(async ({ onEvent }) => {
+      onEvent({ type: "done", imported: 0, failed: 1 });
+      return {
+        imported: [],
+        failed: [{ id: "m1", verdict: "none", reasonCode: "quota", status: 429, accounts: [] }],
+      };
+    });
+    getSuspects.mockResolvedValue({
+      m1: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
+    });
+    const res = await candidatesPOST(
+      postReq2(KNOWN_PROVIDER, { models: [{ id: "m1" }], testFirst: true }),
+      paramsFor(KNOWN_PROVIDER),
+    );
+    expect(res.status).toBe(200);
+    await readNdjson(res);
+    expect(clearRemovedModels).not.toHaveBeenCalled();
+    expect(setSuspects).not.toHaveBeenCalled();
+  });
+
+  it("clears only the imported subset when testFirst fails the rest", async () => {
+    runImport.mockImplementation(async ({ onEvent }) => {
+      onEvent({ type: "done", imported: 1, failed: 1 });
+      return {
+        imported: ["good"],
+        failed: [{ id: "bad", verdict: "remove", reasonCode: "model_not_found", status: 404, accounts: [] }],
+      };
+    });
+    getSuspects.mockResolvedValue({
+      good: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
+      bad: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
+    });
+    const res = await candidatesPOST(
+      postReq2(KNOWN_PROVIDER, { models: [{ id: "good" }, { id: "bad" }], testFirst: true }),
+      paramsFor(KNOWN_PROVIDER),
+    );
+    expect(res.status).toBe(200);
+    await readNdjson(res);
+    expect(clearRemovedModels).toHaveBeenCalledWith("alias-openrouter", ["good"]);
+    expect(setSuspects).toHaveBeenCalledWith("alias-openrouter", {
+      bad: { verdict: "remove", reasonCode: "model_not_found", firstSeenAt: "2026-12-15T00:00:00.000Z", source: "sweep" },
+    });
   });
 });
 
