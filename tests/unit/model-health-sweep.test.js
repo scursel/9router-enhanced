@@ -179,6 +179,27 @@ describe("review list merge", () => {
   });
 });
 
+describe("review write merges into the list as stored at write time", () => {
+  it("a decision committed while the sweep was probing is not undone by the sweep's write", async () => {
+    await db.setReviewEntries(ALIAS, [
+      { id: "decided-1", type: "llm", reasonCode: "possibly_discontinued", status: 404, at: "2026-12-15T10:00:00.000Z" },
+    ]);
+    const { deps } = makeDeps({
+      models: manualModels(["m1"]),
+      probeImpl: async () => {
+        // The user decides on decided-1 (another lease key sharing the
+        // storage) while this sweep is probing.
+        await db.setReviewEntries(ALIAS, []);
+        return verdictReview();
+      },
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "daily", deps });
+    expect(result.status).toBe("applied");
+    expect((await db.getReviewEntries(ALIAS)).map((e) => e.id)).toEqual(["m1"]);
+    expect(result.reviewPending).toBe(1);
+  });
+});
+
 describe("breakers write nothing", () => {
   it("quota on the first probe → aborted on warm-up, apply never called", async () => {
     const { state, deps } = makeDeps({ models: manualModels(["m1", "m2", "m3"]), probeImpl: () => verdictNoneAccount() });

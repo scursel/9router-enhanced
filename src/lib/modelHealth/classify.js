@@ -83,6 +83,12 @@ const NUMERIC_CODE_KEY = /^(code|status|statuscode|status_code|httpstatus|http_s
 // fallback for bodies that are not clean JSON and for serialized nested
 // bodies (metadata.raw as a JSON string: \"status_code\": 429). This is
 // what stops CommandCode's HTTP 400 {code: 429, type: "model_not_found"}.
+// Numbers found by the TEXT scans (not a parsed JSON key) are veto-only:
+// they can block a suggestion (401/402/403/408/429/5xx) but never create
+// one — "decode: 404 bytes" or "HTTP 404" in free text is no evidence.
+const TEXT_VETO_CODES = new Set([401, 402, 403, 408, 429]);
+const isVetoCode = (n) => TEXT_VETO_CODES.has(n) || (n >= 500 && n <= 599);
+
 function collectNumericCodes(rawBody, out) {
   if (typeof rawBody !== "string" || rawBody === "") return;
   const walk = (value, key, depth) => {
@@ -109,12 +115,13 @@ function collectNumericCodes(rawBody, out) {
   // Text fallback for bodies that are not clean JSON: the value may be a
   // bare number or a quoted (possibly escaped) numeric string.
   const text = rawBody.toLowerCase();
-  for (const m of text.matchAll(/\\*["']?(?:code|status|statuscode|status_code|httpstatus|http_status|error_?code|err_?code|errorstatus|error_status)\\*["']?\s*[:=]\s*\\*["']?(\d{3})\b/g)) {
-    out.add(Number(m[1]));
+  const addVeto = (n) => { if (isVetoCode(n)) out.add(n); };
+  for (const m of text.matchAll(/(?<![a-z0-9_])\\*["']?(?:code|status|statuscode|status_code|httpstatus|http_status|error_?code|err_?code|errorstatus|error_status)\\*["']?\s*[:=]\s*\\*["']?(\d{3})\b/g)) {
+    addVeto(Number(m[1]));
   }
   // "HTTP 403" / "HTTP/1.1 429" / "status 429" written only as text.
-  for (const m of text.matchAll(/\b(?:http(?:\/\d(?:\.\d)?)?|status)\s*:?\s*(\d{3})\b/g)) {
-    out.add(Number(m[1]));
+  for (const m of text.matchAll(/(?<![a-z0-9_])(?:http(?:\/\d(?:\.\d)?)?|status)\s*:?\s*(\d{3})\b/g)) {
+    addVeto(Number(m[1]));
   }
 }
 
@@ -157,7 +164,8 @@ export function classifyProbeFailure({ providerId, modelId, status, parsedStatus
   if (numericCodes.has(429)) return { category: "account", reasonCode: "rate_limited" };
   if (numericCodes.has(408)) return { category: "transient", reasonCode: "timeout" };
   for (const n of numericCodes) {
-    if (n >= 500) return { category: "transient", reasonCode: "upstream_5xx" };
+    // Bounded: vendor codes like Mistral's "1500" are not HTTP 5xx.
+    if (n >= 500 && n <= 599) return { category: "transient", reasonCode: "upstream_5xx" };
   }
   // 0b. Whole-body veto: the ENTIRE raw body text plus every parsed field
   //    and the message. Nested vetoes (metadata.raw, details[], sibling

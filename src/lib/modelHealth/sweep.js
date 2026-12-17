@@ -29,7 +29,7 @@
 // never removed through an old suggestion.
 import { randomUUID } from "node:crypto";
 import {
-  getAdapter, getModelGenerationTx, getReviewEntries,
+  getAdapter, getModelGenerationTx,
   acquireProviderLease, renewProviderLease, releaseProviderLease,
 } from "@/lib/db/index.js";
 import { hasUsableAccount } from "@/sse/services/auth.js";
@@ -72,7 +72,6 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
   const acquireLease = deps.acquireProviderLease || acquireProviderLease;
   const renewLease = deps.renewProviderLease || renewProviderLease;
   const releaseLease = deps.releaseProviderLease || releaseProviderLease;
-  const loadReviewEntries = deps.getReviewEntries || getReviewEntries;
 
   let storageAlias = resolveStorageAlias(providerId);
   // removed/disabled stay in the result shape for API/UI compatibility;
@@ -212,27 +211,19 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
       return finish("suspicious", { review: [] });
     }
 
-    // Review list merge. Daily: pending entries survive untouched, today's
-    // flags are upserted. Manual: pending entries for models probed in
-    // this run are superseded by this run's evidence.
-    const existing = await loadReviewEntries(storageAlias);
-    const mergedReview = mode === "daily"
-      ? [...(existing || [])]
-      : (existing || []).filter((e) => !probedKeys.has(keyOf(e.id, e.type)));
+    // Review list merge, computed INSIDE the apply transaction against the
+    // list as stored then. Daily: pending entries survive untouched,
+    // today's flags are upserted. Manual: pending entries for models
+    // probed in this run are superseded by this run's evidence.
     const at = new Date(now()).toISOString();
-    for (const rv of reviewVerdicts) {
-      const entry = {
-        id: rv.model.id,
-        type: rv.model.type || "llm",
-        reasonCode: rv.reasonCode,
-        status: rv.status ?? null,
-        at,
-        generation: generations.get(rv.model.id) ?? 0,
-      };
-      const idx = mergedReview.findIndex((e) => e.id === entry.id && (e.type || "llm") === entry.type);
-      if (idx >= 0) mergedReview[idx] = entry;
-      else mergedReview.push(entry);
-    }
+    const upserts = reviewVerdicts.map((rv) => ({
+      id: rv.model.id,
+      type: rv.model.type || "llm",
+      reasonCode: rv.reasonCode,
+      status: rv.status ?? null,
+      at,
+      generation: generations.get(rv.model.id) ?? 0,
+    }));
 
     // Final cancellation gate before the only write of the run.
     if (signal?.aborted) return finish("cancelled");
@@ -243,12 +234,12 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
       leaseOwner: owner,
       actions: [],
       signal,
-      review: { alias: storageAlias, entries: mergedReview },
+      review: { alias: storageAlias, merge: { mode, probedKeys: [...probedKeys], upserts } },
     });
     if (applyResult.status === "cancelled" || signal?.aborted) return finish("cancelled");
     if (applyResult.status === "lease_lost") return finish("lease_lost");
 
-    result.reviewPending = mergedReview.length;
+    result.reviewPending = Number.isInteger(applyResult.reviewCount) ? applyResult.reviewCount : upserts.length;
     return finish("applied");
   } finally {
     if (ownLease) {

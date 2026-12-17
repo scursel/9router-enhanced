@@ -127,6 +127,12 @@ describe("classifyProbeFailure table", () => {
     ["HTTP 403 only in message text → permission", at({ modelId: "alpha", status: 404, message: "upstream returned HTTP 403 for alpha" }), "account", "permission"],
     ["Google 'Requested entity was not found.' → account", at({ modelId: "alpha", status: 404, message: "Requested entity was not found." }), "account", "auth"],
     ["Cloudflare HTML 404 page → transient", at({ modelId: "alpha", status: 404, message: "Not Found", rawBody: "<!DOCTYPE html><html><head><title>404</title></head><body>cloudflare</body></html>" }), "transient", "network"],
+    // Second subagent audit: free-text numbers only veto, never create a 404.
+    ["'code=404' in free text at 400 → inconclusive", at({ modelId: "alpha", status: 400, message: "Bad request (code=404)", rawBody: "Bad request (code=404)" }), "inconclusive", "unknown"],
+    ["'HTTP/1.1 404' in free text at 400 → inconclusive", at({ modelId: "alpha", status: 400, message: "HTTP/1.1 404 Not Found", rawBody: "HTTP/1.1 404 Not Found" }), "inconclusive", "unknown"],
+    ["'decode: 404' → inconclusive (no key boundary match)", at({ modelId: "alpha", status: 400, message: "decode: 404 bytes", rawBody: "decode: 404 bytes" }), "inconclusive", "unknown"],
+    ["model id http404-lite → inconclusive", at({ modelId: "alpha", status: 400, message: "model http404-lite bad", rawBody: "model http404-lite bad" }), "inconclusive", "unknown"],
+    ["vendor code 1500 is not a 5xx", at({ modelId: "alpha", status: 400, message: "Invalid model: alpha", rawBody: JSON.stringify({ message: "Invalid model: alpha", code: "1500" }) }), "inconclusive", "unknown"],
     ["non-JSON body with escaped quoted status 429 → rate limited", at({ modelId: "alpha", status: 400, code: "model_not_found", message: "Model alpha not found", rawBody: 'upstream said {\\"status\\": \\"429\\"}' }), "account", "rate_limited"],
     // Audit round 4: 403 anywhere (status, numeric code, nested details)
     // vetoes BEFORE any not-found/plan positive; nested textual vetoes

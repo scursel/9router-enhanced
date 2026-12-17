@@ -57,6 +57,7 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
   let combosSkipped = [];
   let aliasesRemoved = [];
   let revalidationDropped = [];
+  let reviewCount = null;
 
   db.transaction(() => {
     if (!isLeaseHeldTx(db, providerId, leaseOwner)) {
@@ -245,12 +246,29 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
       // A user decision only drops its own entry from the list as stored
       // NOW (inside this transaction): entries another writer added since
       // the decision started are never overwritten by an older snapshot.
-      const nextEntries = review.expectEntry
-        ? getReviewEntriesTx(db, review.alias).filter(
+      // A sweep likewise merges into the list as stored NOW: `merge` names
+      // the keys it probed (manual runs supersede those) and its upserts,
+      // so a decision committed meanwhile (possibly under another lease
+      // key sharing this storage alias) is never undone.
+      let nextEntries;
+      if (review.expectEntry) {
+        nextEntries = getReviewEntriesTx(db, review.alias).filter(
           (e) => !(e.id === review.expectEntry.id && (e.type || "llm") === review.expectEntry.type),
-        )
-        : review.entries;
-      setReviewEntriesTx(db, review.alias, nextEntries);
+        );
+      } else if (review.merge) {
+        const k = (e) => `${e.id}\u0000${e.type || "llm"}`;
+        const probed = new Set(review.merge.probedKeys || []);
+        const stored = getReviewEntriesTx(db, review.alias);
+        nextEntries = review.merge.mode === "daily" ? [...stored] : stored.filter((e) => !probed.has(k(e)));
+        for (const up of review.merge.upserts || []) {
+          const idx = nextEntries.findIndex((e) => k(e) === k(up));
+          if (idx >= 0) nextEntries[idx] = up;
+          else nextEntries.push(up);
+        }
+      } else {
+        nextEntries = review.entries;
+      }
+      reviewCount = setReviewEntriesTx(db, review.alias, nextEntries).length;
     }
   });
 
@@ -285,6 +303,7 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
     combosSkipped,
     aliasesRemoved,
     revalidationDropped,
+    reviewCount,
     status: "applied",
   };
 }
