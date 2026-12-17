@@ -113,6 +113,20 @@ describe("classifyProbeFailure table", () => {
     ["404 Account not found → account, never discontinued", at({ modelId: "alpha", status: 404, message: "Account not found" }), "account", "auth"],
     ["404 Invalid credentials → account, never discontinued", at({ modelId: "alpha", status: 404, message: "Invalid credentials" }), "account", "auth"],
     ["400 model_not_found + serialized nested quoted status 429 → rate limited", at({ modelId: "alpha", status: 400, code: "model_not_found", message: "Model alpha not found", rawBody: JSON.stringify({ error: { code: "model_not_found", metadata: { raw: JSON.stringify({ status: "429" }) } } }) }), "account", "rate_limited"],
+    // Subagent audit: more account/transient shapes that must never be flagged.
+    ["404 Token not found → account", at({ modelId: "alpha", status: 404, message: "Token not found" }), "account", "auth"],
+    ["404 Invalid key → account", at({ modelId: "alpha", status: 404, message: "Invalid key" }), "account", "auth"],
+    ["404 subscription expired → account", at({ modelId: "alpha", status: 404, message: "Your subscription expired" }), "account", "auth"],
+    ["404 free trial ended → account", at({ modelId: "alpha", status: 404, message: "Free trial ended" }), "account", "auth"],
+    ["404 ran out of free messages → quota", at({ modelId: "alpha", status: 404, message: "You have run out of free messages for alpha" }), "account", "quota"],
+    ["404 server busy → transient", at({ modelId: "alpha", status: 404, message: "server busy" }), "transient", "upstream_5xx"],
+    ["404 maintenance → transient", at({ modelId: "alpha", status: 404, message: "Down for maintenance" }), "transient", "upstream_5xx"],
+    ["error_code 429 key → rate limited", at({ modelId: "alpha", status: 400, type: "model_not_found", message: "x", rawBody: JSON.stringify({ type: "model_not_found", error_code: 429 }) }), "account", "rate_limited"],
+    ["errorCode 429 key → rate limited", at({ modelId: "alpha", status: 404, message: "x", rawBody: JSON.stringify({ errorCode: 429 }) }), "account", "rate_limited"],
+    ["python-repr status 429 → rate limited", at({ modelId: "alpha", status: 404, message: "x", rawBody: "{'status': 429, 'detail': 'model alpha not found'}" }), "account", "rate_limited"],
+    ["HTTP 403 only in message text → permission", at({ modelId: "alpha", status: 404, message: "upstream returned HTTP 403 for alpha" }), "account", "permission"],
+    ["Google 'Requested entity was not found.' → account", at({ modelId: "alpha", status: 404, message: "Requested entity was not found." }), "account", "auth"],
+    ["Cloudflare HTML 404 page → transient", at({ modelId: "alpha", status: 404, message: "Not Found", rawBody: "<!DOCTYPE html><html><head><title>404</title></head><body>cloudflare</body></html>" }), "transient", "network"],
     ["non-JSON body with escaped quoted status 429 → rate limited", at({ modelId: "alpha", status: 400, code: "model_not_found", message: "Model alpha not found", rawBody: 'upstream said {\\"status\\": \\"429\\"}' }), "account", "rate_limited"],
     // Audit round 4: 403 anywhere (status, numeric code, nested details)
     // vetoes BEFORE any not-found/plan positive; nested textual vetoes

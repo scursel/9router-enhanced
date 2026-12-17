@@ -61,6 +61,33 @@ describe("redirects", () => {
   });
 });
 
+describe("OpenCode executor (own TLS transport)", () => {
+  it("forwards the probe's redirect: manual to opencodeTlsFetch", async () => {
+    vi.resetModules();
+    const calls = [];
+    vi.doMock("../../open-sse/services/opencodeTlsClient.js", async (importOriginal) => ({
+      ...(await importOriginal()),
+      opencodeTlsFetch: async (url, init) => {
+        calls.push({ url, redirect: init.redirect });
+        return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content: "hi" } }] }), {
+          status: 200, headers: { "content-type": "application/json" },
+        });
+      },
+    }));
+    mockRootUndiciFetch(fetchMock);
+    const { OpenCodeExecutor } = await import("../../open-sse/executors/opencode.js");
+    const { runInProbeContext: run } = await import("../../open-sse/utils/probeContext.js");
+    const executor = new OpenCodeExecutor();
+    await run(() => executor.execute({
+      model: "big-pickle", body: { model: "big-pickle", messages: [{ role: "user", content: "hi" }] },
+      stream: false, credentials: {}, log: null,
+    })).catch(() => {});
+    vi.doUnmock("../../open-sse/services/opencodeTlsClient.js");
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((c) => c.redirect === "manual")).toBe(true);
+  }, 60_000);
+});
+
 describe("embedding probe proxy policy", () => {
   it("strict proxy pool with no resolvable proxy → refused, no direct egress", async () => {
     fetchMock.mockClear();

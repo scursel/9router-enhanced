@@ -76,7 +76,7 @@ export function mentionsModelExactToken(message, modelId) {
   return re.test(message);
 }
 
-const NUMERIC_CODE_KEY = /^(code|status|statuscode|status_code|httpstatus|http_status)$/i;
+const NUMERIC_CODE_KEY = /^(code|status|statuscode|status_code|httpstatus|http_status|error_?code|err_?code|errorstatus|error_status)$/i;
 
 // Collect every numeric HTTP-ish code hiding in the raw body: numbers (or
 // numeric strings) under code/status-like keys at ANY depth, plus a text
@@ -109,7 +109,11 @@ function collectNumericCodes(rawBody, out) {
   // Text fallback for bodies that are not clean JSON: the value may be a
   // bare number or a quoted (possibly escaped) numeric string.
   const text = rawBody.toLowerCase();
-  for (const m of text.matchAll(/\\*"(?:code|status|statuscode|status_code|httpstatus|http_status)\\*"\s*:\s*\\*"?(\d{3})\b/g)) {
+  for (const m of text.matchAll(/\\*["']?(?:code|status|statuscode|status_code|httpstatus|http_status|error_?code|err_?code|errorstatus|error_status)\\*["']?\s*[:=]\s*\\*["']?(\d{3})\b/g)) {
+    out.add(Number(m[1]));
+  }
+  // "HTTP 403" / "HTTP/1.1 429" / "status 429" written only as text.
+  for (const m of text.matchAll(/\b(?:http(?:\/\d(?:\.\d)?)?|status)\s*:?\s*(\d{3})\b/g)) {
     out.add(Number(m[1]));
   }
 }
@@ -147,6 +151,7 @@ export function classifyProbeFailure({ providerId, modelId, status, parsedStatus
     if (/^\d+$/.test(f)) numericCodes.add(Number(f));
   }
   collectNumericCodes(rawBody, numericCodes);
+  collectNumericCodes(msg, numericCodes);
   if (numericCodes.has(401)) return { category: "account", reasonCode: "auth" };
   if (numericCodes.has(402)) return { category: "account", reasonCode: "billing" };
   if (numericCodes.has(429)) return { category: "account", reasonCode: "rate_limited" };
@@ -171,6 +176,11 @@ export function classifyProbeFailure({ providerId, modelId, status, parsedStatus
     if (pattern.test(haystack)) return { category, reasonCode };
   }
   if (st === 0) return { category: "transient", reasonCode: "network" };
+  // An HTML page (CDN / proxy / gateway error page) is never the provider
+  // API talking about the model.
+  if (/<(?:!doctype|html|head|body)\b/i.test(typeof rawBody === "string" ? rawBody : "") || /<(?:!doctype|html)\b/i.test(msg)) {
+    return { category: "transient", reasonCode: "network" };
+  }
 
   const mentions = mentionsModelExactToken(msg, modelId);
   const hasPlanCode = fields.some((f) => STRUCTURED_PLAN_CODES.has(f));

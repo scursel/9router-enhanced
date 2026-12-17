@@ -255,6 +255,27 @@ describe("decideAllReviewEntries (Apply all suggestions)", () => {
   });
 });
 
+describe("review list writes", () => {
+  it("a decision drops only its own entry from the list as stored inside the transaction", async () => {
+    const { applySweepActions } = await import("@/lib/modelHealth/apply.js");
+    await db.setReviewEntries(ALIAS, [entry("keep-1"), entry("decided-1")]);
+    await db.acquireProviderLease(PROVIDER, "test-owner", 60_000);
+    try {
+      // Another writer (e.g. a sweep under a different lease key for the
+      // same storage) added late-1 after this decision read the list.
+      await db.setReviewEntries(ALIAS, [entry("keep-1"), entry("decided-1"), entry("late-1")]);
+      const out = await applySweepActions({
+        providerId: PROVIDER, storageAlias: ALIAS, leaseOwner: "test-owner", actions: [],
+        review: { alias: ALIAS, entries: [entry("keep-1")], expectEntry: { id: "decided-1", type: "llm", at: AT } },
+      });
+      expect(out.status).toBe("applied");
+      expect((await db.getReviewEntries(ALIAS)).map((e) => e.id).sort()).toEqual(["keep-1", "late-1"]);
+    } finally {
+      await db.releaseProviderLease(PROVIDER, "test-owner");
+    }
+  });
+});
+
 describe("decisions pin the suggestion the user saw (`at`)", () => {
   it("a suggestion refreshed by a later sweep → changed; nothing written, entry kept", async () => {
     await db.addCustomModel({ providerAlias: ALIAS, id: "re-1", type: "llm", name: "Re" });

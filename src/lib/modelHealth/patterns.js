@@ -24,18 +24,18 @@ export const CAPABILITY_MISMATCH_PATTERN =
 export const VETO_WORD_GROUPS = [
   { category: "account", reasonCode: "rate_limited", pattern: /rate[_ ]limit|ratelimit|rate[_ ]exceeded|request[_ ]rate|too many requests|throttl/ },
   { category: "account", reasonCode: "capacity", pattern: /capacity/ },
-  { category: "account", reasonCode: "quota", pattern: /quota|limit|exceeded|exhausted|monthly|daily|premium/ },
+  { category: "account", reasonCode: "quota", pattern: /quota|limit|exceeded|exhausted|monthly|daily|premium|r[au]n out of|used up/ },
   { category: "account", reasonCode: "billing", pattern: /credit|balance|billing|payment|insufficient/ },
   { category: "account", reasonCode: "auth", pattern: /unauthenticated|unauthorized|not authorized|invalid[_ ]token|expired[_ ]token|token[^.]{0,24}expired|invalid[_ ]api[ _-]?key|api[ _-]?key|authentication|suspended|banned/ },
   { category: "account", reasonCode: "permission", pattern: /permission|forbidden|access|denied/ },
   // Account-shaped not-found errors ("Account not found", "Invalid
   // credentials", "organization ... does not exist") say nothing about the
   // model: a 404 about the account must never read as a retired model.
-  { category: "account", reasonCode: "auth", pattern: /account|credential|organi[sz]ation|\borg\b|workspace|tenant|\buser\b|login|log in|sign[ _-]?in|session|project/ },
+  { category: "account", reasonCode: "auth", pattern: /account|credential|organi[sz]ation|\borg\b|workspace|tenant|\buser\b|login|log in|sign[ _-]?in|session|project|\bkey\b|\btoken\b|subscription (?:has )?(?:expired|ended|cancel+ed|inactive)|trial|requested entity/ },
   { category: "account", reasonCode: "capacity", pattern: /capacity/ },
   { category: "transient", reasonCode: "timeout", pattern: /timeout|timed out/ },
   { category: "transient", reasonCode: "network", pattern: /network|econn|enotfound|socket/ },
-  { category: "transient", reasonCode: "upstream_5xx", pattern: /overloaded|unavailable|try again|retry|temporarily/ },
+  { category: "transient", reasonCode: "upstream_5xx", pattern: /overloaded|unavailable|try again|retry|temporarily|busy|maintenance|please wait|resend/ },
 ];
 
 // Legacy message-vocabulary exports (kept for compatibility with older

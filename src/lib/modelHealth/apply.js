@@ -242,7 +242,15 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
     // Review entries likewise (same transaction — a rolled-back apply
     // never half-records a review list).
     if (review) {
-      setReviewEntriesTx(db, review.alias, review.entries);
+      // A user decision only drops its own entry from the list as stored
+      // NOW (inside this transaction): entries another writer added since
+      // the decision started are never overwritten by an older snapshot.
+      const nextEntries = review.expectEntry
+        ? getReviewEntriesTx(db, review.alias).filter(
+          (e) => !(e.id === review.expectEntry.id && (e.type || "llm") === review.expectEntry.type),
+        )
+        : review.entries;
+      setReviewEntriesTx(db, review.alias, nextEntries);
     }
   });
 
