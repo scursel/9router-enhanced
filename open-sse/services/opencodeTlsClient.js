@@ -129,7 +129,7 @@ export async function opencodeTlsFetch(url, init = {}, { signal, timeoutMs = DEF
   const options = {
     method: init.method || "GET",
     headers: init.headers,
-    redirect: "follow",
+    redirect: init.redirect || "follow",
     timeout: timeoutMs,
   };
   if (init.body !== undefined) options.body = init.body;

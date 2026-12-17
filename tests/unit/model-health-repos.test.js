@@ -177,6 +177,26 @@ describe("removeModelFromCombosTx skipIfEmptied", () => {
     expect((await db.getComboByName("pair")).models).toEqual(["bai/m1"]);
   });
 
+  it("a skipped combo keeps its fusion judge even when the judge is the removed model", async () => {
+    await db.createCombo({ name: "solo-judge", models: ["or/gpt-5"] });
+    await db.createCombo({ name: "pair-judge", models: ["or/gpt-5", "bai/m1"] });
+    await db.updateSettings({ comboStrategies: {
+      "solo-judge": { judgeModel: "or/gpt-5" },
+      "pair-judge": { judgeModel: "or/gpt-5" },
+    } });
+    const adapter = await db.getAdapter();
+    let out;
+    adapter.transaction(() => {
+      out = db.removeModelFromCombosTx(adapter, ["or/gpt-5"], { skipIfEmptied: true });
+    });
+    expect(out.skipped.map((c) => c.name)).toEqual(["solo-judge"]);
+    expect(out.combos.map((c) => c.name)).toEqual(["pair-judge"]);
+    expect(out.combos[0].judgeCleared).toBe(true);
+    const strategies = (await db.getSettings()).comboStrategies;
+    expect(strategies["solo-judge"].judgeModel).toBe("or/gpt-5");
+    expect(strategies["pair-judge"].judgeModel).toBeNull();
+  });
+
   it("legacy removeModelFromCombos still empties single-member combos", async () => {
     await db.createCombo({ name: "solo2", models: ["or/gpt-5"] });
     const summary = await db.removeModelFromCombos(["or/gpt-5"]);

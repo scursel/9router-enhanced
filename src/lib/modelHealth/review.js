@@ -17,7 +17,8 @@ import {
   getAdapter, getReviewEntries, acquireProviderLease, releaseProviderLease,
   getCustomModelTx, getModelGenerationTx, getCustomModels,
 } from "@/lib/db/index.js";
-import { resolveStorageAlias } from "@/lib/modelImport/candidates.js";
+import { resolveStorageAlias, fetchLiveModels } from "@/lib/modelImport/candidates.js";
+import { LIVE_CATALOG_PROVIDERS } from "@/shared/utils/importProviderModels.js";
 import {
   AI_PROVIDERS, resolveProviderId,
   isOpenAICompatibleProvider, isAnthropicCompatibleProvider,
@@ -27,6 +28,15 @@ import { applySweepActions } from "./apply.js";
 import { LEASE_TTL_MS } from "./constants.js";
 
 const VALID_ACTIONS = new Set(["remove", "disable", "dismiss"]);
+
+// Upper bound for one "apply all" selection (the UI sends what it shows).
+export const MAX_APPLY_ALL_ENTRIES = 500;
+
+function hasLiveCatalog(canonicalId) {
+  return LIVE_CATALOG_PROVIDERS.has(canonicalId)
+    || isOpenAICompatibleProvider(canonicalId)
+    || isAnthropicCompatibleProvider(canonicalId);
+}
 
 /**
  * Canonical provider ids only: a registered provider id (AI_PROVIDERS
@@ -50,18 +60,24 @@ const summaryOf = (applyResult) => ({
 });
 
 /**
- * @param {{ providerId: string, modelId: string, type: string,
+ * `at` is the entry timestamp the user saw: a suggestion refreshed by a
+ * later sweep (different `at`) is refused as "changed" instead of being
+ * applied in place of the one on screen.
+ *
+ * @param {{ providerId: string, modelId: string, type: string, at: string,
  *   action: "remove"|"disable"|"dismiss", signal?: AbortSignal|null }} input
- * @returns {Promise<{ status: "ok"|"invalid"|"not_found"|"changed"|"conflict"|"busy"|"cancelled"|"lease_lost", ... }>}
+ * @returns {Promise<{ status: "ok"|"invalid"|"not_found"|"changed"|"conflict"|"unverifiable"|"busy"|"cancelled"|"lease_lost", ... }>}
  */
-export async function decideReviewEntry({ providerId, modelId, type, action, signal = null } = {}) {
+export async function decideReviewEntry({ providerId, modelId, type, at, action, signal = null, deps = {} } = {}) {
   // Exact type required — no silent "llm" default for malformed input.
   const modelType = typeof type === "string" && type !== "" ? type : null;
   if (!isCanonicalProviderId(providerId)
     || typeof modelId !== "string" || modelId === "" || modelType === null
+    || typeof at !== "string" || at === ""
     || !VALID_ACTIONS.has(action)) {
     return { status: "invalid" };
   }
+  const loadLiveModels = deps.fetchLiveModels || fetchLiveModels;
   const storageAlias = resolveStorageAlias(providerId);
   const owner = `health-review:${randomUUID()}`;
   const acquired = await acquireProviderLease(providerId, owner, LEASE_TTL_MS);
@@ -71,11 +87,12 @@ export async function decideReviewEntry({ providerId, modelId, type, action, sig
     const entries = await getReviewEntries(storageAlias);
     const entry = entries.find((e) => e.id === modelId && (e.type || "llm") === modelType);
     if (!entry) return { status: "not_found" };
+    if (entry.at !== at) return { status: "changed" };
     const remaining = entries.filter((e) => !(e.id === modelId && (e.type || "llm") === modelType));
     const reviewPayload = {
       alias: storageAlias,
       entries: remaining,
-      expectEntry: { id: modelId, type: modelType },
+      expectEntry: { id: modelId, type: modelType, at },
     };
 
     if (action === "dismiss") {
@@ -141,6 +158,32 @@ export async function decideReviewEntry({ providerId, modelId, type, action, sig
         }
       }
     } catch { siblingLookupFailed = true; }
+    // Providers with a live catalog (cursor/zed/qoder, compatible nodes)
+    // can serve models the user never imported. Those copies are not in
+    // the registry or the custom records, so the decision reads the live
+    // list once, now: a live sibling type blocks id-wide effects, and a
+    // live copy of this exact (id, type) is shadowed by the custom record
+    // and must stay suppressed after a remove. An unreachable or empty
+    // live list refuses the decision (nothing is applied).
+    if (hasLiveCatalog(canonicalId)) {
+      let live;
+      try {
+        live = await loadLiveModels(canonicalId);
+      } catch {
+        return { status: "unverifiable" };
+      }
+      const liveModels = Array.isArray(live?.models) ? live.models : [];
+      if (live?.warningCode || liveModels.length === 0) return { status: "unverifiable" };
+      if (signal?.aborted) return { status: "cancelled" };
+      for (const m of liveModels) {
+        if (m?.id !== modelId) continue;
+        const liveType = m.type || m.kind || "llm";
+        siblingTypes.add(liveType);
+        if (liveType === modelType && !shadowedSources.includes("live")) {
+          shadowedSources = [...shadowedSources, "live"];
+        }
+      }
+    }
     siblingTypes.delete(modelType);
     // Fail closed: an unreadable sibling set never authorizes id-wide
     // effects (apply then refuses the decision as a conflict).
@@ -174,25 +217,55 @@ export async function decideReviewEntry({ providerId, modelId, type, action, sig
 }
 
 /**
- * "Apply all suggestions": every pending entry gets its suggested action —
- * possibly_not_in_plan → disable, possibly_discontinued → remove — each
- * through decideReviewEntry (own lease, own transaction, same
- * revalidation). Sequential; stops on cancel/busy. Entries refused as
- * changed/conflict stay pending and are reported.
+ * "Apply all suggestions" for exactly the entries the user saw: `entries`
+ * is the list the dashboard displayed ({ id, type, at }). Each selected
+ * entry gets its suggested action — possibly_not_in_plan → disable,
+ * possibly_discontinued → remove — through decideReviewEntry (own lease,
+ * own transaction, same revalidation, same `at` check). Entries added or
+ * refreshed after the page loaded are never applied. Sequential; stops on
+ * cancel/busy. Refused entries stay pending and are reported.
  *
  * @returns {Promise<{ status: "ok"|"invalid"|"busy"|"cancelled", results?: Array<{ id, type, action, status }> }>}
  */
-export async function decideAllReviewEntries({ providerId, signal = null } = {}) {
+export async function decideAllReviewEntries({ providerId, entries: selection, signal = null, deps = {} } = {}) {
   if (!isCanonicalProviderId(providerId)) return { status: "invalid" };
+  if (!Array.isArray(selection) || selection.length === 0 || selection.length > MAX_APPLY_ALL_ENTRIES) {
+    return { status: "invalid" };
+  }
+  const wanted = [];
+  const seen = new Set();
+  for (const sel of selection) {
+    const id = sel?.id;
+    const type = sel?.type;
+    const at = sel?.at;
+    if (typeof id !== "string" || id === "" || typeof type !== "string" || type === ""
+      || typeof at !== "string" || at === "") {
+      return { status: "invalid" };
+    }
+    const key = `${id}\u0000${type}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    wanted.push({ id, type, at });
+  }
   const storageAlias = resolveStorageAlias(providerId);
-  const entries = await getReviewEntries(storageAlias);
+  const current = await getReviewEntries(storageAlias);
   const results = [];
-  for (const entry of entries) {
+  for (const sel of wanted) {
     if (signal?.aborted) return { status: "cancelled", results };
+    const entry = current.find((e) => e.id === sel.id && (e.type || "llm") === sel.type);
+    if (!entry) {
+      results.push({ id: sel.id, type: sel.type, action: null, status: "not_found" });
+      continue;
+    }
     const action = entry.reasonCode === "possibly_not_in_plan" ? "disable" : "remove";
-    const type = entry.type || "llm";
-    const out = await decideReviewEntry({ providerId, modelId: entry.id, type, action, signal });
-    results.push({ id: entry.id, type, action, status: out.status });
+    if (entry.at !== sel.at) {
+      results.push({ id: sel.id, type: sel.type, action, status: "changed" });
+      continue;
+    }
+    const out = await decideReviewEntry({
+      providerId, modelId: sel.id, type: sel.type, at: sel.at, action, signal, deps,
+    });
+    results.push({ id: sel.id, type: sel.type, action, status: out.status });
     if (out.status === "cancelled") return { status: "cancelled", results };
     if (out.status === "busy") return { status: "busy", results };
   }

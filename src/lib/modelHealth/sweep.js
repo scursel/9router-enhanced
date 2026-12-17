@@ -101,6 +101,10 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
   };
   const finish = (status, extra = {}) => {
     Object.assign(result, extra, { status });
+    // Only an applied run persisted its suggestions; any other ending
+    // (aborted, suspicious, cancelled, lease lost) wrote nothing, so it
+    // must not show models as "flagged for your review".
+    if (status !== "applied") result.review = [];
     emit({ type: "done", result });
     return result;
   };
@@ -159,8 +163,9 @@ export async function runModelHealthSweep({ providerId, mode = "manual", leaseOw
       if (tested > 0) await sleep(PROBE_DELAY_MS);
       if (signal?.aborted) return finish("cancelled");
 
-      const probeResult = await probe({ providerId, modelId: model.id, kind: model.kind, signal });
+      const probeResult = await probe({ providerId, modelId: model.id, kind: model.kind, signal, beforeAccount: renew });
       if (signal?.aborted) return finish("cancelled");
+      if (probeResult?.leaseLost) return finish("lease_lost");
       probedKeys.add(keyOf(model.id, type));
       tested += 1;
       emit({

@@ -21,7 +21,9 @@ function normalizeEntry(e) {
     type: e.type || "llm",
     reasonCode: e.reasonCode === "possibly_not_in_plan" ? "possibly_not_in_plan" : "possibly_discontinued",
     status: Number.isFinite(e.status) ? e.status : null,
-    at: typeof e.at === "string" && e.at !== "" ? e.at : new Date().toISOString(),
+    // Stable fallback: a fresh timestamp per read would make a legacy
+    // entry impossible to decide (decisions pin `at`).
+    at: typeof e.at === "string" && e.at !== "" ? e.at : "unknown",
     generation: Number.isInteger(e.generation) ? e.generation : null,
   };
 }

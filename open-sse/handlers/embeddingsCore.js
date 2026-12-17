@@ -6,6 +6,7 @@ import { getEmbeddingAdapter } from "./embeddingProviders/index.js";
 import { PROVIDER_ID_TO_ALIAS, getModelParams } from "../config/providerModels.js";
 import { resolveInputType } from "../config/embeddingParams.js";
 import { isProbeContext, recordProbeUpstreamError } from "../utils/probeContext.js";
+import { proxyAwareFetch } from "../utils/proxyFetch.js";
 
 /**
  * Resolve `input_type` for models that declare it (registry `models[].params`).
@@ -16,6 +17,24 @@ import { isProbeContext, recordProbeUpstreamError } from "../utils/probeContext.
 function resolveDeclaredInputType(provider, model, body) {
   const alias = PROVIDER_ID_TO_ALIAS[provider] || provider;
   return resolveInputType(getModelParams(alias, model), body?.input_type);
+}
+
+/**
+ * A model-health probe honours the connection's own proxy policy (strict
+ * pools never leave directly), the same fields chatCore builds. The live
+ * embeddings path keeps the global fetch it has always used.
+ */
+function embeddingFetch(url, options, credentials) {
+  if (!isProbeContext()) return fetch(url, options);
+  const psd = credentials?.providerSpecificData || {};
+  return proxyAwareFetch(url, options, {
+    connectionProxyEnabled: psd.connectionProxyEnabled === true,
+    connectionProxyUrl: psd.connectionProxyUrl || "",
+    connectionNoProxy: psd.connectionNoProxy || "",
+    vercelRelayUrl: psd.vercelRelayUrl || "",
+    proxyPoolId: psd.connectionProxyPoolId || null,
+    strictProxy: psd.strictProxy === true,
+  });
 }
 
 /**
@@ -88,12 +107,12 @@ export async function handleEmbeddingsCore({
     const fetchSignal = clientSignal
       ? AbortSignal.any([clientSignal, timeoutSignal].filter(Boolean))
       : timeoutSignal;
-    providerResponse = await fetch(url, {
+    providerResponse = await embeddingFetch(url, {
       method: "POST",
       headers,
       body: JSON.stringify(requestBody),
       ...(fetchSignal ? { signal: fetchSignal } : {}),
-    });
+    }, credentials);
   } catch (error) {
     recordProbeUpstreamError({ status: HTTP_STATUS.BAD_GATEWAY, code: null, message: error.message || String(error), local: true });
     const errMsg = formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY);

@@ -10,9 +10,12 @@ export const dynamic = "force-dynamic";
 // token alone never reach catalog mutations.
 
 // POST /api/models/health/[providerId]/review
-// Body: { modelId, type, action: "remove"|"disable"|"dismiss" }
-//    or { action: "apply_all" } — every pending entry gets its suggested
-//    action (possibly_not_in_plan → disable, possibly_discontinued → remove).
+// Body: { modelId, type, at, action: "remove"|"disable"|"dismiss" }
+//    or { action: "apply_all", entries: [{ id, type, at }] } — exactly the
+//    entries the dashboard displayed get their suggested action
+//    (possibly_not_in_plan → disable, possibly_discontinued → remove).
+// `at` pins the suggestion the user saw: one refreshed by a later sweep is
+// refused (409 model_changed), never applied in its place.
 // Applies user decisions on "needs your review" entries through the
 // lease-guarded apply path and clears each applied entry.
 export async function POST(request, { params }) {
@@ -30,7 +33,9 @@ export async function POST(request, { params }) {
     if (!isKnownProvider(providerId)) {
       return NextResponse.json({ error: "invalid_request" }, { status: 400 });
     }
-    const all = await decideAllReviewEntries({ providerId, signal: request?.signal ?? null });
+    const all = await decideAllReviewEntries({
+      providerId, entries: body?.entries, signal: request?.signal ?? null,
+    });
     if (all.status === "invalid") return NextResponse.json({ error: "invalid_request" }, { status: 400 });
     if (all.status === "busy" && (all.results || []).length <= 1) {
       return NextResponse.json({ error: "already_running" }, { status: 409 });
@@ -45,8 +50,9 @@ export async function POST(request, { params }) {
   // under a different lease key and are rejected here.
   const type = typeof body?.type === "string" && body.type !== "" ? body.type : null;
   const action = body?.action;
+  const at = typeof body?.at === "string" && body.at !== "" ? body.at : null;
   if (!isKnownProvider(providerId)
-    || typeof modelId !== "string" || modelId === "" || type === null
+    || typeof modelId !== "string" || modelId === "" || type === null || at === null
     || !["remove", "disable", "dismiss"].includes(action)) {
     return NextResponse.json({ error: "invalid_request" }, { status: 400 });
   }
@@ -55,6 +61,7 @@ export async function POST(request, { params }) {
     providerId,
     modelId,
     type,
+    at,
     action,
     signal: request?.signal ?? null,
   });
@@ -76,6 +83,8 @@ export async function POST(request, { params }) {
       return NextResponse.json({ error: "model_changed" }, { status: 409 });
     case "conflict":
       return NextResponse.json({ error: "type_conflict" }, { status: 409 });
+    case "unverifiable":
+      return NextResponse.json({ error: "catalog_unavailable" }, { status: 503 });
     case "busy":
       return NextResponse.json({ error: "already_running" }, { status: 409 });
     case "lease_lost":

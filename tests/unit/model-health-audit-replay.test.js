@@ -164,7 +164,12 @@ const NEGATIVES = [
   { label: "A3 cursor permission_denied mapped to MODEL_NOT_FOUND (probe-preserved original)", providerId: "cursor", httpStatus: 400, body: { cursorError: { error: { code: "permission_denied", message: "denied", details: [{ debug: { error: "MODEL_NOT_FOUND", details: { title: "Model alpha missing" } } }] } } }, verdict: "none" },
   // Text-only retirement on allowlisted + non-allowlisted providers → review, never apply
   { label: "text-only retirement naming model (openai, no code)", providerId: "openai", httpStatus: 404, body: { error: { message: "The model `alpha` does not exist" } }, verdict: "review" },
-  { label: "text plan denial naming model (403)", providerId: "openai", httpStatus: 403, body: { error: { message: "Model alpha is not available on your current plan" } }, verdict: "review" },
+  // Rodada 5 audit: a 403 is never a suggestion, even plan-shaped.
+  { label: "text plan denial naming model (403) → never flagged", providerId: "openai", httpStatus: 403, body: { error: { message: "Model alpha is not available on your current plan" } }, verdict: "none" },
+  { label: "structured plan code under 403 → never flagged", providerId: "openai", httpStatus: 403, body: { error: { message: "x", code: "model_not_in_plan" } }, verdict: "none" },
+  { label: "404 Account not found → never flagged", providerId: "openai", httpStatus: 404, body: { error: { message: "Account not found" } }, verdict: "none" },
+  { label: "404 Invalid credentials → never flagged", providerId: "openai", httpStatus: 404, body: { error: { message: "Invalid credentials" } }, verdict: "none" },
+  { label: "400 model_not_found with serialized nested quoted status 429 → never flagged", providerId: "openai", httpStatus: 400, body: { error: { code: "model_not_found", message: "Model alpha not found", metadata: { raw: JSON.stringify({ status: "429" }) } } }, verdict: "none" },
 ];
 
 // Review-only (audit round 5): even the cleanest retirement signal is a
@@ -174,7 +179,7 @@ const POSITIVES = [
   { label: "codex 404 + code model_not_found → review only (never automatic)", providerId: "codex", httpStatus: 404, body: { error: { message: "The model alpha does not exist", type: "invalid_request_error", code: "model_not_found" } }, verdict: "review" },
   { label: "commandcode structured model_deprecated → review only (never automatic)", providerId: "commandcode", httpStatus: 400, body: { error: { code: "model_deprecated", message: "Model alpha is deprecated" } }, verdict: "review", useCommandCodeExecutor: true },
   { label: "anthropic 404 not_found_error → review only (never automatic)", providerId: "anthropic", httpStatus: 404, body: { type: "error", error: { type: "not_found_error", message: "model: alpha" } }, verdict: "review" },
-  { label: "openai structured plan code (403) → review possibly_not_in_plan, NEVER disable", providerId: "openai", httpStatus: 403, body: { error: { message: "Model alpha is not available on your current plan", type: "invalid_request_error", code: "model_not_available_on_plan" } }, verdict: "review" },
+  { label: "openai structured plan code (400) → review possibly_not_in_plan, NEVER disable", providerId: "openai", httpStatus: 400, body: { error: { message: "Model alpha is not available on your current plan", type: "invalid_request_error", code: "model_not_available_on_plan" } }, verdict: "review" },
   { label: "github perfect model_not_found → review only (never automatic)", providerId: "github", httpStatus: 404, body: { error: { message: "The model alpha does not exist", code: "model_not_found" } }, verdict: "review" },
 ];
 

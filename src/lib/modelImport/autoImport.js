@@ -111,6 +111,7 @@ export async function runAutoImportForProvider(providerId, rule, deps = {}) {
         testFirst: rule?.testFirst === true,
         ...(forceKind ? { forceKind } : {}),
         leaseOwner: owner,
+        onlyIfAbsent: true,
         concurrency: 1,
         deps: {
           probe: deps.probeModelAllAccounts,

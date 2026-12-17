@@ -70,7 +70,8 @@ export async function applySweepActions({ providerId, storageAlias, leaseOwner, 
     if (review?.expectEntry) {
       const current = getReviewEntriesTx(db, review.alias);
       const stillThere = current.some(
-        (e) => e.id === review.expectEntry.id && (e.type || "llm") === review.expectEntry.type,
+        (e) => e.id === review.expectEntry.id && (e.type || "llm") === review.expectEntry.type
+          && (review.expectEntry.at === undefined || e.at === review.expectEntry.at),
       );
       if (!stillThere) {
         reviewStale = true;

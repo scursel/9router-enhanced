@@ -1,24 +1,17 @@
-// Which models a sweep tests for a provider: built-ins + custom records +
-// (for live-catalog and compatible providers) the live /models list, minus
-// disabled models. Deduped by (id, type): custom wins over builtin/live
-// for the same id+type (a live-only id keeps source "live"); dropped
-// builtin/live copies are recorded as shadowedSources so applying a
-// removal can suppress the remaining catalog copies. A second CUSTOM
-// type with the same id is a distinct record with its own identity —
-// never shadowed, never suppressed by another type's removal.
+// Which models a sweep tests for a provider: built-ins + the user's custom
+// (imported) records, minus disabled models. Deduped by (id, type): custom
+// wins over builtin for the same id+type; a dropped builtin copy is
+// recorded in shadowedSources. A second CUSTOM type with the same id is a
+// distinct record with its own identity.
 //
-// The generation snapshot is taken BEFORE the slow live fetch: a model
-// re-added during discovery must not be mistaken for the original.
+// No live /models discovery here: the sweep only tests models the user
+// already has, and makes no credentialed catalog calls of its own (a
+// live-only model the user never imported is not theirs to review).
 import { getModelsByProviderId } from "open-sse/config/providerModels.js";
 import {
   getCustomModels, getDisabledByProvider, getAdapter, getAllModelGenerationsTx,
 } from "@/lib/db/index.js";
-import { fetchLiveModels, resolveStorageAlias } from "@/lib/modelImport/candidates.js";
-import { LIVE_CATALOG_PROVIDERS } from "@/shared/utils/importProviderModels.js";
-import {
-  isOpenAICompatibleProvider,
-  isAnthropicCompatibleProvider,
-} from "@/shared/constants/providers.js";
+import { resolveStorageAlias } from "@/lib/modelImport/candidates.js";
 
 export { resolveStorageAlias };
 
@@ -30,8 +23,8 @@ export async function listModelsToTest(providerId) {
   const storageAlias = resolveStorageAlias(providerId);
   const disabled = new Set(await getDisabledByProvider(storageAlias));
 
-  // Generation snapshot together with the disabled set, BEFORE any slow
-  // discovery. Keys are model ids; absent id = generation 0.
+  // Generation snapshot together with the disabled set, before probing.
+  // Keys are model ids; absent id = generation 0.
   let generations = {};
   try {
     const adapter = await getAdapter();
@@ -46,10 +39,10 @@ export async function listModelsToTest(providerId) {
     const key = `${id}\u0000${type}`;
     const existing = byKey.get(key);
     if (existing) {
-      // Only actual catalog copies (builtin/live) are shadowed. A custom
-      // record with the same id but a different type has a different key
-      // and keeps its own entry above.
-      if ((source === "builtin" || source === "live")
+      // Only builtin catalog copies are shadowed. A custom record with the
+      // same id but a different type has a different key and keeps its
+      // own entry above.
+      if (source === "builtin"
         && !existing.shadowedSources?.includes(source)) {
         existing.shadowedSources = [...(existing.shadowedSources || []), source];
       }
@@ -63,18 +56,6 @@ export async function listModelsToTest(providerId) {
   }
   for (const model of getModelsByProviderId(providerId)) {
     add(model, "builtin");
-  }
-
-  const wantsLive = LIVE_CATALOG_PROVIDERS.has(providerId)
-    || isOpenAICompatibleProvider(providerId)
-    || isAnthropicCompatibleProvider(providerId);
-  if (wantsLive) {
-    try {
-      const live = await fetchLiveModels(providerId);
-      for (const model of live.models || []) add(model, "live");
-    } catch {
-      // No live list reachable right now — builtin+custom still sweep.
-    }
   }
 
   return { storageAlias, models: [...byKey.values()], generations };

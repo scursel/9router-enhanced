@@ -27,6 +27,7 @@ import { createHash } from "crypto";
 import { BaseExecutor } from "./base.js";
 import { PROVIDERS } from "../config/providers.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { isProbeContext } from "../utils/probeContext.js";
 import { SSE_DONE } from "../utils/sseConstants.js";
 import { FETCH_CONNECT_TIMEOUT_MS, HTTP_STATUS } from "../config/runtimeConfig.js";
 import {
@@ -525,10 +526,13 @@ async function wrapQoderSSE(response, model, log = null) {
       : envelope.body != null ? JSON.stringify(envelope.body) : "";
     if (statusVal !== 200) {
       // Always visible: error envelopes are rare and worth one stderr line at
-        // any log level (response bodies carry no credentials).
-      try {
-        console.error(`[QODER] error envelope status=${statusVal} statusType=${typeof envelope.statusCodeValue} bodyType=${typeof envelope.body} body=${truncate(inner, 300)}`);
-      } catch { /* logging must not break the stream */ }
+      // any log level (response bodies carry no credentials). Never in a
+      // model-health probe, which keeps upstream bodies in memory only.
+      if (!isProbeContext()) {
+        try {
+          console.error(`[QODER] error envelope status=${statusVal} statusType=${typeof envelope.statusCodeValue} bodyType=${typeof envelope.body} body=${truncate(inner, 300)}`);
+        } catch { /* logging must not break the stream */ }
+      }
       if (isBillingBlock(inner)) {
         // Billing/quota envelope at any stream position (peek only covers the
         // first frame): emit a structured error chunk, not fake assistant text.

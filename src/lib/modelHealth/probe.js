@@ -258,10 +258,12 @@ export async function probeModelOnAccount({ providerId, modelId, kind, account, 
 /**
  * Probe one model on every eligible account, sequentially, and combine.
  * Resolves modelInfo once; accounts are probed in order with that modelInfo.
+ * `beforeAccount` (optional) runs before each account — the sweep renews
+ * its provider lease there; returning false stops with `leaseLost`.
  * The combined verdict is never destructive (see verdict.js): "ok",
  * "review" (a suggestion for the user) or "none" (vetoed/inconclusive).
  */
-export async function probeModelAllAccounts({ providerId, modelId, kind, signal = null }) {
+export async function probeModelAllAccounts({ providerId, modelId, kind, signal = null, beforeAccount = null }) {
   if (kind !== "llm" && kind !== "embedding") {
     return { verdict: "none", reasonCode: "untestable_kind", status: null, accounts: [] };
   }
@@ -276,6 +278,16 @@ export async function probeModelAllAccounts({ providerId, modelId, kind, signal 
   const results = [];
   for (const acct of accounts) {
     if (signal?.aborted) break;
+    // Lease renewal hook, run before EVERY account: a pool of slow
+    // accounts must not outlive the caller's lease mid-model. A false or
+    // throwing hook stops the model with no verdict.
+    if (beforeAccount) {
+      let ok = false;
+      try { ok = (await beforeAccount()) !== false; } catch { ok = false; }
+      if (!ok) {
+        return { verdict: "none", reasonCode: "lease_lost", status: null, leaseLost: true, accounts: [] };
+      }
+    }
     results.push(await probeModelOnAccount({
       providerId: modelInfo.provider,
       modelId: modelInfo.model,

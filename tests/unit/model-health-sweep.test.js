@@ -16,7 +16,7 @@ vi.mock("@/lib/modelImport/candidates.js", async (importOriginal) => {
   const actual = await importOriginal();
   return {
     ...actual,
-    fetchLiveModels: async () => ({ models: h.liveModels, connectionId: "c-live", source: "connection" }),
+    fetchLiveModels: async () => { h.liveFetchCalls = (h.liveFetchCalls || 0) + 1; return ({ models: h.liveModels, connectionId: "c-live", source: "connection" }); },
   };
 });
 
@@ -239,6 +239,45 @@ describe("lease, cancellation, untestable kinds", () => {
     expect(state.applyCalls).toEqual([]);
   });
 
+  it("the sweep hands the probe a lease renewal for every account; a lease lost mid-model → lease_lost, nothing written", async () => {
+    let renewals = 0;
+    const { state, deps } = makeDeps({
+      models: manualModels(["m1", "m2"]),
+      probeImpl: async (args) => {
+        expect(typeof args.beforeAccount).toBe("function");
+        // Two accounts: the second renewal fails (lease stolen mid-model).
+        for (let i = 0; i < 2; i += 1) {
+          if (!(await args.beforeAccount())) return { verdict: "none", reasonCode: "lease_lost", status: null, leaseLost: true, accounts: [] };
+        }
+        return verdictReview();
+      },
+      extraDeps: { renewProviderLease: async () => { renewals += 1; return renewals < 2; } },
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", leaseOwner: "owner-x", deps });
+    expect(result.status).toBe("lease_lost");
+    expect(result.review).toEqual([]);
+    expect(state.applyCalls).toEqual([]);
+    expect(await db.getReviewEntries(ALIAS)).toEqual([]);
+  });
+
+  it("aborted after a flagged model → the result shows no unsaved suggestions", async () => {
+    let n = 0;
+    const { state, deps } = makeDeps({
+      models: manualModels(["ok", "flag", "a", "b", "c"]),
+      probeImpl: () => {
+        n += 1;
+        if (n === 1) return verdictOk();
+        if (n === 2) return verdictReview();
+        return verdictNoneAccount();
+      },
+    });
+    const result = await runModelHealthSweep({ providerId: PROVIDER, mode: "manual", deps });
+    expect(result.status).toBe("aborted");
+    expect(result.review).toEqual([]);
+    expect(state.applyCalls).toEqual([]);
+    expect(await db.getReviewEntries(ALIAS)).toEqual([]);
+  });
+
   it("already-aborted signal → cancelled before anything is probed", async () => {
     const controller = new AbortController();
     controller.abort();
@@ -313,17 +352,20 @@ describe("lease, cancellation, untestable kinds", () => {
 });
 
 describe("listModelsToTest", () => {
-  it("live-only model gets source live; disabled excluded; custom wins over live", async () => {
-    h.liveModels = [{ id: "live-only-1" }, { id: "custom-wins-1" }];
-    await db.addCustomModel({ providerAlias: "zd", id: "custom-wins-1", type: "llm" });
-    await db.disableModels("zd", ["live-only-1"]);
+  it("never reads the live catalog: only the user's own models (custom + builtin) are tested; disabled excluded", async () => {
+    h.liveModels = [{ id: "live-only-1" }, { id: "custom-1" }];
+    h.liveFetchCalls = 0;
+    await db.addCustomModel({ providerAlias: "zd", id: "custom-1", type: "llm" });
+    await db.addCustomModel({ providerAlias: "zd", id: "disabled-1", type: "llm" });
+    await db.disableModels("zd", ["disabled-1"]);
     const { storageAlias, models } = await listModelsToTest("zed");
     expect(storageAlias).toBe("zd"); // zed's storage alias
     expect(models.find((m) => m.id === "live-only-1")).toBeUndefined();
-    expect(models.find((m) => m.id === "custom-wins-1")).toMatchObject({ source: "custom", shadowedSources: ["live"] });
-    await db.enableModels("zd", ["live-only-1"]);
-    const again = await listModelsToTest("zed");
-    expect(again.models.find((m) => m.id === "live-only-1")).toMatchObject({ source: "live", kind: "llm" });
+    expect(models.find((m) => m.id === "disabled-1")).toBeUndefined();
+    expect(models.find((m) => m.id === "custom-1")).toMatchObject({ source: "custom" });
+    expect(models.every((m) => m.source !== "live")).toBe(true);
+    expect(h.liveFetchCalls).toBe(0);
+    await db.enableModels("zd", ["disabled-1"]);
   });
 
   it("two custom types with the same id keep separate identities (neither shadowed)", async () => {

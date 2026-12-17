@@ -14,6 +14,8 @@ import { dbg } from "./debugLog.js";
 import { ensureClaudeCliVersion, applyClaudeCliVersion } from "./claudeCliVersion.js";
 
 const CLAUDE_UA_PROBE = /claude-cli\/\d/;
+import { isProbeContext } from "./probeContext.js";
+
 function hasClaudeCliHeader(headers) {
   if (!headers) return false;
   const values = headers instanceof Headers ? [...headers.values()] : Array.isArray(headers) ? headers.map((h) => h[1]) : Object.values(headers);
@@ -552,6 +554,13 @@ export function isCfAccessLoginResponse(res) {
 }
 
 export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
+  // Model-health probes never follow redirects: a cross-origin 3xx would
+  // replay custom credential headers (x-api-key, ...) to the new origin,
+  // which fetch only strips for Authorization. The 3xx comes back as-is and
+  // the probe reads it as inconclusive.
+  if (isProbeContext() && options?.redirect !== "error") {
+    options = { ...options, redirect: "manual" };
+  }
   if (options?.headers && hasInternalClientHeader(options.headers)) {
     options = { ...options, headers: stripInternalClientHeaders(options.headers) };
   }

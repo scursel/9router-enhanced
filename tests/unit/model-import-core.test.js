@@ -10,6 +10,10 @@ const fakes = vi.hoisted(() => ({
   addCustomModel: vi.fn(),
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
+  addCustomModelTx: vi.fn(),
+  hasAnyCustomModelTx: vi.fn(() => false),
+  getDisabledTx: vi.fn(() => []),
+  getRemovedModelsTx: vi.fn(() => []),
 }));
 
 vi.mock("@/lib/db/index.js", () => ({
@@ -25,9 +29,12 @@ vi.mock("@/lib/db/index.js", () => ({
   // Present so runImport's named imports link; the tx write path only
   // engages when a leaseOwner is passed (never in this suite).
   getAdapter: vi.fn(async () => ({ transaction: (fn) => fn() })),
-  addCustomModelTx: vi.fn(),
+  addCustomModelTx: fakes.addCustomModelTx,
   setModelMetaTx: vi.fn(),
   isLeaseHeldTx: vi.fn(() => true),
+  hasAnyCustomModelTx: fakes.hasAnyCustomModelTx,
+  getDisabledTx: fakes.getDisabledTx,
+  getRemovedModelsTx: fakes.getRemovedModelsTx,
 }));
 
 vi.mock("@/shared/utils/machineId", () => ({
@@ -528,6 +535,61 @@ describe("runImport", () => {
     expect(addModel).toHaveBeenCalledWith(
       expect.objectContaining({ providerAlias: "oc", id: "m1", type: "embedding", name: "M1" }),
     );
+  });
+
+  it("onlyIfAbsent (auto-import): a model added, disabled or removed while probing is never overwritten or revived", async () => {
+    fakes.hasAnyCustomModelTx.mockImplementation((_db, _alias, id) => id === "added-meanwhile");
+    fakes.getDisabledTx.mockImplementation(() => ["disabled-meanwhile"]);
+    fakes.getRemovedModelsTx.mockImplementation(() => [{ id: "removed-meanwhile", type: "llm" }]);
+    const ok = async () => ({ verdict: "ok", reasonCode: null, status: 200, accounts: [] });
+    const result = await runImport({
+      providerId: "openai",
+      storageAlias: "openai",
+      models: [
+        { id: "added-meanwhile" }, { id: "disabled-meanwhile" }, { id: "removed-meanwhile" }, { id: "fresh" },
+      ],
+      testFirst: true,
+      concurrency: 1,
+      leaseOwner: "auto-import:x",
+      onlyIfAbsent: true,
+      deps: { probe: ok },
+    });
+    expect(result.imported).toEqual(["fresh"]);
+    expect(fakes.addCustomModelTx).toHaveBeenCalledTimes(1);
+    expect(fakes.addCustomModelTx.mock.calls[0][1]).toMatchObject({ id: "fresh" });
+    expect(result.failed.map((f) => [f.id, f.reasonCode])).toEqual([
+      ["added-meanwhile", "already_present"],
+      ["disabled-meanwhile", "already_present"],
+      ["removed-meanwhile", "already_present"],
+    ]);
+  });
+
+  it("without onlyIfAbsent (manual import) an existing model is still written", async () => {
+    fakes.hasAnyCustomModelTx.mockImplementation(() => true);
+    const result = await runImport({
+      providerId: "openai", storageAlias: "openai", models: [{ id: "existing" }],
+      leaseOwner: "import-manual:x", deps: {},
+    });
+    expect(result.imported).toEqual(["existing"]);
+    expect(fakes.addCustomModelTx).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes a per-account lease renewal into the probe; a lost lease stops the batch", async () => {
+    const seen = [];
+    const probe = async (args) => {
+      seen.push(typeof args.beforeAccount);
+      const ok = await args.beforeAccount();
+      return ok ? { verdict: "ok", status: 200, accounts: [] } : { verdict: "none", reasonCode: "lease_lost", leaseLost: true, accounts: [] };
+    };
+    let renewals = 0;
+    const result = await runImport({
+      providerId: "openai", storageAlias: "openai", models: [{ id: "a" }, { id: "b" }, { id: "c" }],
+      testFirst: true, concurrency: 1, leaseOwner: "import-manual:x",
+      deps: { probe, beforeWrite: async () => { renewals += 1; return renewals < 3; } },
+    });
+    expect(seen[0]).toBe("function");
+    expect(result.imported).toEqual(["a"]);
+    expect(result.failed.map((f) => [f.id, f.reasonCode])).toEqual([["b", "lease_lost"]]);
   });
 
   it("reports a probe throw as failed without the thrown message", async () => {

@@ -7,6 +7,7 @@
 // and never carry raw upstream text.
 import {
   addCustomModel, setModelMeta, getAdapter, addCustomModelTx, setModelMetaTx, isLeaseHeldTx,
+  hasAnyCustomModelTx, getDisabledTx, getRemovedModelsTx,
 } from "@/lib/db/index.js";
 import { probeModelAllAccounts } from "@/lib/modelHealth/probe.js";
 
@@ -34,6 +35,9 @@ export async function runImport({
   signal = null,
   forceKind = null,
   leaseOwner = null,
+  // Auto-import: never overwrite or revive a model the user added,
+  // disabled or removed while this batch was probing (tx path only).
+  onlyIfAbsent = false,
   deps = {},
 }) {
   const probe = deps.probe || deps.probeModelAllAccounts || probeModelAllAccounts;
@@ -91,11 +95,22 @@ export async function runImport({
       if (!txAdapter) txAdapter = await getAdapter();
       let txLeaseLost = false;
       let txFailed = false;
+      let txAlreadyPresent = false;
       const writeType = forceKind || kindOverride || model.kind || "llm";
       try {
         txAdapter.transaction(() => {
           if (!isLeaseHeldTx(txAdapter, providerId, leaseOwner)) {
             txLeaseLost = true;
+            return;
+          }
+          if (onlyIfAbsent && (
+            hasAnyCustomModelTx(txAdapter, storageAlias, model.id)
+            || getDisabledTx(txAdapter, storageAlias).includes(model.id)
+            || (getRemovedModelsTx(txAdapter, storageAlias) || []).some(
+              (e) => e?.id === model.id && (e.type || "llm") === writeType,
+            )
+          )) {
+            txAlreadyPresent = true;
             return;
           }
           addCustomModelTx(txAdapter, {
@@ -118,6 +133,11 @@ export async function runImport({
       if (txLeaseLost) {
         failed.push({ id: model.id, verdict: "none", reasonCode: "lease_lost", status: null, accounts: [] });
         emit({ type: "failed", id: model.id, verdict: "none", reasonCode: "lease_lost", status: null });
+        return;
+      }
+      if (txAlreadyPresent) {
+        failed.push({ id: model.id, verdict: "none", reasonCode: "already_present", status: null, accounts: [] });
+        emit({ type: "failed", id: model.id, verdict: "none", reasonCode: "already_present", status: null });
         return;
       }
       if (txFailed) {
@@ -165,13 +185,25 @@ export async function runImport({
     emit({ type: "testing", id: model.id });
     let probeResult;
     try {
-      probeResult = await probe({ providerId, modelId: model.id, kind, signal });
+      // The lease is renewed before every account the probe tries (the
+      // same hook that guards writes), so a slow account pool cannot
+      // outlive it mid-model.
+      probeResult = await probe({
+        providerId, modelId: model.id, kind, signal,
+        ...(beforeWrite ? { beforeAccount: beforeWrite } : {}),
+      });
     } catch {
       failed.push({ id: model.id, verdict: "none", reasonCode: "unknown", status: null, accounts: [] });
       emit({ type: "failed", id: model.id, verdict: "none", reasonCode: "unknown", status: null });
       return;
     }
 
+    if (probeResult?.leaseLost) {
+      stopped = true;
+      failed.push({ id: model.id, verdict: "none", reasonCode: "lease_lost", status: null, accounts: [] });
+      emit({ type: "failed", id: model.id, verdict: "none", reasonCode: "lease_lost", status: null });
+      return;
+    }
     const verdict = probeResult?.verdict || "none";
     const reasonCode = probeResult?.reasonCode ?? null;
     const status = probeResult?.status ?? null;

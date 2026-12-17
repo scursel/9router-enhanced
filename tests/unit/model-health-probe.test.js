@@ -331,6 +331,27 @@ describe("probeModelAllAccounts", () => {
     expect(r.vetoedBy).toBe("account");
   });
 
+  it("beforeAccount runs before every account; false stops the model with leaseLost and no verdict", async () => {
+    h.listAccounts.mockResolvedValue({
+      accounts: [
+        { connection: { id: "a1" }, credentials: { accessToken: "AT", connectionId: "a1", expiresAt: futureIso(), providerSpecificData: {} } },
+        { connection: { id: "a2" }, credentials: { accessToken: "AT", connectionId: "a2", expiresAt: futureIso(), providerSpecificData: {} } },
+        { connection: { id: "a3" }, credentials: { accessToken: "AT", connectionId: "a3", expiresAt: futureIso(), providerSpecificData: {} } },
+      ],
+      vetoes: [],
+      noAuth: false,
+    });
+    h.chatMock.mockImplementation(async () => ({ success: false, status: 404, error: "missing" }));
+    let renewals = 0;
+    const r = await probeModelAllAccounts({
+      providerId: "cline", modelId: "m1", kind: "llm",
+      beforeAccount: async () => { renewals += 1; return renewals < 2; },
+    });
+    expect(renewals).toBe(2);
+    expect(h.chatMock).toHaveBeenCalledTimes(1);
+    expect(r).toMatchObject({ verdict: "none", reasonCode: "lease_lost", leaseLost: true });
+  });
+
   it("provider mismatch from getModelInfo → none/unknown, listing not called", async () => {
     h.getModelInfoFn.mockResolvedValue({ provider: "openai", model: "m1" });
     const r = await probeModelAllAccounts({ providerId: "cline", modelId: "m1", kind: "llm" });

@@ -89,10 +89,10 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
       const res = await fetch(`/api/models/health/${providerId}/review`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ modelId: entry.id, type: entry.type || "llm", action }),
+        body: JSON.stringify({ modelId: entry.id, type: entry.type || "llm", at: entry.at, action }),
       });
       const data = await res.json().catch(() => ({}));
-      if (res.status === 409) {
+      if (res.status === 409 || res.status === 503) {
         notify.error(reviewRefusalCopy(data?.error));
         fetchRule();
         return;
@@ -112,6 +112,7 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
     type_conflict: translate("This model id also exists with another type — nothing was applied. Remove or disable it from the model list instead."),
     already_running: translate("A sweep or import is already running for this provider"),
     lease_lost: translate("A sweep or import is already running for this provider"),
+    catalog_unavailable: translate("Couldn't read this provider's live model list to check for other copies of this model — nothing was applied. Try again later."),
   }[code] || translate("Could not apply the review decision."));
 
   const handleApplyAll = async () => {
@@ -125,7 +126,12 @@ export default function ModelHealthSection({ providerId, onSweepDone }) {
       const res = await fetch(`/api/models/health/${providerId}/review`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "apply_all" }),
+        // Exactly the suggestions on screen: anything a later sweep added
+        // or refreshed is not applied by this confirmation.
+        body: JSON.stringify({
+          action: "apply_all",
+          entries: reviewEntries.map((e) => ({ id: e.id, type: e.type || "llm", at: e.at })),
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 409) {

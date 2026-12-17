@@ -259,8 +259,12 @@ export function removeModelFromCombosTx(db, candidates, { skipIfEmptied = false 
   if (!strategies || typeof strategies !== "object") return { combos: summary, skipped };
 
   let strategiesChanged = false;
+  // A combo skipped above (it would have been emptied) stays entirely
+  // untouched — its judge setting included.
+  const skippedNames = new Set(skipped.map((c) => c.name));
   for (const [comboName, config] of Object.entries(strategies)) {
     if (!config || !set.has(config.judgeModel)) continue;
+    if (skippedNames.has(comboName)) continue;
     strategies[comboName] = { ...config, judgeModel: null };
     strategiesChanged = true;
     const existing = summary.find((entry) => entry.name === comboName);

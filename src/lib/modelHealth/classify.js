@@ -29,8 +29,7 @@
 //   0b. Whole-body veto — veto vocabulary anywhere in the ENTIRE raw
 //      body text plus every parsed field and the message.
 //   2. 403 ANYWHERE (status or nested numeric) — before every positive:
-//      plan-shaped → review possibly_not_in_plan, else account
-//      permission. Expired-token/quota wording was already vetoed above.
+//      always account permission, never a suggestion.
 //   3. Capability (405 / capability wording) → capability.
 //   4. Structured plan code → review possibly_not_in_plan (plan evidence
 //      blocks removal even at 404).
@@ -86,27 +85,31 @@ const NUMERIC_CODE_KEY = /^(code|status|statuscode|status_code|httpstatus|http_s
 // what stops CommandCode's HTTP 400 {code: 429, type: "model_not_found"}.
 function collectNumericCodes(rawBody, out) {
   if (typeof rawBody !== "string" || rawBody === "") return;
-  try {
-    const parsed = JSON.parse(rawBody);
-    const walk = (value, key, depth) => {
-      if (depth > 10 || value === null || value === undefined) return;
-      if (Array.isArray(value)) {
-        for (const item of value) walk(item, key, depth + 1);
-        return;
-      }
-      if (typeof value === "object") {
-        for (const [k, v] of Object.entries(value)) walk(v, k, depth + 1);
-        return;
-      }
-      if (!key || !NUMERIC_CODE_KEY.test(key)) return;
-      const n = typeof value === "number" ? value
-        : (typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : null);
-      if (n !== null && Number.isFinite(n)) out.add(n);
-    };
-    walk(parsed, "", 0);
-  } catch { /* fall through to the text scan below */ }
+  const walk = (value, key, depth) => {
+    if (depth > 10 || value === null || value === undefined) return;
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item, key, depth + 1);
+      return;
+    }
+    if (typeof value === "object") {
+      for (const [k, v] of Object.entries(value)) walk(v, k, depth + 1);
+      return;
+    }
+    // A serialized nested body (metadata.raw = "{\"status\":\"429\"}") is
+    // walked as JSON too, at any depth.
+    if (typeof value === "string" && /^\s*[[{]/.test(value)) {
+      try { walk(JSON.parse(value), "", depth + 1); return; } catch { /* plain string */ }
+    }
+    if (!key || !NUMERIC_CODE_KEY.test(key)) return;
+    const n = typeof value === "number" ? value
+      : (typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : null);
+    if (n !== null && Number.isFinite(n)) out.add(n);
+  };
+  try { walk(JSON.parse(rawBody), "", 0); } catch { /* fall through to the text scan below */ }
+  // Text fallback for bodies that are not clean JSON: the value may be a
+  // bare number or a quoted (possibly escaped) numeric string.
   const text = rawBody.toLowerCase();
-  for (const m of text.matchAll(/\\?"(?:code|status|statuscode|status_code|httpstatus|http_status)\\?"\s*:\s*(\d{3})\b/g)) {
+  for (const m of text.matchAll(/\\*"(?:code|status|statuscode|status_code|httpstatus|http_status)\\*"\s*:\s*\\*"?(\d{3})\b/g)) {
     out.add(Number(m[1]));
   }
 }
@@ -177,12 +180,10 @@ export function classifyProbeFailure({ providerId, modelId, status, parsedStatus
   const discontinuedIsh = discontinuedField !== null
     || (mentions && RETIREMENT_PATTERN.test(msg));
 
-  // 2. 403 ANYWHERE vetoes before every positive: an account permission
-  //    problem unless the surviving evidence is plan-shaped, in which
-  //    case it is a review suggestion — never an automatic disable and
-  //    never catalog-removal evidence.
+  // 2. 403 ANYWHERE vetoes before every positive.
   if (numericCodes.has(403)) {
-    if (!local && planIsh) return { category: "review", reasonCode: "possibly_not_in_plan" };
+    // Rodada 5: a 403 is an account/permission answer, full stop — even a
+    // plan-shaped code under it is never a suggestion.
     return { category: "account", reasonCode: "permission" };
   }
 
