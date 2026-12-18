@@ -281,6 +281,14 @@ const DEVIN_CLI_GPT_CAPS = { vision: true, reasoning: true, search: true, thinki
  * Provider-specific capability overrides. Keyed by provider alias/id.
  */
 export const PROVIDER_CAPABILITIES = {
+  // Meta Model API: models.dev files these under its `meta` id, and that feed
+  // carries limits and modalities only, never the reasoning flag. The entry
+  // keeps Muse Ember 1.1 advertised with reasoning, vision and its 1M window
+  // from the first start, before and independently of the catalog sync.
+  // Limits per models.dev meta/muse-ember-1.1 (context 1048576, output 524288).
+  muse: {
+    "muse-ember-1.1": { vision: true, videoInput: true, pdf: true, audioInput: true, reasoning: true, thinkingFormat: "openai", contextWindow: 1048576, maxOutput: 524288 },
+  },
   minimax: {
     "MiniMax-M4": { tools: true, vision: true, reasoning: true, thinkingFormat: "claude-adaptive", thinkingCanDisable: false, contextWindow: 1000000, maxOutput: 262144 },
   },

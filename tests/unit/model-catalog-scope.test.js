@@ -202,9 +202,24 @@ describe("catalog schema", () => {
     invalidateCatalog();
     // The shared module already holds the v4 state an earlier case synced, and
     // startModelCatalogSync only restores the file's etag/version once. A
-    // fresh copy starts from the v3 file written above.
+    // fresh copy starts from the v3 file written above. Its daily timer is
+    // captured and cleared so it never reaches the network after this case.
     const fresh = await import("../../src/lib/modelCatalog/sync.js?copy=schema-v3");
-    fresh.startModelCatalogSync();
+    const realSetTimeout = globalThis.setTimeout;
+    let scheduled;
+    globalThis.setTimeout = (fn, delay, ...rest) => {
+      scheduled = realSetTimeout(fn, delay, ...rest);
+      return scheduled;
+    };
+    try {
+      fresh.startModelCatalogSync();
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+    clearTimeout(scheduled);
+    // Guards the case against passing vacuously: with MODEL_CATALOG_SYNC=off
+    // nothing is restored, the etag is null and the header is omitted anyway.
+    expect(fresh.getSyncState()).toMatchObject({ etag: 'W/"new"', fileVersion: 3 });
 
     const sent = [];
     const realFetch = globalThis.fetch;
