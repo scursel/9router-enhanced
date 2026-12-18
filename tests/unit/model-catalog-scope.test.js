@@ -29,6 +29,7 @@ const entries = [
 ];
 
 let build, getCatalogModalities, getCatalogLimits, invalidateCatalog, syncModelCatalog, startModelCatalogSync, capabilities;
+let CATALOG_VERSION;
 
 beforeAll(async () => {
   ({ build, syncModelCatalog, startModelCatalogSync } = await import("../../src/lib/modelCatalog/sync.js"));
@@ -37,7 +38,8 @@ beforeAll(async () => {
   expect(typeof build).toBe("function");
   const { models, providers } = build(upstream, entries);
   fs.writeFileSync(catalogFile, JSON.stringify({ v: 2, models, providers }));
-  ({ getCatalogModalities, getCatalogLimits, invalidateCatalog } = await import("../../open-sse/providers/catalogOverride.js"));
+  ({ getCatalogModalities, getCatalogLimits, invalidateCatalog, CATALOG_VERSION } =
+    await import("../../open-sse/providers/catalogOverride.js"));
   capabilities = await import("../../open-sse/providers/capabilities.js");
 });
 
@@ -189,8 +191,34 @@ describe("catalog schema", () => {
     }
     expect(sent[0]["if-none-match"]).toBeUndefined();
     const written = JSON.parse(fs.readFileSync(catalogFile, "utf8"));
-    expect(written.v).toBe(3);
+    expect(written.v).toBe(CATALOG_VERSION);
     expect(written.models["glm:glm-4.6v"]).toEqual({ vision: true });
+  });
+
+  it("rebuilds a v3 file: the muse→meta alias changes the mapping, not the upstream bytes", async () => {
+    // A v3 file carries a valid etag for the current models.dev payload, so a
+    // sync that trusted it would get a 304 and never write the Muse entries.
+    fs.writeFileSync(catalogFile, JSON.stringify({ v: 3, etag: 'W/"new"', models: {}, providers: {} }));
+    invalidateCatalog();
+    // The shared module already holds the v4 state an earlier case synced, and
+    // startModelCatalogSync only restores the file's etag/version once. A
+    // fresh copy starts from the v3 file written above.
+    const fresh = await import("../../src/lib/modelCatalog/sync.js?copy=schema-v3");
+    fresh.startModelCatalogSync();
+
+    const sent = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (_url, options) => {
+      sent.push(options?.headers || {});
+      return { ok: true, status: 200, headers: new Map([["etag", 'W/"new"']]), json: async () => upstream };
+    };
+    try {
+      expect((await fresh.syncModelCatalog()).status).toBe("updated");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(sent[0]["if-none-match"]).toBeUndefined();
+    expect(JSON.parse(fs.readFileSync(catalogFile, "utf8")).v).toBe(CATALOG_VERSION);
   });
 
   it("asks upstream for a 304 once the file is current", async () => {

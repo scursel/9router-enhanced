@@ -14,8 +14,10 @@ export const CATALOG_FILE = path.join(DATA_DIR, "model-catalog.json");
 export const CATALOG_RAW_FILE = path.join(DATA_DIR, "model-catalog-raw.json");
 
 // Older versions are rebuilt even when the upstream ETag is unchanged; v3 also
-// carries the per-provider list prices read by pricingRepo.
-export const CATALOG_VERSION = 3;
+// carries the per-provider list prices read by pricingRepo. v4 forces a rebuild
+// so the muse→meta PROVIDER_ALIASES mapping populates the Muse limits/modalities
+// (a mapping change is invisible to a 304 — the upstream bytes did not change).
+export const CATALOG_VERSION = 4;
 
 const EMPTY = { models: {}, providers: {}, costs: {}, prices: {}, lifecycle: {} };
 const TEST_CACHE_MTIME = -2; // sentinel: skip disk reload (see __setCatalogCacheForTests)
