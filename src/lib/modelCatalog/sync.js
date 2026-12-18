@@ -38,6 +38,9 @@ export const PROVIDER_ALIASES = {
   "doubao": "volcengine",
   "cloudflare-ai": "cloudflare-workers-ai",
   "alitp-intl": "alibaba-token-plan",
+  // Muse is the local Meta Model API provider; models.dev files its models
+  // (muse-ember-1.1, muse-spark-*, …) under the Meta AI provider id.
+  "muse": "meta",
 };
 
 // 9router provider id -> models.dev provider id(s) carrying per-model COST, used
