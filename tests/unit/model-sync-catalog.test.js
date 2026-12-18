@@ -231,6 +231,15 @@ describe("normalizedModels", () => {
     });
   });
 
+  it("reads vLLM's max_model_len and prefers contextLength over the snake_case fields", () => {
+    const [vllm, both] = normalizedModels({ data: [
+      { id: "vllm-model", owned_by: "vllm", max_model_len: 1048576 },
+      { id: "both", contextLength: 65536, context_length: 32768 },
+    ] });
+    expect(vllm.contextLength).toBe(1048576);
+    expect(both.contextLength).toBe(65536);
+  });
+
   it("never announces image/embedding ids as chat: kind is preserved", () => {
     const models = normalizedModels(
       OPENAI_LIST(["flux-pro", "text-embedding-3-small", "chat-model"]),

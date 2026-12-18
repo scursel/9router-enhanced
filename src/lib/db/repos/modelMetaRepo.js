@@ -1,4 +1,5 @@
 import { makeKv, kvGetTx, kvSetTx } from "../helpers/kvStore.js";
+import { getAdapter } from "../driver.js";
 
 // Per provider+model facts measured at the provider, which beat the name-based
 // estimates in open-sse/providers/capabilities.js:
@@ -57,4 +58,31 @@ export async function setModelMeta(providerAlias, modelId, facts = {}) {
   if (!changed) return current;
   await metaKv.set(key(providerAlias, modelId), next);
   return next;
+}
+
+/**
+ * Drop a stored context window that was recorded from `source`, keeping every
+ * other fact. Detect calls it when the provider's current listing no longer
+ * reports a context: a value recorded earlier as "provider" (including a
+ * name-based guess stored before guesses were flagged) must not keep winning.
+ * @param {{source: "provider"|"tested"}} opts
+ */
+export async function clearModelMetaContext(providerAlias, modelId, { source } = {}) {
+  if (!providerAlias || !modelId || !source) return null;
+  const db = await getAdapter();
+  // Read and write in one synchronous transaction: an await between them let a
+  // concurrent import's write land in between, and writing back the record
+  // derived from the older read dropped it (its reasoning included).
+  let result = null;
+  db.transaction(() => {
+    const current = kvGetTx(db, "modelMeta", key(providerAlias, modelId), null);
+    if (!current || current.contextSource !== source) {
+      result = current;
+      return;
+    }
+    const { contextWindow: _cw, contextSource: _cs, ...rest } = current;
+    result = { ...rest, checkedAt: new Date().toISOString() };
+    kvSetTx(db, "modelMeta", key(providerAlias, modelId), result);
+  });
+  return result;
 }

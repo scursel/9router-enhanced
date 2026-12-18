@@ -873,5 +873,39 @@ describe("runImport — provider metadata", () => {
     expect(saveMeta).toHaveBeenCalledTimes(1);
     expect(saveMeta).toHaveBeenCalledWith("openrouter", "a", { contextWindow: 200000, reasoning: true, source: "provider" });
   });
+
+  it("does not store a name-based context estimate as provider-reported", async () => {
+    const { runImport } = await import("@/lib/modelImport/runImport.js");
+    const saveMeta = vi.fn(async () => ({}));
+    const addModel = vi.fn(async () => true);
+    await runImport({
+      storageAlias: "openai-compatible-chat-x",
+      models: [
+        { id: "a", kind: "llm", name: "A", contextLength: 128000, contextLengthEstimated: true, reasoning: true },
+        { id: "b", kind: "llm", name: "B", contextLength: 128000, contextLengthEstimated: true, reasoning: null },
+      ],
+      deps: { addModel, saveMeta },
+    });
+    expect(saveMeta).toHaveBeenCalledTimes(1);
+    expect(saveMeta).toHaveBeenCalledWith("openai-compatible-chat-x", "a", { contextWindow: null, reasoning: true, source: "provider" });
+  });
+
+  it("tx path (leaseOwner, real db write) skips an estimated context too", async () => {
+    const { runImport } = await import("@/lib/modelImport/runImport.js");
+    const { setModelMetaTx } = await import("@/lib/db/index.js");
+    setModelMetaTx.mockClear();
+    await runImport({
+      providerId: "openai-compatible-chat-x",
+      storageAlias: "openai-compatible-chat-x",
+      leaseOwner: "import-auto:test",
+      models: [
+        { id: "a", kind: "llm", name: "A", contextLength: 128000, contextLengthEstimated: true, reasoning: true },
+        { id: "b", kind: "llm", name: "B", contextLength: 1048576, reasoning: null },
+      ],
+    });
+    expect(setModelMetaTx).toHaveBeenCalledTimes(2);
+    expect(setModelMetaTx).toHaveBeenCalledWith(expect.anything(), "openai-compatible-chat-x", "a", { contextWindow: null, reasoning: true, source: "provider" });
+    expect(setModelMetaTx).toHaveBeenCalledWith(expect.anything(), "openai-compatible-chat-x", "b", { contextWindow: 1048576, reasoning: null, source: "provider" });
+  });
 });
 

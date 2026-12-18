@@ -50,6 +50,29 @@ export function detectReasoning(model) {
   return null;
 }
 
+/**
+ * Context window a provider's /models entry reports for itself: the first finite
+ * positive of contextLength, context_length, context_window or max_model_len (vLLM).
+ * Accepts a numeric string ("128000") too, since some catalogs serialize it that
+ * way; anything else (bool, object, NaN, non-positive) is skipped.
+ *
+ * Premise: all four names mean the total context window (prompt + output) in
+ * tokens wherever they appear — OpenRouter/Together/Fireworks/Cerebras use
+ * context_length, Groq context_window, vLLM max_model_len. The list is applied to
+ * every provider's listing, built-in ones included, with no per-provider opt-out,
+ * so only add a name here once it is known to mean exactly that everywhere it is
+ * used (an output cap or a per-plan limit must never be read as the window).
+ * @returns {number|null}
+ */
+export function readListedContextLength(model) {
+  for (const field of [model?.contextLength, model?.context_length, model?.context_window, model?.max_model_len]) {
+    if (typeof field !== "number" && typeof field !== "string") continue;
+    const num = Number(field);
+    if (Number.isFinite(num) && num > 0) return num;
+  }
+  return null;
+}
+
 export function buildImportCandidates({
   models = [],
   existingIds = new Set(),
@@ -77,18 +100,10 @@ export function buildImportCandidates({
       tier = classifyTier({ ...model, id }, { providerId }).tier;
     }
 
-    // Extract context length (first finite positive from contextLength, context_length,
-    // context_window) — accepts a numeric string ("128000") too, since some catalogs
-    // serialize it that way; anything else (bool, object, NaN, non-positive) is skipped.
-    let contextLength = null;
-    for (const field of [model?.contextLength, model?.context_length, model?.context_window]) {
-      if (typeof field !== "number" && typeof field !== "string") continue;
-      const num = Number(field);
-      if (Number.isFinite(num) && num > 0) {
-        contextLength = num;
-        break;
-      }
-    }
+    const contextLength = readListedContextLength(model);
+    // The provider models route fills contextLength from the name-based guess
+    // when the listing omits it and flags it; consumers that store facts skip it.
+    const contextLengthEstimated = model?.contextLengthEstimated === true;
 
     // Extract pricing
     let pricing = null;
@@ -116,6 +131,7 @@ export function buildImportCandidates({
       kind,
       tier,
       contextLength,
+      contextLengthEstimated,
       reasoning: detectReasoning(model),
       pricing,
       alreadyImported,

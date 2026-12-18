@@ -77,6 +77,9 @@ export async function runImport({
   emit({ type: "start", total: deduped.length, testFirst });
 
   const importModel = async (model, kindOverride) => {
+    // Only the provider's own listed context is a "provider" fact; a name-based
+    // estimate the models route filled in is left for the capability tables.
+    const listedContext = model.contextLengthEstimated ? null : model.contextLength;
     // Lease ownership is re-checked (and renewed) immediately before the
     // write: a workflow that lost its lease mid-batch must not keep writing.
     if (beforeWrite) {
@@ -119,10 +122,10 @@ export async function runImport({
             type: writeType,
             name: model.name,
           });
-          if (model.contextLength || typeof model.reasoning === "boolean") {
+          if (listedContext || typeof model.reasoning === "boolean") {
             try {
               setModelMetaTx(txAdapter, storageAlias, model.id, {
-                contextWindow: model.contextLength, reasoning: model.reasoning, source: "provider",
+                contextWindow: listedContext, reasoning: model.reasoning, source: "provider",
               });
             } catch { /* metadata is a nicety; the import itself succeeded */ }
           }
@@ -158,10 +161,10 @@ export async function runImport({
       });
       imported.push(model.id);
       // Context window / reasoning as the provider's own list reported them.
-      if (model.contextLength || typeof model.reasoning === "boolean") {
+      if (listedContext || typeof model.reasoning === "boolean") {
         try {
           await saveMeta(storageAlias, model.id, {
-            contextWindow: model.contextLength, reasoning: model.reasoning, source: "provider",
+            contextWindow: listedContext, reasoning: model.reasoning, source: "provider",
           });
         } catch { /* metadata is a nicety; the import itself succeeded */ }
       }

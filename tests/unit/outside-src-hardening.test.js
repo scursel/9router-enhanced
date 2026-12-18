@@ -9,6 +9,7 @@
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "../../scripts/deploy-remote.mjs";
 
 const read = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
@@ -32,7 +33,9 @@ describe("check-no-secrets missing path", () => {
     let err = null;
     try {
       execFileSync("node", ["scripts/check-no-secrets.mjs", "definitely-not-a-real-path-xyz"], {
-        cwd: new URL("../..", import.meta.url).pathname,
+        // fileURLToPath, not .pathname: a checkout path with a space would stay
+        // percent-encoded ("projetos%20coding") and execFileSync would fail with ENOENT.
+        cwd: fileURLToPath(new URL("../..", import.meta.url)),
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       });

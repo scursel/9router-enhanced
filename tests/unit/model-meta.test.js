@@ -70,6 +70,50 @@ describe("detectModelMeta", async () => {
     expect(out.contextWindow).toBeNull();
     expect(save).toHaveBeenCalledTimes(1);
   });
+
+  it("never stores a name-based context estimate as a provider fact", async () => {
+    const save = vi.fn(async () => ({}));
+    const out = await detectModelMeta({
+      providerId: "openai-compatible-chat-x", modelId: "m3",
+      deps: {
+        listImportCandidates: async () => ({ candidates: [{ id: "m3", contextLength: 128000, contextLengthEstimated: true, reasoning: null }] }),
+        probeReasoning: async () => ({ reasoning: true, status: 200, error: null }),
+        setModelMeta: save,
+      },
+    });
+    expect(out.contextWindow).toBeNull();
+    expect(out.contextSource).toBeNull();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith("openai-compatible-chat-x", "m3", { reasoning: true, source: "tested" });
+  });
+
+  it("clears a stored provider context the current listing no longer confirms", async () => {
+    const clear = vi.fn(async () => ({}));
+    await detectModelMeta({
+      providerId: "openai-compatible-chat-x", modelId: "m4",
+      deps: {
+        listImportCandidates: async () => ({ candidates: [{ id: "m4", contextLength: 128000, contextLengthEstimated: true }] }),
+        probeReasoning: async () => ({ reasoning: true, status: 200, error: null }),
+        setModelMeta: vi.fn(async () => ({})),
+        clearModelMetaContext: clear,
+      },
+    });
+    expect(clear).toHaveBeenCalledWith("openai-compatible-chat-x", "m4", { source: "provider" });
+  });
+
+  it("leaves stored context alone when the listing could not be read", async () => {
+    const clear = vi.fn(async () => ({}));
+    await detectModelMeta({
+      providerId: "openai-compatible-chat-x", modelId: "m5",
+      deps: {
+        listImportCandidates: async () => { throw new Error("down"); },
+        probeReasoning: async () => ({ reasoning: true, status: 200, error: null }),
+        setModelMeta: vi.fn(async () => ({})),
+        clearModelMetaContext: clear,
+      },
+    });
+    expect(clear).not.toHaveBeenCalled();
+  });
 });
 
 describe("modelMetaRepo (temp DATA_DIR)", async () => {
@@ -81,5 +125,35 @@ describe("modelMetaRepo (temp DATA_DIR)", async () => {
     expect(m).toMatchObject({ contextWindow: 128000, contextSource: "provider", reasoning: true, reasoningSource: "tested" });
     await repo.setModelMeta("tp", "mm", { contextWindow: null, reasoning: undefined, source: "tested" });
     expect((await repo.getModelMetaFor("tp", "mm")).contextWindow).toBe(128000);
+  });
+
+  it("clears only a context recorded from the given source, keeping reasoning", async () => {
+    const repo = await import("@/lib/db/repos/modelMetaRepo.js");
+    await repo.setModelMeta("tp", "clr", { contextWindow: 128000, source: "provider" });
+    await repo.setModelMeta("tp", "clr", { reasoning: true, source: "tested" });
+    await repo.clearModelMetaContext("tp", "clr", { source: "tested" });
+    expect((await repo.getModelMetaFor("tp", "clr")).contextWindow).toBe(128000);
+
+    await repo.clearModelMetaContext("tp", "clr", { source: "provider" });
+    const m = await repo.getModelMetaFor("tp", "clr");
+    expect(m.contextWindow).toBeUndefined();
+    expect(m.contextSource).toBeUndefined();
+    expect(m).toMatchObject({ reasoning: true, reasoningSource: "tested" });
+  });
+
+  it("a clear racing a concurrent write never drops the fresh write", async () => {
+    const repo = await import("@/lib/db/repos/modelMetaRepo.js");
+    await repo.setModelMeta("tp", "race", { contextWindow: 128000, source: "provider" });
+    // An import records a fresh, listed context while Detect clears: the clear
+    // must not write back a record derived from the read it made before that write.
+    await Promise.all([
+      repo.setModelMeta("tp", "race", { contextWindow: 1048576, reasoning: true, source: "provider" }),
+      repo.clearModelMetaContext("tp", "race", { source: "provider" }),
+    ]);
+    const m = await repo.getModelMetaFor("tp", "race");
+    // Whichever ran first, the import's reasoning must survive; and the
+    // context is either the fresh one or cleared, never resurrected stale.
+    expect(m.reasoning).toBe(true);
+    expect([1048576, undefined]).toContain(m.contextWindow);
   });
 });

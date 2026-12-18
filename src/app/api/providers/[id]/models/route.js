@@ -22,6 +22,7 @@ import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import codexProvider from "open-sse/providers/registry/codex.js";
 import { fetchPublic } from "@/shared/utils/ssrfGuard.js";
+import { readListedContextLength } from "@/shared/utils/importProviderModels.js";
 
 // Live-discovery failures surface ONLY as allowlisted warningCodes — never
 // raw upstream bodies or exception messages (they can carry secrets).
@@ -64,9 +65,15 @@ const withModelCapabilities = (provider, models) => {
     const caps = getCapabilitiesForModel(provider, id);
     const levels = getThinkingLevels(provider, id);
 
+    // The listing's own context (vLLM says max_model_len, gateways context_length)
+    // beats the name guess. A filled-in guess is flagged so Detect and the import
+    // picker never store it as a provider-reported fact.
+    const listedContext = readListedContextLength(model);
+
     return {
       ...model,
-      contextLength: model.contextLength ?? caps.contextWindow,
+      contextLength: listedContext ?? caps.contextWindow,
+      ...(listedContext == null && caps.contextWindow != null ? { contextLengthEstimated: true } : {}),
       // MiniMax advertises its own output limit per model; without it the
       // generic rule hides the value the catalogue reports.
       ...(provider === "minimax" ? { maxOutputTokens: model.maxOutputTokens ?? caps.maxOutput } : {}),

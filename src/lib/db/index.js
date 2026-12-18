@@ -70,7 +70,7 @@ export {
 } from "./repos/modelGenerationsRepo.js";
 
 // Measured model facts (context window, reasoning) per provider+model
-export { getModelMeta, getModelMetaFor, setModelMeta, setModelMetaTx } from "./repos/modelMetaRepo.js";
+export { getModelMeta, getModelMetaFor, setModelMeta, setModelMetaTx, clearModelMetaContext } from "./repos/modelMetaRepo.js";
 
 // Pricing
 export {

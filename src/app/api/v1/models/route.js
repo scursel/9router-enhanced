@@ -28,7 +28,8 @@ import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { aggregateComboCapabilities, capabilitiesFromServiceKind, resolveComboOutputPolicy, getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getCatalogCost, getCatalogLifecycle } from "open-sse/providers/catalogOverride.js";
 import { makeComboMemberResolver } from "@/shared/utils/comboMemberResolver";
-import { LIVE_CATALOG_PROVIDERS, readListedCapabilities } from "@/shared/utils/importProviderModels";
+import { LIVE_CATALOG_PROVIDERS, readListedCapabilities, readListedContextLength } from "@/shared/utils/importProviderModels";
+import { fetchPublic } from "@/shared/utils/ssrfGuard.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 
@@ -291,6 +292,10 @@ function catalogLifecycleFor(providerId, modelId) {
   }
 }
 
+function originOf(url) {
+  try { return new URL(url).origin; } catch { return null; }
+}
+
 async function fetchCompatibleModels(connection) {
   if (!connection?.apiKey) return [];
 
@@ -323,12 +328,15 @@ async function fetchCompatibleModels(connection) {
   try {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000);
-    const response = await fetch(url, {
+    // The base URL is user-configured: trust its own origin (local nodes keep
+    // working) but re-check every redirect hop, so a node cannot bounce this
+    // fetch to cloud metadata or another internal host.
+    const response = await fetchPublic(url, {
       method: "GET",
       headers: { ...headers, [INTERNAL_MODELS_FETCH_HEADER]: "1" },
       cache: "no-store",
       signal: controller.signal,
-    });
+    }, { trustedOrigins: [originOf(url)].filter(Boolean) });
     clearTimeout(timeoutId);
 
     if (!response.ok) return [];
@@ -336,7 +344,14 @@ async function fetchCompatibleModels(connection) {
     const data = await response.json();
     const rows = parseOpenAIStyleModels(data);
     return Array.isArray(rows) ? rows : [];
-  } catch {
+  } catch (error) {
+    // A node that is down stays quiet (this runs on every /v1/models call).
+    // A guard refusal is a config problem the user has to see: the node's
+    // models vanish from the listing, so say why with a fixed code — never the
+    // upstream text or the redirect target.
+    if (/^Blocked URL/.test(String(error?.message || ""))) {
+      console.log(`[v1/models] live listing refused for ${connection.provider} (discovery_blocked_url)`);
+    }
     return [];
   }
 }
@@ -759,7 +774,7 @@ export async function buildModelsList(kindFilter, options = {}) {
         const live = listedById.get(upstreamId) || listedById.get(modelId);
         if (live) applyFacts({
           ...readListedCapabilities(live),
-          contextWindow: Number(live.context_length ?? live.contextLength ?? live.capabilities?.contextWindow),
+          contextWindow: readListedContextLength(live) ?? Number(live.capabilities?.contextWindow),
         });
         return facts;
 

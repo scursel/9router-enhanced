@@ -2,7 +2,7 @@
 // provider's own /models list and finds out whether the model reasons with one
 // small real request that asks for reasoning. Results are stored as measured
 // facts (modelMetaRepo) and override the name-based estimates.
-import { setModelMeta } from "@/lib/db/index.js";
+import { setModelMeta, clearModelMetaContext } from "@/lib/db/index.js";
 import { listImportCandidates, resolveStorageAlias } from "@/lib/modelImport/candidates.js";
 import { internalBaseUrl, getInternalHeaders } from "@/lib/modelImport/internal.js";
 
@@ -68,6 +68,7 @@ export async function detectModelMeta({ providerId, modelId, deps = {} }) {
   const list = deps.listImportCandidates || listImportCandidates;
   const probe = deps.probeReasoning || probeReasoning;
   const save = deps.setModelMeta || ((...a) => setModelMeta(...a));
+  const clearContext = deps.clearModelMetaContext || ((...a) => clearModelMetaContext(...a));
   const storageAlias = resolveStorageAlias(providerId);
 
   let listedContext = null;
@@ -78,14 +79,22 @@ export async function detectModelMeta({ providerId, modelId, deps = {} }) {
     const hit = (candidates || []).find((c) => c.id === modelId);
     if (hit) {
       listed = true;
-      listedContext = hit.contextLength || null;
+      // A name-based estimate the models route filled in is not the provider's word.
+      listedContext = hit.contextLengthEstimated ? null : (hit.contextLength || null);
       listedReasoning = typeof hit.reasoning === "boolean" ? hit.reasoning : null;
     }
   } catch { /* list unavailable: the probe still answers reasoning */ }
 
   const probeResult = await probe(`${storageAlias}/${modelId}`);
 
-  if (listedContext) await save(storageAlias, modelId, { contextWindow: listedContext, source: "provider" });
+  if (listedContext) {
+    await save(storageAlias, modelId, { contextWindow: listedContext, source: "provider" });
+  } else if (listed) {
+    // Listed, but with no context of its own: a context stored earlier as the
+    // provider's word (possibly a name guess from before guesses were flagged)
+    // is no longer confirmed. An unreadable listing proves nothing and clears nothing.
+    await clearContext(storageAlias, modelId, { source: "provider" });
+  }
   if (typeof probeResult.reasoning === "boolean") {
     await save(storageAlias, modelId, { reasoning: probeResult.reasoning, source: "tested" });
   } else if (typeof listedReasoning === "boolean") {

@@ -241,6 +241,30 @@ describe("buildImportCandidates, normalizeImportFilters, matchesIdPattern, apply
       expect(candidates[3].contextLength).toBeNull();
     });
 
+    it("reads vLLM's max_model_len and carries the estimated flag through", () => {
+      const candidates = buildImportCandidates({
+        models: [
+          { id: "m1", max_model_len: 1048576 },
+          { id: "m2", contextLength: 128000, contextLengthEstimated: true },
+        ],
+      });
+      expect(candidates[0].contextLength).toBe(1048576);
+      expect(candidates[0].contextLengthEstimated).toBe(false);
+      expect(candidates[1].contextLength).toBe(128000);
+      expect(candidates[1].contextLengthEstimated).toBe(true);
+    });
+
+    it("takes the first listed context field in order, max_model_len last, and accepts it as a string", () => {
+      const candidates = buildImportCandidates({
+        models: [
+          { id: "m1", contextLength: 4096, context_length: 8192, context_window: 16384, max_model_len: 32768 },
+          { id: "m2", context_window: 16384, max_model_len: 32768 },
+          { id: "m3", max_model_len: "1048576" },
+        ],
+      });
+      expect(candidates.map((c) => c.contextLength)).toEqual([4096, 16384, 1048576]);
+    });
+
     it("accepts a finite positive numeric string via Number(), keeps null otherwise", () => {
       const candidates = buildImportCandidates({
         models: [
