@@ -212,6 +212,18 @@ describe("listConnectionModels", () => {
 });
 
 describe("normalizedModels", () => {
+  it("drops estimated windows from chained gateways while preserving other reported facts", () => {
+    const [estimated, measured] = normalizedModels({ data: [
+      { id: "a", context_length: 200000, contextLengthEstimated: true,
+        capabilities: { contextWindow: 200000, reasoning: true } },
+      { id: "b", contextLength: 128000, contextLengthEstimated: true, max_model_len: 8192 },
+    ] });
+    expect(estimated.contextLength).toBeUndefined();
+    expect(estimated.capabilities.contextWindow).toBeUndefined();
+    expect(estimated.capabilities.reasoning).toBe(true);
+    expect(measured.contextLength).toBe(8192);
+  });
+
   it("builds a new catalog from an OpenAI-style list", () => {
     const models = normalizedModels(OPENAI_LIST(["a", "b"]), { providerId: "bai" });
     expect(models.map((m) => m.id)).toEqual(["a", "b"]);

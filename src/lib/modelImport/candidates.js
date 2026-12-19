@@ -59,7 +59,7 @@ export function importPrefixes(providerId) {
  * /api/providers/[id]/models route per connection), trying up to
  * MAX_CONNECTION_ATTEMPTS healthiest-first accounts. Throws the last error
  * when no connection answered at all.
- * @returns {Promise<{ models: Array, connectionId: string|null, source: string, warningCode?: string }>}
+ * @returns {Promise<{ models: Array, connectionId: string|null, source: string, warningCode?: string, partial?: boolean }>}
  */
 export async function fetchLiveModels(providerId, { fetchImpl = fetch } = {}) {
   const connections = await getProviderConnections({ provider: providerId });
@@ -77,6 +77,7 @@ export async function fetchLiveModels(providerId, { fetchImpl = fetch } = {}) {
   // Try a few accounts, healthiest first, before calling the provider empty.
   let lastError = null;
   let answered = false;
+  let partial = false;
   let connectionId = null;
   let models = [];
   let warningCode;
@@ -86,16 +87,18 @@ export async function fetchLiveModels(providerId, { fetchImpl = fetch } = {}) {
       body = await fetchInternalEndpoint(`${internalBaseUrl()}/api/providers/${conn.id}/models`, fetchImpl);
     } catch (error) {
       lastError = error;
+      partial = true;
       continue;
     }
     answered = true;
     connectionId = conn.id;
     models = body.models || [];
-    warningCode = models.length > 0 ? undefined : body.warningCode;
+    warningCode = body.warningCode;
     if (models.length > 0) break;
+    if (warningCode) partial = true;
   }
   if (!answered) throw lastError;
-  return { models, connectionId, source: "connection", ...(warningCode ? { warningCode } : {}) };
+  return { models, connectionId, source: "connection", ...(partial ? { partial: true } : {}), ...(warningCode ? { warningCode } : {}) };
 }
 
 export async function listImportCandidates(providerId, { fetchImpl = fetch } = {}) {
@@ -155,6 +158,14 @@ export async function listImportCandidates(providerId, { fetchImpl = fetch } = {
   const removedIds = new Set((await getRemovedModels(storageAlias)).map((r) => r.id));
 
   const candidates = buildImportCandidates({ models, existingIds, prefixes, providerId, removedIds });
+
+  // A sibling account can supply an explicit limit, but its omission after
+  // an outage cannot invalidate a previously observed provider window.
+  if (live.partial) {
+    for (const candidate of candidates) {
+      if (!candidate.contextLength || candidate.contextLengthEstimated) candidate.listingIncomplete = true;
+    }
+  }
 
   return { providerId, storageAlias, source, connectionId, candidates, ...(warningCode ? { warningCode } : {}) };
 }

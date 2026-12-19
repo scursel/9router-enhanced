@@ -284,13 +284,18 @@ export async function resolveKiroModels(credentials, options = {}) {
     const upstreamId = m.modelId || m.id;
     if (!upstreamId) continue;
     const display = formatDisplayName(m.modelName, upstreamId, m.rateMultiplier);
-    const ctx = Number(m?.tokenLimits?.maxInputTokens) || 200_000;
+    // The display default must never be persisted as a measurement.
+    const rawLimit = m?.tokenLimits?.maxInputTokens;
+    const reportedCtx = typeof rawLimit === "string" ? Number(rawLimit) : rawLimit;
+    const hasReportedCtx = Number.isSafeInteger(reportedCtx) && reportedCtx > 0;
+    const ctx = hasReportedCtx ? reportedCtx : 200_000;
     for (const v of buildVariants(upstreamId, display)) {
       expanded.push({
         ...v,
         // Carry over context window + raw upstream metadata so the caller
         // (e.g. the dashboard models endpoint) can render it.
         contextLength: ctx,
+        ...(hasReportedCtx ? {} : { contextLengthEstimated: true }),
         rateMultiplier: Number.isFinite(Number(m.rateMultiplier)) ? Number(m.rateMultiplier) : 1.0,
         upstreamModelId: upstreamId,
         description: m.description || ""

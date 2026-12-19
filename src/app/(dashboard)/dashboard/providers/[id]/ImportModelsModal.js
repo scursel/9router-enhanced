@@ -10,6 +10,7 @@ import { cn } from "@/shared/utils/cn";
 import {
   applyImportFilters,
   normalizeImportFilters,
+  toImportRequestModel,
   DEFAULT_IMPORT_FILTERS,
   IMPORT_TIERS,
   IMPORT_KINDS,
@@ -226,7 +227,7 @@ export default function ImportModelsModal({ isOpen, onClose, providerId, onImpor
   const handleImport = async () => {
     const modelsToImport = candidates
       .filter((c) => selected.has(c.id))
-      .map((c) => ({ id: c.id, kind: c.kind, name: c.name, contextLength: c.contextLength, reasoning: c.reasoning }));
+      .map(toImportRequestModel);
     if (modelsToImport.length === 0) return;
 
     // Persist or clear the daily auto-import rule alongside the import

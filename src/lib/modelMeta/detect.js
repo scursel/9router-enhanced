@@ -2,7 +2,7 @@
 // provider's own /models list and finds out whether the model reasons with one
 // small real request that asks for reasoning. Results are stored as measured
 // facts (modelMetaRepo) and override the name-based estimates.
-import { setModelMeta, clearModelMetaContext } from "@/lib/db/index.js";
+import { getModelMetaFor, setModelMeta, clearModelMetaContext } from "@/lib/db/index.js";
 import { listImportCandidates, resolveStorageAlias } from "@/lib/modelImport/candidates.js";
 import { internalBaseUrl, getInternalHeaders } from "@/lib/modelImport/internal.js";
 
@@ -67,33 +67,43 @@ export async function probeReasoning(model, { fetchImpl = fetch, baseUrl = inter
 export async function detectModelMeta({ providerId, modelId, deps = {} }) {
   const list = deps.listImportCandidates || listImportCandidates;
   const probe = deps.probeReasoning || probeReasoning;
-  const save = deps.setModelMeta || ((...a) => setModelMeta(...a));
-  const clearContext = deps.clearModelMetaContext || ((...a) => clearModelMetaContext(...a));
+  const getMeta = deps.getModelMetaFor || getModelMetaFor;
+  const save = deps.setModelMeta || setModelMeta;
+  const clearContext = deps.clearModelMetaContext || clearModelMetaContext;
   const storageAlias = resolveStorageAlias(providerId);
+  const contextBefore = await getMeta(storageAlias, modelId);
 
   let listedContext = null;
   let listedReasoning = null;
   let listed = false;
+  let confirmedListing = false;
   try {
-    const { candidates } = await list(providerId);
+    const { candidates, source, warningCode } = await list(providerId);
     const hit = (candidates || []).find((c) => c.id === modelId);
     if (hit) {
       listed = true;
-      // A name-based estimate the models route filled in is not the provider's word.
-      listedContext = hit.contextLengthEstimated ? null : (hit.contextLength || null);
-      listedReasoning = typeof hit.reasoning === "boolean" ? hit.reasoning : null;
+      confirmedListing = source === "connection" && !warningCode && !hit.listingIncomplete;
+      if (confirmedListing) {
+        // The models route can fill in a name-based estimate for display.
+        listedContext = hit.contextLengthEstimated ? null : (hit.contextLength || null);
+        listedReasoning = typeof hit.reasoning === "boolean" ? hit.reasoning : null;
+      }
     }
   } catch { /* list unavailable: the probe still answers reasoning */ }
 
   const probeResult = await probe(`${storageAlias}/${modelId}`);
 
-  if (listedContext) {
-    await save(storageAlias, modelId, { contextWindow: listedContext, source: "provider" });
-  } else if (listed) {
+  let confirmedContext = null;
+  if (listedContext && contextBefore?.contextSource !== "tested") {
+    const stored = await save(storageAlias, modelId, { contextWindow: listedContext, source: "provider" }, { contextBefore });
+    if (stored?.contextWindow === listedContext && stored.contextSource === "provider") {
+      confirmedContext = listedContext;
+    }
+  } else if (confirmedListing && !listedContext) {
     // Listed, but with no context of its own: a context stored earlier as the
     // provider's word (possibly a name guess from before guesses were flagged)
     // is no longer confirmed. An unreadable listing proves nothing and clears nothing.
-    await clearContext(storageAlias, modelId, { source: "provider" });
+    await clearContext(storageAlias, modelId, { source: "provider", contextBefore });
   }
   if (typeof probeResult.reasoning === "boolean") {
     await save(storageAlias, modelId, { reasoning: probeResult.reasoning, source: "tested" });
@@ -103,8 +113,8 @@ export async function detectModelMeta({ providerId, modelId, deps = {} }) {
 
   const reasoning = typeof probeResult.reasoning === "boolean" ? probeResult.reasoning : listedReasoning;
   return {
-    contextWindow: listedContext,
-    contextSource: listedContext ? "provider" : null,
+    contextWindow: confirmedContext,
+    contextSource: confirmedContext ? "provider" : null,
     reasoning,
     reasoningSource: typeof probeResult.reasoning === "boolean" ? "tested" : (typeof listedReasoning === "boolean" ? "provider" : null),
     listed,

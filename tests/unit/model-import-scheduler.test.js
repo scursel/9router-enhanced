@@ -515,7 +515,9 @@ describe("startAutoModelImport / stopAutoModelImport", () => {
   let runAllHealthSweepsMock;
 
   beforeEach(() => {
-    vi.useFakeTimers();
+    // The health sweep uses the real daily clock check. Exercise it after
+    // the configured 04:00 start even when CI runs before dawn.
+    vi.useFakeTimers({ now: new Date(2026, 0, 1, 5, 0) });
     getSettingsMock = vi.fn(async () => ({
       autoModelImport: { enabled: true, hour: 4, lastRunAt: null, lastResult: null },
     }));
@@ -620,6 +622,22 @@ describe("startAutoModelImport / stopAutoModelImport", () => {
     mod.startAutoModelImport({ tickMs: 60_000, startupDelayMs: 500 });
     await vi.advanceTimersByTimeAsync(500);
     expect(order).toEqual(["import", "health"]);
+    mod.stopAutoModelImport();
+  });
+
+  it("waits for the configured hour before the daily health sweep", async () => {
+    vi.setSystemTime(new Date(2026, 0, 1, 3, 59));
+    isAutoImportDueMock.mockReturnValue(false);
+    getSettingsMock.mockResolvedValue({
+      autoModelImport: { enabled: false, hour: 4 },
+      autoModelHealth: { enabled: true, lastRunAt: null },
+    });
+    const mod = await fresh();
+    mod.startAutoModelImport({ tickMs: 60_000, startupDelayMs: 500 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(runAllHealthSweepsMock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(runAllHealthSweepsMock).toHaveBeenCalledTimes(1);
     mod.stopAutoModelImport();
   });
 

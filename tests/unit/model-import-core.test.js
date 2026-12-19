@@ -208,7 +208,29 @@ describe("listImportCandidates", () => {
     expect(calls).toEqual(["conn-empty", "conn-good"]);
     expect(result.connectionId).toBe("conn-good");
     expect(result.candidates.map((c) => c.id)).toEqual(["model-a"]);
+    expect(result.candidates[0].listingIncomplete).toBe(true);
     expect(result.warningCode).toBeUndefined();
+  });
+
+  it.each(["minimax", "qoder"])("keeps %s fallback candidates available along with their discovery warning", async (providerId) => {
+    fakes.getProviderConnections.mockResolvedValue([{ id: "offline", isActive: true }]);
+    const fetchImpl = async () => Response.json({
+      models: [{ id: "fallback-model" }],
+      warningCode: "discovery_http_error",
+    });
+    const result = await listImportCandidates(providerId, { fetchImpl });
+    expect(result.source).toBe("connection");
+    expect(result.warningCode).toBe("discovery_http_error");
+    expect(result.candidates.map((candidate) => candidate.id)).toEqual(["fallback-model"]);
+  });
+
+  it("keeps the static rows in a mixed catalog identifiable", async () => {
+    fakes.getProviderConnections.mockResolvedValue([{ id: "partial", isActive: true }]);
+    const fetchImpl = async () => Response.json({
+      models: [{ id: "listed" }, { id: "static", listingIncomplete: true }],
+    });
+    const result = await listImportCandidates("minimax", { fetchImpl });
+    expect(result.candidates).toMatchObject([{ id: "listed" }, { id: "static", listingIncomplete: true }]);
   });
 
   it("stops after MAX_CONNECTION_ATTEMPTS accounts and reports the last warning", async () => {
@@ -234,9 +256,13 @@ describe("listImportCandidates", () => {
     ]);
     const okSecond = vi.fn(async (url) => String(url).includes("conn-1")
       ? { ok: false, status: 401, json: async () => ({ error: "expired" }) }
-      : { ok: true, status: 200, json: async () => ({ models: [{ id: "model-b" }] }) });
+      : { ok: true, status: 200, json: async () => ({ models: [{ id: "model-b" }, { id: "model-c", max_model_len: 8192 }] }) });
     const result = await listImportCandidates("openrouter", { fetchImpl: okSecond });
     expect(result.connectionId).toBe("conn-2");
+    expect(result.candidates.find((c) => c.id === "model-b")?.listingIncomplete).toBe(true);
+    const confirmed = result.candidates.find((c) => c.id === "model-c");
+    expect(confirmed.contextLength).toBe(8192);
+    expect(confirmed.listingIncomplete).toBeUndefined();
 
     const allFail = vi.fn(async () => ({ ok: false, status: 401, json: async () => ({ error: "expired" }) }));
     await expect(listImportCandidates("openrouter", { fetchImpl: allFail })).rejects.toThrow("expired");

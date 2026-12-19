@@ -10,7 +10,7 @@ import { LEASE_TTL_MS } from "@/lib/modelHealth/constants.js";
 import { requireDashboardAdmin } from "@/lib/auth/requireDashboardAdmin.js";
 import { runImport } from "@/lib/modelImport/runImport.js";
 import { getImportRule } from "@/lib/modelImport/rules.js";
-import { IMPORT_KINDS } from "@/shared/utils/importProviderModels.js";
+import { toImportRequestModel } from "@/shared/utils/importProviderModels.js";
 import { isKnownProvider } from "@/app/api/models/import/isKnownProvider.js";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 
@@ -29,11 +29,15 @@ function normalizeModels(models) {
     const id = model.id;
     if (typeof id !== "string" || id.trim() === "") return null;
 
-    const kind = IMPORT_KINDS.includes(model.kind) ? model.kind : "llm";
-    const name = typeof model.name === "string" && model.name.trim() ? model.name : id;
-    const contextLength = Number.isInteger(model.contextLength) && model.contextLength > 0 ? model.contextLength : null;
-    const reasoning = typeof model.reasoning === "boolean" ? model.reasoning : null;
-    out.push({ id, kind, name, contextLength, reasoning });
+    const item = toImportRequestModel(model);
+    // Old open picker tabs submitted the full display row without its
+    // provenance flag. Keep the selection, but never promote its number.
+    // Direct API clients may still supply just { id, contextLength }.
+    if (item.contextLengthEstimated == null && model.kind && model.name && "reasoning" in model) {
+      item.contextLength = null;
+    }
+    if (item.contextLengthEstimated === false) delete item.contextLengthEstimated;
+    out.push(item);
   }
   return out;
 }

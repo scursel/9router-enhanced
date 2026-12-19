@@ -63,6 +63,7 @@ describe("MiniMax live discovery", () => {
     const ids = result.models.map(({ id }) => id);
     expect(ids).toEqual(expect.arrayContaining(["MiniMax-A", "MiniMax-C"]));
     expect(ids).not.toContain("MiniMax-B");
+    expect(result.reportedModels.map(({ id }) => id)).toEqual(["MiniMax-C"]);
   });
 
   it("publishes live IDs in both route lists and honors the explicit gateway model selection", async () => {
@@ -84,5 +85,50 @@ describe("MiniMax live discovery", () => {
     vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
     const gateway = await buildModelsList(["llm"]);
     expect(gateway.some(({ id }) => id === "minimax/MiniMax-M3.1-Flash")).toBe(true);
+    const req = new Request("http://localhost/api/providers/offline/models");
+    const reply = await getDashboardModels(req, { params: Promise.resolve({ id: "offline" }) });
+    expect(await reply.json()).toMatchObject({
+      warningCode: "discovery_http_error",
+      models: expect.arrayContaining([expect.objectContaining({ id: "MiniMax-M4" })]),
+    });
+  });
+
+  it("publishes the available context when one protocol fails and marks uncertain windows", async () => {
+    db.connection = connection("context");
+    vi.stubGlobal("fetch", async (url) => url === OPENAI
+      ? new Response(null, { status: 503 })
+      : Response.json({ data: [{ id: "MiniMax-Listed", context_length: 262144 }, { id: "MiniMax-Without-Context" }] }));
+    const req = new Request("http://localhost/api/providers/context/models");
+    const reply = await getDashboardModels(req, { params: Promise.resolve({ id: "context" }) });
+    const { models, warningCode } = await reply.json();
+    expect(warningCode).toBeUndefined();
+    expect(models.find(({ id }) => id === "MiniMax-Listed")).toMatchObject({ contextLength: 262144 });
+    expect(models.find(({ id }) => id === "MiniMax-Listed").contextLengthEstimated).toBeUndefined();
+    expect(models.find(({ id }) => id === "MiniMax-Without-Context")).toMatchObject({
+      contextLengthEstimated: true, listingIncomplete: true,
+    });
+    expect(models.find(({ id }) => id === "MiniMax-M4")).toMatchObject({
+      contextLengthEstimated: true, listingIncomplete: true,
+    });
+  });
+
+  it("prefers the declared protocol and marks partial or cached observations as incomplete", async () => {
+    db.connection = connection("protocol-choice");
+    const fetchImpl = vi.fn(async (url) => Response.json({
+      has_more: url === ANTHROPIC,
+      data: [{ id: "MiniMax-M4", context_length: url === ANTHROPIC ? 8192 : 1048576 }, { id: "unmeasured" }],
+    }));
+    vi.stubGlobal("fetch", fetchImpl);
+    const getRows = async () => {
+      const req = new Request("http://localhost/api/providers/protocol-choice/models");
+      const reply = await getDashboardModels(req, { params: Promise.resolve({ id: db.connection.id }) });
+      return (await reply.json()).models;
+    };
+    const first = await getRows();
+    expect(first.find((m) => m.id === "MiniMax-M4")?.contextLength).toBe(8192);
+    expect(first.find((m) => m.id === "unmeasured")?.listingIncomplete).toBe(true);
+    const cached = await getRows();
+    expect(cached.find((m) => m.id === "MiniMax-M4")?.listingIncomplete).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 });

@@ -1,3 +1,11 @@
+# v0.6.3-enhanced.7 (2026-12-19)
+
+- **Detect** preserva as medições quando uma conta falha, a consulta retorna dados parciais ou outra operação confirma a janela durante o teste. O contexto e a capacidade de raciocínio têm datas de verificação independentes.
+- **Importação e sincronização** separam as estimativas de exibição dos limites informados pelo provedor, inclusive em roteadores encadeados, no Kiro e no Qoder.
+- **MiniMax** usa a API do protocolo configurado para resolver divergências de contexto. Uma resposta em cache não substitui uma medição mais recente.
+- **Modelos selecionados e combos** usam a janela da conta correspondente, mesmo quando várias variantes apontam para o mesmo modelo. A seleção continua valendo se todos os modelos escolhidos estiverem indisponíveis.
+- **Proxy** do painel, da sincronização e de `/v1/models` segue a política da conexão. Quando o proxy obrigatório fica indisponível, a descoberta não tenta uma conexão direta.
+
 # v0.6.3-enhanced.6 (2026-12-18)
 
 - **Catálogo models.dev alcança o provider Muse**: o provider local da Meta Model API é `muse`, mas o models.dev arquiva os mesmos modelos (`muse-ember-1.1`, `muse-spark-*`, …) sob o id upstream `meta`. Sem o alias `muse → meta` em `PROVIDER_ALIASES`, a sincronização diária do catálogo não trazia limites nem modalidades para nenhum modelo Muse: um modelo sem entrada manual ficava no piso `DEFAULT_CAPABILITIES` (200k / 64k, sem reasoning/vision) e o botão "Detect" gravava esse chute de 200k como fato `"provider"` em `modelMeta`. O schema do catálogo sobe para v4 (`CATALOG_VERSION`), para que a primeira sincronização depois do deploy refaça o arquivo mesmo que o models.dev devolva 304 (o etag não mudou, mas o mapeamento sim); sem esse bump o alias só teria efeito quando o upstream republicasse o catálogo. O arquivo antigo é substituído na primeira sincronização; não há migração a fazer à mão.

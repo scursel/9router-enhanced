@@ -79,7 +79,7 @@ export async function runImport({
   const importModel = async (model, kindOverride) => {
     // Only the provider's own listed context is a "provider" fact; a name-based
     // estimate the models route filled in is left for the capability tables.
-    const listedContext = model.contextLengthEstimated ? null : model.contextLength;
+    const listedContext = model.contextLengthEstimated || model.listingIncomplete ? null : model.contextLength;
     // Lease ownership is re-checked (and renewed) immediately before the
     // write: a workflow that lost its lease mid-batch must not keep writing.
     if (beforeWrite) {

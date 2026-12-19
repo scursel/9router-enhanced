@@ -169,7 +169,7 @@ export function assertPublicUrl(rawUrl) {
 // domain that merely *resolves* to a private/loopback/metadata address (wildcard-DNS
 // services like nip.io/sslip.io, or an attacker-controlled domain with an A record
 // pointed at 127.0.0.1) is rejected too, not just IPs typed directly into the URL.
-export async function assertPublicUrlResolved(rawUrl) {
+export async function assertPublicUrlResolved(rawUrl, { requireDns = false } = {}) {
   const parsed = new URL(rawUrl);
   const host = normalizeHost(parsed.hostname);
   if (isBlockedHost(host)) throw new Error("Blocked URL: internal host");
@@ -183,10 +183,14 @@ export async function assertPublicUrlResolved(rawUrl) {
   try {
     addresses = await dns.promises.lookup(host, { all: true, verbatim: true });
   } catch {
+    // A strict proxy may resolve a name differently. Require a local
+    // decision before sending a redirect to an untrusted origin.
+    if (requireDns) throw new Error("Blocked URL: hostname resolution inconclusive");
     // Resolution failure isn't an SSRF signal by itself — let the subsequent
     // fetch() fail with its own (clearer) network error.
     return;
   }
+  if (requireDns && !addresses.length) throw new Error("Blocked URL: hostname resolution inconclusive");
   for (const { address, family } of addresses) {
     if (family === 4 ? isBlockedIpv4(address) : isBlockedIpv6Groups(parseIPv6ToGroups(address) || [])) {
       throw new Error("Blocked URL: hostname resolves to an internal host");
@@ -304,25 +308,32 @@ function isCrossOrigin(a, b) {
 // trustedOrigins exempts deployment-configured endpoints (which may be internal)
 // from the public-only rule; every other hop — including a redirect out of a
 // trusted origin — still goes through the full guard.
-export async function fetchPublic(url, init = {}, { maxRedirects = 5, trustedOrigins = [] } = {}) {
-  const assertAllowed = async (target) => {
-    if (!isTrustedOrigin(target, trustedOrigins)) await assertPublicUrlResolved(target);
+export async function fetchPublic(url, init = {}, {
+  maxRedirects = 5,
+  trustedOrigins = [],
+  fetchImpl = fetch,
+  conclusiveDnsOnCrossOriginRedirect = false,
+} = {}) {
+  const assertAllowed = async (target, requireDns = false) => {
+    if (isTrustedOrigin(target, trustedOrigins)) return;
+    await assertPublicUrlResolved(target, { requireDns });
   };
   await assertAllowed(url);
   let currentUrl = url;
   let currentInit = { ...init };
   for (let hop = 0; ; hop++) {
-    const res = await fetch(currentUrl, { ...currentInit, redirect: "manual" });
+    const res = await fetchImpl(currentUrl, { ...currentInit, redirect: "manual" });
     const isRedirect = res.status >= 300 && res.status < 400;
     const location = isRedirect ? res.headers.get("location") : null;
     if (!location) return res;
     if (hop >= maxRedirects) throw new Error("Blocked URL: too many redirects");
     const next = new URL(location, currentUrl);
-    await assertAllowed(next.toString());
+    const crossOrigin = isCrossOrigin(currentUrl, next.toString());
+    await assertAllowed(next.toString(), conclusiveDnsOnCrossOriginRedirect && crossOrigin);
     const method = String(currentInit.method || "GET").toUpperCase();
     const becomesGet =
       res.status === 303 ? method !== "HEAD" : (res.status === 301 || res.status === 302) && method === "POST";
-    if (isCrossOrigin(currentUrl, next.toString())) {
+    if (crossOrigin) {
       next.username = "";
       next.password = "";
       currentInit = { ...currentInit, headers: filterHeaders(currentInit.headers, isCredentialHeader) };

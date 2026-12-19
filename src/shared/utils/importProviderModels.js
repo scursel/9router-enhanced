@@ -19,6 +19,20 @@ export const DEFAULT_IMPORT_FILTERS = {
   exclude: "",
 };
 
+// Used both when the picker submits a selection and when the API accepts it.
+// Never persist the picker's display estimate as a provider measurement.
+export function toImportRequestModel({ id, kind, name, contextLength, contextLengthEstimated, listingIncomplete, reasoning }) {
+  const estimated = contextLengthEstimated === true || listingIncomplete === true;
+  return {
+    id,
+    kind: IMPORT_KINDS.includes(kind) ? kind : "llm",
+    name: typeof name === "string" && name.trim() ? name : id,
+    contextLength: !estimated && Number.isInteger(contextLength) && contextLength > 0 ? contextLength : null,
+    ...(estimated || contextLengthEstimated === false ? { contextLengthEstimated: estimated } : {}),
+    reasoning: typeof reasoning === "boolean" ? reasoning : null,
+  };
+}
+
 export function stripProviderPrefix(modelId, prefixes = []) {
   const id = String(modelId || "").trim();
   if (!id) return "";
@@ -65,7 +79,16 @@ export function detectReasoning(model) {
  * @returns {number|null}
  */
 export function readListedContextLength(model) {
-  for (const field of [model?.contextLength, model?.context_length, model?.context_window, model?.max_model_len]) {
+  // Both display spellings can contain the same estimate on a chained router.
+  // Independent server limits (e.g. vLLM) still count as evidence.
+  const fields = model?.contextLengthEstimated === true
+    ? [model?.context_window, model?.max_model_len]
+    : [model?.contextLength, model?.context_length, model?.context_window, model?.max_model_len];
+  return firstContextLength(fields);
+}
+
+function firstContextLength(fields) {
+  for (const field of fields) {
     if (typeof field !== "number" && typeof field !== "string") continue;
     const num = Number(field);
     if (Number.isFinite(num) && num > 0) return num;
@@ -100,10 +123,13 @@ export function buildImportCandidates({
       tier = classifyTier({ ...model, id }, { providerId }).tier;
     }
 
-    const contextLength = readListedContextLength(model);
+    const reported = readListedContextLength(model);
     // The provider models route fills contextLength from the name-based guess
     // when the listing omits it and flags it; consumers that store facts skip it.
-    const contextLengthEstimated = model?.contextLengthEstimated === true;
+    const contextLengthEstimated = reported == null && model?.contextLengthEstimated === true;
+    const contextLength = contextLengthEstimated
+      ? firstContextLength([model.contextLength, model.context_length])
+      : reported;
 
     // Extract pricing
     let pricing = null;
@@ -132,6 +158,7 @@ export function buildImportCandidates({
       tier,
       contextLength,
       contextLengthEstimated,
+      ...(model?.listingIncomplete === true ? { listingIncomplete: true } : {}),
       reasoning: detectReasoning(model),
       pricing,
       alreadyImported,
@@ -321,6 +348,7 @@ export function connectionCanSyncCatalog({
 // OpenAI-compatible listings can declare reasoning and limits outside capabilities.
 export function readListedCapabilities(row) {
   const caps = row?.capabilities && typeof row.capabilities === "object" ? { ...row.capabilities } : {};
+  if (row?.contextLengthEstimated === true) delete caps.contextWindow;
   const levels = row?.supported_reasoning_efforts ?? row?.thinking_levels;
   if (Array.isArray(levels)) {
     const supported = [...new Set(levels.filter((level) => typeof level === "string" && level.trim()))];

@@ -1,3 +1,4 @@
+import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS, getModelKind } from "@/shared/constants/models";
 import {
   ALIAS_TO_ID,
@@ -23,13 +24,12 @@ import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
-import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
-import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
-import { aggregateComboCapabilities, capabilitiesFromServiceKind, resolveComboOutputPolicy, getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
+import { buildDiscoveryProxyPolicy, createDiscoveryFetchImpl, fetchDiscoveryPublic } from "@/lib/network/discoveryTransport.js";
+import { aggregateComboCapabilities, capabilitiesFromServiceKind, resolveComboOutputPolicy, getCapabilitiesForModel, lookupModelCapabilities } from "open-sse/providers/capabilities.js";
 import { getCatalogCost, getCatalogLifecycle } from "open-sse/providers/catalogOverride.js";
 import { makeComboMemberResolver } from "@/shared/utils/comboMemberResolver";
 import { LIVE_CATALOG_PROVIDERS, readListedCapabilities, readListedContextLength } from "@/shared/utils/importProviderModels";
-import { fetchPublic } from "@/shared/utils/ssrfGuard.js";
+import { modelsUrlFromBase } from "@/lib/modelSync/connectionCatalog.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 
@@ -79,19 +79,12 @@ const LIVE_TIER_PROVIDERS = new Set(["qoder", "qoder-cn"]);
 
 const LIVE_MODEL_RESOLVERS = {
   minimax: async (conn) => {
-    const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
-    const policy = {
-      connectionProxyEnabled: proxy.connectionProxyEnabled === true,
-      connectionProxyUrl: proxy.connectionProxyUrl || "",
-      connectionNoProxy: proxy.connectionNoProxy || "",
-      vercelRelayUrl: proxy.vercelRelayUrl || "",
-      strictProxy: proxy.strictProxy === true,
-    };
-    const isolated = policy.connectionProxyEnabled || policy.connectionProxyUrl
-      || policy.vercelRelayUrl || policy.strictProxy;
-    return isolated
-      ? resolveMiniMaxModels(conn, proxyAwareFetch, policy)
-      : resolveMiniMaxModels(conn);
+    const { policy, egressBlocked } = await buildDiscoveryProxyPolicy(conn.providerSpecificData || {});
+    if (egressBlocked) return null;
+    const routed = createDiscoveryFetchImpl(policy);
+    return routed === fetch
+      ? resolveMiniMaxModels(conn)
+      : resolveMiniMaxModels(conn, routed, policy);
   },
   opencode: async (conn) => {
     try {
@@ -296,7 +289,7 @@ function originOf(url) {
   try { return new URL(url).origin; } catch { return null; }
 }
 
-async function fetchCompatibleModels(connection) {
+async function fetchCompatibleModels(connection, signal) {
   if (!connection?.apiKey) return [];
 
   const baseUrl = typeof connection?.providerSpecificData?.baseUrl === "string"
@@ -305,7 +298,7 @@ async function fetchCompatibleModels(connection) {
 
   if (!baseUrl) return [];
 
-  let url = `${baseUrl}/models`;
+  const url = modelsUrlFromBase(baseUrl);
   const headers = {
     "Content-Type": "application/json",
   };
@@ -313,11 +306,6 @@ async function fetchCompatibleModels(connection) {
   if (isOpenAICompatibleProvider(connection.provider)) {
     headers.Authorization = `Bearer ${connection.apiKey}`;
   } else if (isAnthropicCompatibleProvider(connection.provider)) {
-    if (url.endsWith("/messages/models")) {
-      url = url.slice(0, -9);
-    } else if (url.endsWith("/messages")) {
-      url = `${url.slice(0, -9)}/models`;
-    }
     headers["x-api-key"] = connection.apiKey;
     headers["anthropic-version"] = "2023-06-01";
     headers.Authorization = `Bearer ${connection.apiKey}`;
@@ -326,19 +314,18 @@ async function fetchCompatibleModels(connection) {
   }
 
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
     // The base URL is user-configured: trust its own origin (local nodes keep
     // working) but re-check every redirect hop, so a node cannot bounce this
     // fetch to cloud metadata or another internal host.
-    const response = await fetchPublic(url, {
+    const response = await fetchDiscoveryPublic(url, {
       method: "GET",
       headers: { ...headers, [INTERNAL_MODELS_FETCH_HEADER]: "1" },
       cache: "no-store",
-      signal: controller.signal,
-    }, { trustedOrigins: [originOf(url)].filter(Boolean) });
-    clearTimeout(timeoutId);
-
+      signal,
+    }, {
+      trustedOrigins: [originOf(url)].filter(Boolean),
+      providerSpecificData: connection.providerSpecificData,
+    });
     if (!response.ok) return [];
 
     const data = await response.json();
@@ -346,14 +333,36 @@ async function fetchCompatibleModels(connection) {
     return Array.isArray(rows) ? rows : [];
   } catch (error) {
     // A node that is down stays quiet (this runs on every /v1/models call).
-    // A guard refusal is a config problem the user has to see: the node's
-    // models vanish from the listing, so say why with a fixed code — never the
-    // upstream text or the redirect target.
+    // Report a guard refusal with a fixed code. The upstream text and redirect
+    // target can contain sensitive data.
     if (/^Blocked URL/.test(String(error?.message || ""))) {
       console.log(`[v1/models] live listing refused for ${connection.provider} (discovery_blocked_url)`);
     }
     return [];
   }
+}
+
+// Keep a listing per account: the same upstream ID can have different limits
+// on two nodes. Set insertion order reserves the first slot for a combo.
+async function readCompatibleListings(accounts, stripPrefix) {
+  const listings = new Map();
+  const queue = accounts.values();
+  const signal = AbortSignal.timeout(5000);
+  async function consume() {
+    while (!signal.aborted) {
+      const { value: account, done } = queue.next();
+      if (done) return;
+      const rows = await fetchCompatibleModels(account, signal);
+      const byId = new Map();
+      for (const row of rows) {
+        const rawId = row?.id || row?.name || row?.model;
+        if (typeof rawId === "string" && rawId.trim()) byId.set(stripPrefix(rawId.trim()), row);
+      }
+      listings.set(account, byId);
+    }
+  }
+  await Promise.all([consume(), consume()]);
+  return listings;
 }
 
 // Provider matches kindFilter when its serviceKinds intersect the requested kinds.
@@ -481,11 +490,6 @@ export async function buildModelsList(kindFilter, options = {}) {
   } catch (error) {
     console.log("Could not fetch measured model metadata:", error.message);
   }
-  const resolveComboCaps = (_member, { provider, model }, defaults) => {
-    const measured = providerMetadata.get(provider)?.(model);
-    const caps = { ...defaults, ...measured };
-    return { ...measured, thinkingLevels: getThinkingLevels(provider, model, caps) };
-  };
 
   if (connections.length === 0) {
     // DB unavailable -> return static models, filtered by per-model kind
@@ -587,7 +591,7 @@ export async function buildModelsList(kindFilter, options = {}) {
             unavailable.delete(id);
           }
         }
-        return { enabled, available, unavailable, hasCatalog: catalogModels.length > 0 };
+        return { account: c, enabled, available, unavailable, hasCatalog: catalogModels.length > 0 };
       });
       // Live account evidence for the models.dev lifecycle (T-D): every id at
       // least one account's synced catalogue still lists (anything but
@@ -710,86 +714,153 @@ export async function buildModelsList(kindFilter, options = {}) {
       }
       const hasSyncedModels = syncedModels.length > 0;
 
-      // Compatible nodes used by a combo can lack a sync catalog (e.g. a
-      // local server). Reuse direct discovery for metadata in visible scope.
-      const listedById = new Map();
-      if (isCompatibleProvider && !skipDynamicFetch && (
-        (includeCatalog && rawModelIds.length === 0)
-        || (!hasSyncedModels && comboProviders.has(providerId))
-      )) {
-        const listed = await fetchCompatibleModels(conn);
-        for (const row of listed) {
-          const id = row?.id || row?.name || row?.model;
-          if (typeof id === "string" && id.trim()) listedById.set(stripProviderPrefix(id.trim()), row);
+      const modelOwnerAccount = new Map();
+      if (isCompatibleProvider && hasExplicitEnabledModels) {
+        // Decide ownership independently of whether a model still needs a live
+        // lookup. An unrelated account can list it incidentally during a combo.
+        for (const { account, enabled, unavailable } of accountViews) {
+          for (const rawId of enabled) {
+            const id = stripProviderPrefix(rawId);
+            if (!id || unavailable.has(id)) continue;
+            const prior = modelOwnerAccount.get(id);
+            if (!prior?.apiKey || !prior.providerSpecificData?.baseUrl) modelOwnerAccount.set(id, account);
+          }
         }
-        if (includeCatalog && rawModelIds.length === 0) {
-          rawModelIds = [...listedById.keys()];
-          addLiveEvidence(rawModelIds);
-        }
-      }
-
-      const syncedById = new Map();
-      for (const account of providerConnections) {
-        const rows = account.modelCatalog?.models;
-        if (!Array.isArray(rows)) continue;
-        for (const row of rows) {
-          if (typeof row?.id !== "string" || row.availability === "unavailable") continue;
-          const id = stripProviderPrefix(row.id);
-          const timestamp = Date.parse(account.modelCatalog.lastSuccessAt) || 0;
-          if (!syncedById.has(id) || timestamp > syncedById.get(id).timestamp) {
-            syncedById.set(id, { row, timestamp });
+        for (const { account, enabled, available } of accountViews) {
+          if (enabled.length) continue;
+          for (const id of available) {
+            if (!modelOwnerAccount.has(id)) modelOwnerAccount.set(id, account);
           }
         }
       }
 
+      const syncedByAccount = new Map();
+      const latestSynced = new Map();
+      for (const account of providerConnections) {
+        const rows = account.modelCatalog?.models;
+        if (!Array.isArray(rows)) continue;
+        const byId = new Map();
+        const timestamp = Date.parse(account.modelCatalog.lastSuccessAt) || 0;
+        for (const row of rows) {
+          if (typeof row?.id !== "string" || row.availability === "unavailable") continue;
+          const id = stripProviderPrefix(row.id);
+          const entry = { row, timestamp };
+          byId.set(id, entry);
+          if (!latestSynced.has(id) || timestamp > latestSynced.get(id).timestamp) latestSynced.set(id, entry);
+        }
+        syncedByAccount.set(account, byId);
+      }
+      let liveByAccount = new Map();
+      let fullListingAccount = null;
+      const aliases = new Set([outputAlias, staticAlias, getProviderAlias(providerId), providerId]);
       const customById = new Map(customModels
         .filter((model) => model?.id && (!model.type || model.type === "llm" || model.type === "imageToText")
           && [providerId, staticAlias, outputAlias].includes(model.providerAlias))
         .map((model) => [model.id, model]));
+      // Provider-wide metadata cannot identify which account supplied the
+      // window when multiple selected variants share one upstream ID.
+      const upstreamFor = (id) => {
+        const raw = customById.get(id)?.upstreamModelId;
+        return typeof raw === "string" && raw.trim() ? stripProviderPrefix(raw.trim()) : id;
+      };
+      const upstreamOwners = new Map();
+      for (const [id, account] of modelOwnerAccount) {
+        const upstreamId = upstreamFor(id);
+        if (!upstreamOwners.has(upstreamId)) upstreamOwners.set(upstreamId, new Set());
+        upstreamOwners.get(upstreamId).add(account);
+      }
       const readMetadata = (modelId) => {
         const custom = customById.get(modelId);
-        const upstreamId = custom?.upstreamModelId || modelId;
+        const upstreamId = upstreamFor(modelId);
+        const owner = modelOwnerAccount.get(modelId) ?? modelOwnerAccount.get(upstreamId);
         const facts = { ...custom?.caps };
         const measurements = [];
-        // Apply upstream facts to custom variants, then take the latest
-        // persisted measurement for each field. A current listing wins.
-        for (const id of new Set([modelId, upstreamId])) {
-          for (const alias of new Set([outputAlias, staticAlias, getProviderAlias(providerId), providerId])) {
+        const shared = upstreamOwners.get(upstreamId)?.size > 1;
+        const lookupIds = shared || upstreamId === modelId ? [modelId] : [upstreamId, modelId];
+        for (const id of lookupIds) {
+          for (const alias of aliases) {
             const meta = modelMeta[`${alias}|${id}`];
             if (!meta) continue;
-            measurements.push({
-              timestamp: Date.parse(meta.checkedAt) || 0,
-              caps: { contextWindow: meta.contextWindow, reasoning: meta.reasoning },
-            });
+            if (meta.contextWindow != null) {
+              measurements.push({
+                timestamp: Date.parse(meta.contextCheckedAt ?? meta.checkedAt) || 0,
+                caps: { contextWindow: meta.contextWindow },
+              });
+            }
+            if (typeof meta.reasoning === "boolean") {
+              measurements.push({
+                timestamp: Date.parse(meta.reasoningCheckedAt ?? meta.checkedAt) || 0,
+                caps: { reasoning: meta.reasoning },
+                tested: meta.reasoningSource === "tested",
+              });
+            }
           }
         }
-        const synced = syncedById.get(upstreamId) || syncedById.get(modelId);
-        if (synced) measurements.push({
-          timestamp: synced.timestamp,
-          caps: { ...synced.row.capabilities, contextWindow: synced.row.contextLength ?? synced.row.capabilities?.contextWindow },
-        });
-        for (const { caps } of measurements.sort((a, b) => a.timestamp - b.timestamp)) {
-          applyFacts(caps);
+        const catalog = owner ? syncedByAccount.get(owner) : latestSynced;
+        const synced = catalog?.get(upstreamId) ?? catalog?.get(modelId);
+        if (synced) {
+          const { row, timestamp } = synced;
+          measurements.push({
+            timestamp,
+            caps: {
+              ...readListedCapabilities(row),
+              contextWindow: readListedContextLength(row) ?? (row.contextLengthEstimated ? null : row.capabilities?.contextWindow),
+            },
+          });
         }
-        const live = listedById.get(upstreamId) || listedById.get(modelId);
-        if (live) applyFacts({
-          ...readListedCapabilities(live),
-          contextWindow: readListedContextLength(live) ?? Number(live.capabilities?.contextWindow),
-        });
+        // A reasoning probe dates only that fact. It must not make an old
+        // context outrank a newer synchronized catalog (or vice versa).
+        measurements.sort((a, b) => Number(!!a.tested) - Number(!!b.tested) || a.timestamp - b.timestamp);
+        for (const { caps } of measurements) applyFacts(caps);
+
+        const liveRows = liveByAccount.get(owner ?? fullListingAccount);
+        const live = liveRows?.get(upstreamId) ?? liveRows?.get(modelId);
+        if (live) {
+          const caps = readListedCapabilities(live) || {};
+          const contextWindow = readListedContextLength(live) ?? Number(caps.contextWindow);
+          // Lookup for a selected ID fills missing information only. Keep
+          // complete discovery for combo and catalog rows, including variants.
+          if (!owner || owner === fullListingAccount) {
+            const missing = Object.fromEntries(Object.entries(caps).filter(([key]) => facts[key] == null));
+            applyFacts(missing);
+          }
+          if (facts.contextWindow == null || (!modelOwnerAccount.has(modelId) && !measurements.some(m => m.caps.contextWindow))) {
+            applyFacts({ contextWindow });
+          }
+        }
         return facts;
 
         function applyFacts({ contextWindow, maxOutput, reasoning, ...caps }) {
-          const safeCaps = { ...caps };
-          if ("maxOutput" in safeCaps && !(Number.isFinite(safeCaps.maxOutput) && safeCaps.maxOutput > 0)) {
-            delete safeCaps.maxOutput;
-          }
-          Object.assign(facts, safeCaps);
+          Object.assign(facts, caps);
           if (Number.isFinite(contextWindow) && contextWindow > 0) facts.contextWindow = contextWindow;
           if (Number.isFinite(maxOutput) && maxOutput > 0) facts.maxOutput = maxOutput;
           if (typeof reasoning === "boolean") facts.reasoning = reasoning;
         }
       };
       providerMetadata.set(providerId, readMetadata);
+
+      if (isCompatibleProvider && !skipDynamicFetch) {
+        const discoverIds = includeCatalog && !hasExplicitEnabledModels && rawModelIds.length === 0;
+        const readComboMetadata = !hasSyncedModels && comboProviders.has(providerId);
+        fullListingAccount = discoverIds || readComboMetadata ? conn : null;
+        const targets = new Set();
+        if (fullListingAccount) targets.add(fullListingAccount);
+        if (kindFilter.includes(LLM_KIND)) {
+          for (const [id, account] of modelOwnerAccount) {
+            if (!account.apiKey || !account.providerSpecificData?.baseUrl) continue;
+            if (isDisabled(outputAlias, id) || isDisabled(staticAlias, id) || isDisabled(providerId, id)) continue;
+            const kind = customById.get(id)?.type || syncedKindById.get(id) || staticModelKindById.get(id) || inferKindFromUnknownModelId(id);
+            if (kind !== LLM_KIND && kind !== "imageToText") continue;
+            const { contextWindow } = readMetadata(id);
+            if (!(Number.isFinite(contextWindow) && contextWindow > 0)) targets.add(account);
+          }
+        }
+        if (targets.size) liveByAccount = await readCompatibleListings(targets, stripProviderPrefix);
+        if (discoverIds) {
+          rawModelIds = [...(liveByAccount.get(conn)?.keys() || [])];
+          addLiveEvidence(rawModelIds);
+        }
+      }
 
       // Config-driven live catalog override (e.g. Kiro returns dynamic
       // -thinking/-agentic variants per account). On failure, fall back to
@@ -925,10 +996,12 @@ export async function buildModelsList(kindFilter, options = {}) {
         // dynamically-discovered LLM models still surface vision/reasoning/search/tools.
         const liveCaps = liveCapabilitiesById.get(modelId);
         const serviceCaps = capabilitiesFromServiceKind(customKind || liveKind);
-        const baseCaps = liveCaps || serviceCaps || (kind === LLM_KIND ? getCapabilitiesForModel(providerId, modelId, catalogProvider) : null);
-        const caps = kind === LLM_KIND || allowAsLlm
-          ? { ...baseCaps, ...readMetadata(modelId) }
-          : baseCaps;
+        let catalog = !liveCaps && !serviceCaps && kind === LLM_KIND
+          ? lookupModelCapabilities(providerId, modelId, catalogProvider)
+          : null;
+        const baseCaps = liveCaps || serviceCaps || catalog?.caps;
+        const measured = kind === LLM_KIND || allowAsLlm ? readMetadata(modelId) : null;
+        const caps = measured ? { ...baseCaps, ...measured } : baseCaps;
         if (caps) model.capabilities = caps;
         // Tier: synced account tier wins, then the provider's own live catalog
         // flag (Qoder publishes is_free/price_factor per account), then the
@@ -959,9 +1032,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           const syncedPricing = tierPricingById.get(modelId);
           if (syncedPricing) model.pricing = syncedPricing;
         }
-        // so clients matching context_length find nothing, fall back to guessing
-        // the window from the model name, and guess high — a 372k model read as
-        // 1.05M never reaches its compaction threshold and hard-fails upstream.
+        // A client guessing 1.05M for a 372k model can miss its compaction threshold.
         // Emitted at top level because not every client recurses into nested
         // objects; the camelCase `capabilities` block stays for compatibility.
         if (kind === LLM_KIND || allowAsLlm) {
@@ -971,12 +1042,15 @@ export async function buildModelsList(kindFilter, options = {}) {
           // (often just { tools: true }), so fill the gaps from the static
           // table rather than emitting null and leaving clients to guess.
           if (!Number.isFinite(contextWindow) || !Number.isFinite(maxOutput)) {
-            const fallback = getCapabilitiesForModel(providerId, modelId, catalogProvider);
-            if (!Number.isFinite(contextWindow)) contextWindow = fallback.contextWindow;
-            if (!Number.isFinite(maxOutput)) maxOutput = fallback.maxOutput;
+            catalog ??= lookupModelCapabilities(providerId, modelId, catalogProvider);
+            if (!Number.isFinite(contextWindow)) contextWindow = catalog.caps.contextWindow;
+            if (!Number.isFinite(maxOutput)) maxOutput = catalog.caps.maxOutput;
           }
           if (Number.isFinite(contextWindow)) model.context_length = contextWindow;
           if (Number.isFinite(maxOutput)) model.max_completion_tokens = maxOutput;
+          const knownContext = measured?.contextWindow || liveCaps?.contextWindow
+            || (!isCompatibleProvider && catalog?.contextLimitsKnown);
+          if (Number.isFinite(contextWindow) && !knownContext) model.contextLengthEstimated = true;
           // Selectable reasoning levels (the set the dashboard picker shows) so clients
           // can build their effort selector from the gateway instead of keeping a
           // per-model table. Omitted when the model has no reasoning.
@@ -1039,9 +1113,19 @@ export async function buildModelsList(kindFilter, options = {}) {
       // context_length (MIN) and max_completion_tokens (primary for ordered
       // fallback; MIN for RR/smart/fusion) are independent routing estimates.
       // Nested children use their own effective strategy via comboStrategies.
+      // An unmeasured compatible member can inherit a name-based window.
+      // Carry that provenance when it sets the minimum, including nested combos.
+      const estimatedWindows = new Set();
       const caps = aggregateComboCapabilities(combo.models, comboMembersByName, {
         resolveMember: resolveComboMember,
-        resolveCaps: resolveComboCaps,
+        resolveCaps: (_member, { provider, model }, defaults) => {
+          const measured = providerMetadata.get(provider)?.(model);
+          if (!measured?.contextWindow && (isOpenAICompatibleProvider(provider) || isAnthropicCompatibleProvider(provider))) {
+            estimatedWindows.add(defaults.contextWindow);
+          }
+          const resolved = { ...defaults, ...measured };
+          return { ...measured, thinkingLevels: getThinkingLevels(provider, model, resolved) };
+        },
         rootComboName: combo.name,
         outputPolicy: resolveComboOutputPolicy(combo.name, {
           comboStrategies,
@@ -1054,7 +1138,10 @@ export async function buildModelsList(kindFilter, options = {}) {
         entry.capabilities = caps;
         const levels = caps.thinkingLevels?.filter((level) => caps.thinkingCanDisable || level !== "none");
         if (levels?.length) entry.thinking_levels = levels;
-        if (Number.isFinite(caps.contextWindow)) entry.context_length = caps.contextWindow;
+        if (Number.isFinite(caps.contextWindow)) {
+          entry.context_length = caps.contextWindow;
+          if (!caps.contextLimitsKnown || estimatedWindows.has(caps.contextWindow)) entry.contextLengthEstimated = true;
+        }
         if (Number.isFinite(caps.maxOutput)) entry.max_completion_tokens = caps.maxOutput;
       }
     }

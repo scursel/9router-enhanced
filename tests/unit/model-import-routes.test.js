@@ -66,6 +66,7 @@ const { PUT: rulePUT, DELETE: ruleDELETE } = await import(
 );
 const { GET: autoGET, POST: autoPOST } = await import("@/app/api/models/import/auto/route.js");
 const { isKnownProvider } = await import("@/app/api/models/import/isKnownProvider.js");
+const { toImportRequestModel } = await import("@/shared/utils/importProviderModels.js");
 
 const KNOWN_PROVIDER = "openrouter";
 const UNKNOWN_PROVIDER = "definitely-not-a-real-provider-xyz";
@@ -185,6 +186,23 @@ describe("POST [providerId]", () => {
     expect(runImport).not.toHaveBeenCalled();
   });
 
+  it("modal request mapping nulls estimated context while retaining reasoning and confirmed values", () => {
+    expect(toImportRequestModel({
+      id: "estimated", kind: "llm", name: "Estimated", contextLength: 128000,
+      contextLengthEstimated: true, reasoning: true,
+    })).toEqual({
+      id: "estimated", kind: "llm", name: "Estimated", contextLength: null,
+      contextLengthEstimated: true, reasoning: true,
+    });
+    expect(toImportRequestModel({
+      id: "confirmed", kind: "llm", name: "Confirmed", contextLength: 1048576,
+      reasoning: false,
+    })).toEqual({
+      id: "confirmed", kind: "llm", name: "Confirmed", contextLength: 1048576,
+      reasoning: false,
+    });
+  });
+
   it.each([
     ["missing models", {}],
     ["empty array", { models: [] }],
@@ -270,6 +288,35 @@ describe("POST [providerId]", () => {
         testFirst: false,
       }),
     );
+  });
+
+  it("drops estimated context even when the client sends the number with its estimate flag", async () => {
+    runImport.mockImplementation(async ({ onEvent }) => {
+      onEvent({ type: "done", imported: 0, failed: 0 });
+      return { imported: [], failed: [] };
+    });
+
+    const res = await candidatesPOST(
+      postReq(KNOWN_PROVIDER, {
+        models: [
+          { id: "estimated", contextLength: 128000, contextLengthEstimated: true, reasoning: true },
+          { id: "confirmed", contextLength: 1048576, contextLengthEstimated: false },
+          { id: "old-tab", kind: "llm", name: "Old", contextLength: 128000, reasoning: null },
+          { id: "new-tab", kind: "llm", name: "New", contextLength: 8192, contextLengthEstimated: false, reasoning: null },
+        ],
+      }),
+      paramsFor(KNOWN_PROVIDER),
+    );
+
+    expect(res.status).toBe(200);
+    expect(runImport).toHaveBeenCalledWith(expect.objectContaining({
+      models: [
+        { id: "estimated", kind: "llm", name: "estimated", contextLength: null, contextLengthEstimated: true, reasoning: true },
+        { id: "confirmed", kind: "llm", name: "confirmed", contextLength: 1048576, reasoning: null },
+        { id: "old-tab", kind: "llm", name: "Old", contextLength: null, reasoning: null },
+        { id: "new-tab", kind: "llm", name: "New", contextLength: 8192, reasoning: null },
+      ],
+    }));
   });
 
   it("passes the request's AbortSignal through to runImport", async () => {

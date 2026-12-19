@@ -1,3 +1,5 @@
+import { modelsUrlFromBase } from "@/lib/modelSync/connectionCatalog.js";
+import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { NextResponse } from "next/server";
 import { getProviderConnectionById } from "@/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
@@ -10,8 +12,7 @@ import { resolveKiroModels } from "open-sse/services/kiroModels.js";
 import { resolveKimchiModels } from "open-sse/services/kimchiModels.js";
 import { resolveQoderModels } from "open-sse/services/qoderModels.js";
 import { resolveGrokCliModels } from "open-sse/services/grokCliModels.js";
-import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
-import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
+import { buildDiscoveryProxyPolicy, createDiscoveryFetchImpl, fetchDiscoveryPublic } from "@/lib/network/discoveryTransport.js";
 import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveClineModels, resolveClinepassModels } from "open-sse/services/clinepassModels.js";
@@ -42,6 +43,20 @@ function discoveryWarningCodeForError(error) {
   return "discovery_network_error";
 }
 
+// The only warning codes this route can emit. A compatible node may relay one
+// of these in a 200 envelope to signal a degraded/fallback listing; only these
+// recognized codes are propagated — never arbitrary upstream strings.
+const RECOGNIZED_DISCOVERY_WARNING_CODES = new Set([
+  "discovery_http_error",
+  "discovery_network_error",
+  "discovery_blocked_url",
+  "discovery_bad_json",
+]);
+
+function recognizedDiscoveryWarningCode(value) {
+  return typeof value === "string" && RECOGNIZED_DISCOVERY_WARNING_CODES.has(value) ? value : null;
+}
+
 function originOf(url) {
   try { return new URL(url).origin; } catch { return null; }
 }
@@ -69,11 +84,12 @@ const withModelCapabilities = (provider, models) => {
     // beats the name guess. A filled-in guess is flagged so Detect and the import
     // picker never store it as a provider-reported fact.
     const listedContext = readListedContextLength(model);
+    const displayContext = model.contextLengthEstimated ? model.contextLength : null;
 
     return {
       ...model,
-      contextLength: listedContext ?? caps.contextWindow,
-      ...(listedContext == null && caps.contextWindow != null ? { contextLengthEstimated: true } : {}),
+      contextLength: listedContext ?? displayContext ?? caps.contextWindow,
+      ...(listedContext == null || model.contextLengthEstimated ? { contextLengthEstimated: listedContext == null } : {}),
       // MiniMax advertises its own output limit per model; without it the
       // generic rule hides the value the catalogue reports.
       ...(provider === "minimax" ? { maxOutputTokens: model.maxOutputTokens ?? caps.maxOutput } : {}),
@@ -233,6 +249,11 @@ function buildQoderModelsResolver(providerId) {
               id: m.id,
               name: m.name,
               contextLength: m.contextLength,
+              // Same estimate provenance as Kiro: a service-side default must
+              // reach the candidate flagged, and the row stays inconclusive.
+              ...(m.contextLengthEstimated === true
+                ? { contextLengthEstimated: true, listingIncomplete: true }
+                : {}),
               isVL: m.isVL,
               isReasoning: m.isReasoning,
               maxOutputTokens: m.maxOutputTokens,
@@ -375,22 +396,57 @@ const PROVIDER_MODELS_CONFIG = {
   },
   minimax: {
     customResolver: async (conn) => {
-      const proxy = await resolveConnectionProxyConfig(conn.providerSpecificData || {});
-      const policy = {
-        connectionProxyEnabled: proxy.connectionProxyEnabled === true,
-        connectionProxyUrl: proxy.connectionProxyUrl || "",
-        connectionNoProxy: proxy.connectionNoProxy || "",
-        vercelRelayUrl: proxy.vercelRelayUrl || "",
-        strictProxy: proxy.strictProxy === true,
-      };
-      const isolated = policy.connectionProxyEnabled || policy.connectionProxyUrl
-        || policy.vercelRelayUrl || policy.strictProxy;
-      const live = isolated
-        ? await resolveMiniMaxModels(conn, proxyAwareFetch, policy)
-        : await resolveMiniMaxModels(conn);
-      return live ?? {
-        models: getStaticProviderModels("minimax"),
-        warningCode: "discovery_http_error",
+      const { policy, egressBlocked } = await buildDiscoveryProxyPolicy(conn.providerSpecificData || {});
+      if (egressBlocked) {
+        return {
+          models: getStaticProviderModels("minimax"),
+          warningCode: "discovery_http_error",
+        };
+      }
+      const routed = createDiscoveryFetchImpl(policy);
+      const live = routed === fetch
+        ? await resolveMiniMaxModels(conn)
+        : await resolveMiniMaxModels(conn, routed, policy);
+      if (!live) {
+        return {
+          models: getStaticProviderModels("minimax"),
+          warningCode: "discovery_http_error",
+        };
+      }
+
+      // Fresh per-protocol rows: a reported window is only as trustworthy as
+      // the protocol that published it.
+      const rowsByProtocol = (protocol) => new Map(
+        (live.protocols?.[protocol]?.models ?? []).map((m) => [m.id, m])
+      );
+      const openaiRows = rowsByProtocol("openai");
+      const anthropicRows = rowsByProtocol("anthropic");
+
+      return {
+        models: live.models.map((model) => {
+          const openaiCtx = readListedContextLength(openaiRows.get(model.id));
+          const anthropicCtx = readListedContextLength(anthropicRows.get(model.id));
+          let contextLength = openaiCtx ?? anthropicCtx;
+          let conflict = false;
+          if (openaiCtx != null && anthropicCtx != null && openaiCtx !== anthropicCtx) {
+            // The protocols disagree: trust the model's declared target
+            // protocol, or mark the conflict inconclusive when it declares none.
+            if (model.targetFormat === "openai") contextLength = openaiCtx;
+            else if (model.targetFormat === "claude") contextLength = anthropicCtx;
+            else { contextLength = null; conflict = true; }
+          }
+          const reported = openaiRows.has(model.id) || anthropicRows.has(model.id);
+          // Cached results cannot confirm a new measurement. A missing window
+          // counts only if both protocols returned a complete list.
+          const listingIncomplete = live.fromCache === true || conflict ||
+            (contextLength == null && (!live.listingComplete || !reported));
+          return {
+            ...model,
+            ...(contextLength == null ? { contextLengthEstimated: true } : { contextLength }),
+            ...(listingIncomplete ? { listingIncomplete: true } : {}),
+          };
+        }),
+        ...(live.reportedModels.length ? {} : { warningCode: "discovery_http_error" }),
       };
     },
   },
@@ -593,6 +649,12 @@ const PROVIDER_MODELS_CONFIG = {
               name: m.name,
               upstreamModelId: m.upstreamModelId,
               contextLength: m.contextLength,
+              // A default the service filled in is not a provider measurement:
+              // keep it flagged as an estimate and mark the row inconclusive so
+              // Detect neither stores it nor clears a confirmed window.
+              ...(m.contextLengthEstimated === true
+                ? { contextLengthEstimated: true, listingIncomplete: true }
+                : {}),
               rateMultiplier: m.rateMultiplier,
               capabilities: m.capabilities,
               description: m.description
@@ -708,16 +770,16 @@ export async function GET(request, { params }) {
       if (!baseUrl) {
         return NextResponse.json({ error: "No base URL configured for OpenAI compatible provider" }, { status: 400 });
       }
-      const url = `${baseUrl.replace(/\/$/, "")}/models`;
+      const url = modelsUrlFromBase(baseUrl);
       let response;
       try {
-        response = await fetchPublic(url, {
+        response = await fetchDiscoveryPublic(url, {
           method: "GET",
           headers: {
             "Content-Type": "application/json",
             "Authorization": `Bearer ${connection.apiKey}`,
           },
-        }, { trustedOrigins: [originOf(baseUrl)].filter(Boolean) });
+        }, { providerSpecificData: connection.providerSpecificData, trustedOrigins: [originOf(baseUrl)].filter(Boolean) });
       } catch (error) {
         const warningCode = discoveryWarningCodeForError(error);
         console.log(`Error fetching models from ${connection.provider} (${warningCode})`);
@@ -740,29 +802,29 @@ export async function GET(request, { params }) {
         return NextResponse.json({ error: "Failed to fetch models", warningCode: "discovery_bad_json" }, { status: 502 });
       }
       const models = data.data || data.models || [];
+      // A compatible node can relay a recognized warning code in a 200
+      // envelope (degraded/fallback listing); propagate it so Detect treats
+      // the listing as inconclusive instead of clearing confirmed facts.
+      const warningCode = recognizedDiscoveryWarningCode(data?.warningCode);
 
       return NextResponse.json({
         provider: connection.provider,
         connectionId: connection.id,
-        models: withModelCapabilities(connection.provider, models)
+        models: withModelCapabilities(connection.provider, models),
+        ...(warningCode ? { warningCode } : {})
       });
     }
 
     if (isAnthropicCompatibleProvider(connection.provider)) {
-      let baseUrl = connection.providerSpecificData?.baseUrl;
+      const baseUrl = connection.providerSpecificData?.baseUrl;
       if (!baseUrl) {
         return NextResponse.json({ error: "No base URL configured for Anthropic compatible provider" }, { status: 400 });
       }
 
-      baseUrl = baseUrl.replace(/\/$/, "");
-      if (baseUrl.endsWith("/messages")) {
-        baseUrl = baseUrl.slice(0, -9);
-      }
-
-      const url = `${baseUrl}/models`;
+      const url = modelsUrlFromBase(baseUrl);
       let response;
       try {
-        response = await fetchPublic(url, {
+        response = await fetchDiscoveryPublic(url, {
           method: "GET",
           headers: {
             "Content-Type": "application/json",
@@ -770,7 +832,7 @@ export async function GET(request, { params }) {
             "anthropic-version": "2023-06-01",
             "Authorization": `Bearer ${connection.apiKey}`
           },
-        }, { trustedOrigins: [originOf(baseUrl)].filter(Boolean) });
+        }, { providerSpecificData: connection.providerSpecificData, trustedOrigins: [originOf(baseUrl)].filter(Boolean) });
       } catch (error) {
         const warningCode = discoveryWarningCodeForError(error);
         console.log(`Error fetching models from ${connection.provider} (${warningCode})`);
@@ -793,11 +855,13 @@ export async function GET(request, { params }) {
         return NextResponse.json({ error: "Failed to fetch models", warningCode: "discovery_bad_json" }, { status: 502 });
       }
       const models = data.data || data.models || [];
+      const warningCode = recognizedDiscoveryWarningCode(data?.warningCode);
 
       return NextResponse.json({
         provider: connection.provider,
         connectionId: connection.id,
-        models: withModelCapabilities(connection.provider, models)
+        models: withModelCapabilities(connection.provider, models),
+        ...(warningCode ? { warningCode } : {})
       });
     }
 

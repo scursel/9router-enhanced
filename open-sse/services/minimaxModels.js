@@ -13,10 +13,14 @@ async function fetchModels(url, headers, fetchImpl, proxyOptions) {
       signal: AbortSignal.timeout(5000),
     }, proxyOptions);
     if (!response.ok) return null;
-    const { data } = await response.json();
+    const body = await response.json();
+    const { data } = body;
     if (!Array.isArray(data)) return null;
     const models = data.filter((m) => typeof m?.id === "string" && m.id.trim());
-    return models.length ? models : null;
+    if (!models.length) return null;
+    // A page that points at further results is not the whole catalog: a field
+    // missing from a partial page proves nothing, so mark the list incomplete.
+    return { models, complete: !body?.has_more };
   } catch {
     return null;
   }
@@ -38,12 +42,26 @@ export async function resolveMiniMaxModels(connection, fetchImpl = fetch, proxyO
   // The proxy policy is part of the cache identity: two connections may share a
   // key while requiring different egress.
   const proxyTag = proxyOptions
-    ? `${proxyOptions.connectionProxyUrl || ""}|${proxyOptions.vercelRelayUrl || ""}|${proxyOptions.strictProxy ? 1 : 0}|${proxyOptions.disableEnvFallback ? 1 : 0}`
+    ? JSON.stringify([
+      proxyOptions.connectionProxyUrl || "",
+      proxyOptions.vercelRelayUrl || "",
+      proxyOptions.connectionNoProxy || "",
+      proxyOptions.proxyPoolId || "",
+      proxyOptions.connectionProxyEnabled ? 1 : 0,
+      proxyOptions.strictProxy ? 1 : 0,
+      proxyOptions.disableEnvFallback ? 1 : 0,
+      proxyOptions.requireHttpsRelay ? 1 : 0,
+      proxyOptions.unresolvedRequiredProxy ? 1 : 0,
+      proxyOptions.strictTls === true,
+    ])
     : "";
   const fingerprint = createHash("sha256").update(`${key}\u0000${proxyTag}`).digest("hex");
   const previous = cache.get(fingerprint);
   if (previous?.pending) return previous.pending;
-  if (previous?.expiresAt > Date.now()) return previous.result;
+  if (previous?.expiresAt > Date.now()) {
+    // Callers can display cached values without treating them as a new measurement.
+    return previous.result ? { ...previous.result, fromCache: true } : previous.result;
+  }
 
   const pending = (async () => {
     const [openai, anthropic] = await Promise.all([
@@ -54,8 +72,8 @@ export async function resolveMiniMaxModels(connection, fetchImpl = fetch, proxyO
       }, fetchImpl, proxyOptions),
     ]);
     const lists = {
-      openai: openai ?? previous?.lists?.openai,
-      anthropic: anthropic ?? previous?.lists?.anthropic,
+      openai: openai?.models ?? previous?.lists?.openai,
+      anthropic: anthropic?.models ?? previous?.lists?.anthropic,
     };
     const names = new Map();
     for (const model of [...(lists.openai ?? []), ...(lists.anthropic ?? [])]) {
@@ -69,11 +87,19 @@ export async function resolveMiniMaxModels(connection, fetchImpl = fetch, proxyO
       const existing = byId.get(id);
       byId.set(id, { ...existing, id, name: name === id ? existing?.name || id : name });
     }
-    const result = names.size ? { models: [...byId.values()] } : null;
+    const complete = Boolean(openai?.complete && anthropic?.complete);
+    const result = names.size ? {
+      models: [...byId.values()],
+      reportedModels: [...(openai?.models ?? []), ...(anthropic?.models ?? [])],
+      listingComplete: complete,
+      // Fresh per-protocol rows so callers can attribute a reported window to
+      // the protocol that published it (null when that protocol failed).
+      protocols: { openai, anthropic },
+    } : null;
     cache.set(fingerprint, {
       result,
       lists,
-      expiresAt: Date.now() + (openai && anthropic ? TTL_MS : 30_000),
+      expiresAt: Date.now() + (complete ? TTL_MS : 30_000),
     });
     return result;
   })();

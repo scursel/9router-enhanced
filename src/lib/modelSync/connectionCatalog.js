@@ -51,7 +51,7 @@ export function normalizedModels(payload, { providerId = null } = {}) {
   }).filter(Boolean);
 }
 
-function modelsUrlFromBase(baseUrl) {
+export function modelsUrlFromBase(baseUrl) {
   // Chat overrides (Alibaba MaaS, custom OpenAI/Anthropic nodes) store the
   // full chat endpoint. Strip the chat leaf so /models resolves on the same host.
   let base = String(baseUrl).trim().replace(/\/$/, "");
@@ -138,20 +138,21 @@ function authHeaders(connection) {
   return headers;
 }
 
-async function fetchWithRetry(url, { headers }) {
+async function fetchWithRetry(url, connection) {
   // fetchPublic re-validates every redirect hop: a validated public URL
   // cannot 30x its way to an internal target, and Bearer credentials are
   // only ever sent to the validated endpoint chain.
-  const { fetchPublic } = await import("@/shared/utils/ssrfGuard.js");
+  const { fetchDiscoveryPublic } = await import("@/lib/network/discoveryTransport.js");
+  const headers = authHeaders(connection);
   let lastError = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, 500 * attempt));
     try {
-      const response = await fetchPublic(url, {
+      const response = await fetchDiscoveryPublic(url, {
         method: "GET",
         headers,
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      });
+      }, { providerSpecificData: connection.providerSpecificData });
       if (response.ok) return { response };
       // Auth/permission failures repeat verbatim — retrying burns nothing.
       if (response.status === 401 || response.status === 403 || response.status === 404) {
@@ -159,6 +160,7 @@ async function fetchWithRetry(url, { headers }) {
       }
       lastError = new Error(`model listing returned HTTP ${response.status}`);
     } catch (error) {
+      if (error?.message?.startsWith("Blocked URL:")) throw error;
       lastError = error;
     }
   }
@@ -182,7 +184,7 @@ export async function listConnectionModels(connection) {
 
   let response;
   try {
-    ({ response } = await fetchWithRetry(url, { headers: authHeaders(connection) }));
+    ({ response } = await fetchWithRetry(url, connection));
   } catch (error) {
     // Fixed code only: raw network exception messages can carry internal
     // hosts/ports and must never reach logs or the UI.
@@ -314,7 +316,7 @@ async function runConnectionCatalogSync(connectionOrId) {
   const previous = getConnectionCatalog(connection);
   let response;
   try {
-    ({ response } = await fetchWithRetry(url, { headers: authHeaders(connection) }));
+    ({ response } = await fetchWithRetry(url, connection));
   } catch (error) {
     // Network failure: keep the last valid list, record the miss.
     const modelCatalog = { ...previous, lastError: error?.message || "network error", lastAttemptAt: new Date().toISOString() };

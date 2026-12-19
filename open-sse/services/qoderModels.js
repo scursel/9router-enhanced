@@ -308,7 +308,11 @@ async function fetchQoderCatalogRaw(credentials, signal, proxyOptions = null, re
     rawConfigs.set(key, entry);
 
     const display = entry.display_name || key;
-    const ctx = Number(entry.max_input_tokens) || 131_072;
+    // The display default must never be persisted as a measurement.
+    const rawLimit = entry.max_input_tokens;
+    const reportedCtx = typeof rawLimit === "string" ? Number(rawLimit) : rawLimit;
+    const hasReportedCtx = Number.isSafeInteger(reportedCtx) && reportedCtx > 0;
+    const ctx = hasReportedCtx ? reportedCtx : 131_072;
     // Qoder bills in credits via `price_factor`; a promo zeroes it and sets
     // `is_free` (Qwen3.8-Flash / DeepSeek-Flash today). classifyTier() on the
     // dashboard side reads `is_free`, so keep the flag instead of collapsing it.
@@ -317,6 +321,7 @@ async function fetchQoderCatalogRaw(credentials, signal, proxyOptions = null, re
       id: key,
       name: `${display}`,
       contextLength: ctx,
+      ...(hasReportedCtx ? {} : { contextLengthEstimated: true }),
       isVL: !!entry.is_vl,
       isReasoning: !!entry.is_reasoning,
       maxOutputTokens: Number(entry.max_output_tokens) || 0,
