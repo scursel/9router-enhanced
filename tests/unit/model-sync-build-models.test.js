@@ -98,8 +98,9 @@ describe("B2: /v1/models/free via buildModelsList tier filter", () => {
     const all = await buildModelsList(["llm"]);
     const freeOnly = all.filter((m) => m.tier === "free");
     expect(all.map((m) => m.id)).toEqual(expect.arrayContaining(["bai/free-model", "bai/paid-model"]));
-    expect(freeOnly.map((m) => m.id)).toEqual(["bai/free-model"]);
-    expect(freeOnly[0].tier).toBe("free");
+    expect(freeOnly.map((m) => m.id).filter((id) => id.startsWith("bai/"))).toEqual(["bai/free-model"]);
+    // Built-in rows without any price are free only when their own id says so.
+    expect(freeOnly.every((m) => m.id === "bai/free-model" || m.id.endsWith("-free"))).toBe(true);
     // Route-level free filter is a thin wrapper; this proves the data it relies on is emitted.
   });
 

@@ -91,6 +91,19 @@ describe("compatible nodes share the provider catalog", () => {
   });
 });
 
+describe("public lists", () => {
+  it("OpenCode Zen without a key is listed even after a failed account test", async () => {
+    h.connections = [vendor("opencode", { apiKey: undefined, testStatus: "error" })];
+    expect((await getProviderCatalog("opencode")).models).toHaveLength(1);
+  });
+
+  it("an account with a key in error is still left alone", async () => {
+    h.connections = [vendor("alims-intl", { testStatus: "error" })];
+    expect((await getProviderCatalog("alims-intl")).models).toHaveLength(0);
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+});
+
 describe("saved rows", () => {
   it("keeps price tiers, kinds and measured windows", async () => {
     h.connections = [vendor("cline", { apiKey: undefined, accessToken: "fixture-token" })];

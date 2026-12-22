@@ -1032,6 +1032,9 @@ export async function buildModelsList(kindFilter, options = {}) {
             tierNote = "live-catalog";
           }
         }
+        // A model kept after the provider delisted it has no saved row. Its own `:free` or
+        // `-free` suffix still says more than the generic models.dev price.
+        if (!syncedTier || syncedTier === "unknown") syncedTier = classifyTier({ id: modelId }).tier;
         if ((!syncedTier || syncedTier === "unknown") && (kind === LLM_KIND || allowAsLlm)) {
           try {
             const cost = getCatalogCost(providerId, modelId);

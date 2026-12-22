@@ -458,7 +458,10 @@ const acceptsKeyless = (provider) => ["ollama-local", "opencode"].includes(provi
 async function refreshProvider(provider) {
   const connections = await getProviderConnections({ provider, isActive: true });
   const candidates = connections.filter((conn) => conn.apiKey || conn.accessToken || acceptsKeyless(provider));
-  const conn = selectCatalogAccount(candidates, pool.lastFailed.get(provider));
+  // A row without credentials has no account that could be in trouble: a failed test must
+  // not hide a public or local list.
+  const conn = selectCatalogAccount(candidates, pool.lastFailed.get(provider))
+    || candidates.find(({ apiKey, accessToken }) => !apiKey && !accessToken);
   if (!conn) return { models: [], unavailable: true, warning: "No available account for model sync." };
   const { discoverConnectionModels } = await import("./discovery.js");
   pool.lastFailed.set(provider, conn.id);
