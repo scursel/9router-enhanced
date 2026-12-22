@@ -14,33 +14,13 @@ import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { handleComboChat } from "open-sse/services/combo.js";
-import { recordModalityUsage, estimateTextTokens } from "../utils/mediaUsage.js";
+import { randomUUID } from "node:crypto";
 import * as log from "../utils/logger.js";
 import { saveRequestUsage } from "@/lib/usageDb.js";
 import { extractClientKey } from "@/shared/utils/clientKey.js";
 
 // Providers that don't require credentials (noAuth)
 const NO_AUTH_PROVIDERS = new Set(["sdwebui", "comfyui", "veoaifree-web"]);
-
-function recordImageRequestUsage({ provider, model, connectionId, apiKey, endpoint, usage }) {
-  if (!usage || typeof usage !== "object") return;
-  const promptTokens = usage.prompt_tokens;
-  const completionTokens = usage.completion_tokens;
-  if (!Number.isSafeInteger(promptTokens) || promptTokens < 0 ||
-      !Number.isSafeInteger(completionTokens) || completionTokens < 0) {
-    return;
-  }
-
-  saveRequestUsage({
-    provider,
-    model,
-    connectionId: connectionId || undefined,
-    apiKey: apiKey || undefined,
-    endpoint: endpoint || null,
-    tokens: usage,
-    status: "success",
-  }).catch(() => {});
-}
 
 /**
  * Handle image generation request
@@ -106,6 +86,13 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
 
   const { provider, model } = modelInfo;
 
+  function recordUsage(tokens = {}, connectionId) {
+    return saveRequestUsage({
+      usageEventId: randomUUID(),
+      provider, model, connectionId, apiKey: apiKey || undefined, endpoint, tokens, status: "success",
+    }).catch(() => log.warn("IMAGE", "Failed to save image usage"));
+  }
+
   // noAuth providers — no credential needed
   if (NO_AUTH_PROVIDERS.has(provider)) {
     const result = await handleImageGenerationCore({
@@ -113,15 +100,9 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
       modelInfo: { provider, model },
       credentials: null,
       binaryOutput,
+      onRequestSuccess: recordUsage,
     });
-    if (result.success) {
-      recordModalityUsage({
-        provider, model, endpoint, apiKey,
-        tokens: { prompt_tokens: estimateTextTokens(body.prompt), completion_tokens: 0 },
-        response: result.response,
-      });
-      return result.response;
-    }
+    if (result.success) return result.response;
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "Image generation failed");
   }
 
@@ -158,7 +139,6 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
       continue;
     }
 
-    let usageRecorded = false;
     const result = await handleImageGenerationCore({
       body,
       modelInfo: { provider, model },
@@ -173,18 +153,8 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
           testStatus: "active"
         });
       },
-      onUsage: (usage) => {
-        usageRecorded = true;
-        recordImageRequestUsage({
-          provider,
-          model,
-          connectionId: credentials.connectionId,
-          apiKey,
-          endpoint,
-          usage,
-        });
-      },
-      onRequestSuccess: async () => {
+      onRequestSuccess: async (tokens) => {
+        await recordUsage(tokens, credentials.connectionId);
         await clearAccountError(credentials.connectionId, credentials, model);
         // Cookies that rotate on use (Clerk `__client`) are mutated in place by
         // the executor — persist the new value so the chain does not drift.
@@ -194,16 +164,7 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
       }
     });
 
-    if (result.success) {
-      if (!usageRecorded) {
-        recordModalityUsage({
-          provider, model, endpoint, apiKey, connectionId: credentials.connectionId,
-          tokens: { prompt_tokens: estimateTextTokens(body.prompt), completion_tokens: 0 },
-          response: result.response,
-        });
-      }
-      return result.response;
-    }
+    if (result.success) return result.response;
 
     const { shouldFallback } = await markAccountUnavailable(credentials.connectionId, result.status, result.error, provider, model);
 

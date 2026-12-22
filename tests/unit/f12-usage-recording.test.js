@@ -151,15 +151,17 @@ beforeEach(() => {
 });
 
 describe("images — /v1/images/generations usage", () => {
+  // Image usage is reported by imageGenerationCore: it calls onRequestSuccess
+  // with the verified provider usage (or undefined) only once a real image came
+  // back. The handler records exactly that — no estimated tokens, and no
+  // invented counters when the provider reported none.
+  const recordFromCore = (usage) => async (args) => {
+    await args.onRequestSuccess?.(usage);
+    return { success: true, response: json({ created: 1, data: [{ b64_json: "aW1hZ2U=" }] }) };
+  };
+
   it("records real upstream usage when the provider returns it", async () => {
-    mocks.handleImageGenerationCore.mockResolvedValue({
-      success: true,
-      response: json({
-        created: 1,
-        data: [{ url: "https://cdn.example/img.png" }],
-        usage: { input_tokens: 100, output_tokens: 50, total_tokens: 150 },
-      }),
-    });
+    mocks.handleImageGenerationCore.mockImplementation(recordFromCore({ prompt_tokens: 100, completion_tokens: 50 }));
 
     const res = await handleImageGeneration(post("/v1/images/generations", {
       model: "openai/gpt-image-1",
@@ -180,29 +182,25 @@ describe("images — /v1/images/generations usage", () => {
     expect(entry.tokens).toEqual({ prompt_tokens: 100, completion_tokens: 50 });
   });
 
-  it("falls back to request-side token estimate when upstream sends no usage", async () => {
-    const prompt = "a cinematic shot of a lighthouse at dawn, 4k";
-    mocks.handleImageGenerationCore.mockResolvedValue({
-      success: true,
-      response: json({ created: 1, data: [{ url: "https://cdn.example/img.png" }] }),
-    });
+  it("records a zero-token row when upstream sends no usage", async () => {
+    mocks.handleImageGenerationCore.mockImplementation(recordFromCore(undefined));
 
-    await handleImageGeneration(post("/v1/images/generations", { model: "openai/dall-e-3", prompt }));
+    await handleImageGeneration(post("/v1/images/generations", { model: "openai/dall-e-3", prompt: "x" }));
 
     const entry = await recordedCall();
-    expect(entry.tokens).toEqual({ prompt_tokens: est(prompt), completion_tokens: 0 });
+    expect(entry.tokens).toEqual({});
     expect(entry.model).toBe("gpt-image-1");
   });
 
   it("records the noAuth (local) path too", async () => {
     mocks.getModelInfo.mockResolvedValue({ provider: "sdwebui", model: "sd-xl" });
-    mocks.handleImageGenerationCore.mockResolvedValue({ success: true, response: json({ created: 1, data: [] }) });
+    mocks.handleImageGenerationCore.mockImplementation(recordFromCore(undefined));
 
     await handleImageGeneration(post("/v1/images/generations", { model: "sdwebui/sd-xl", prompt: "hello world" }));
 
     const entry = await recordedCall();
     expect(entry.provider).toBe("sdwebui");
-    expect(entry.tokens.prompt_tokens).toBe(est("hello world"));
+    expect(entry.tokens).toEqual({});
   });
 
   it("never records on a failed generation", async () => {
@@ -216,17 +214,20 @@ describe("images — /v1/images/generations usage", () => {
     expect(mocks.saveRequestUsage).not.toHaveBeenCalled();
   });
 
-  it("does not consume the binary response body", async () => {
-    mocks.handleImageGenerationCore.mockResolvedValue({
-      success: true,
-      response: new Response(Buffer.from("fake-png-bytes"), { headers: { "Content-Type": "image/png" } }),
+  it("records before returning the binary response body", async () => {
+    mocks.handleImageGenerationCore.mockImplementation(async (args) => {
+      await args.onRequestSuccess?.({ prompt_tokens: 3, completion_tokens: 0 });
+      return {
+        success: true,
+        response: new Response(Buffer.from("fake-png-bytes"), { headers: { "Content-Type": "image/png" } }),
+      };
     });
 
     const res = await handleImageGeneration(post("/v1/images/generations", { model: "openai/gpt-image-1", prompt: "abc" }));
     const text = await res.text();
     expect(text).toBe("fake-png-bytes");
     const entry = await recordedCall();
-    expect(entry.tokens.prompt_tokens).toBe(est("abc"));
+    expect(entry.tokens).toEqual({ prompt_tokens: 3, completion_tokens: 0 });
   });
 });
 

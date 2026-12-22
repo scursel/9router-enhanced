@@ -60,7 +60,9 @@ describe("no hardcoded gateway key in scripts", () => {
 describe("patched dependency ranges (upstream 63fffba8 CVE set)", () => {
   it("root package.json carries the fixed versions/overrides", () => {
     const pkg = JSON.parse(read("package.json"));
-    expect(pkg.dependencies["node-forge"]).toBe("^1.4.4");
+    // Upstream 0e31eea27 moved the patched floor to ^1.4.5; the guard tracks
+    // the upstream patched range.
+    expect(pkg.dependencies["node-forge"]).toBe("^1.4.5");
     expect(pkg.optionalDependencies.ws).toBe("^8.23.2");
     expect(pkg.devDependencies["wreq-js"]).toBe("^3.3.0");
     expect(pkg.overrides["dompurify"]).toBe("^3.5.1");
@@ -70,7 +72,7 @@ describe("patched dependency ranges (upstream 63fffba8 CVE set)", () => {
 
   it("cli/package.json carries the fixed versions", () => {
     const pkg = JSON.parse(read("cli/package.json"));
-    expect(pkg.dependencies["node-forge"]).toBe("^1.4.4");
+    expect(pkg.dependencies["node-forge"]).toBe("^1.4.5");
     expect(pkg.overrides.minimatch).toBe("^11.0.12");
     // Fork guard preserved: still publishes under the official name only
     // through scripts/publish-guard.mjs.

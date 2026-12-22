@@ -810,6 +810,8 @@ export const PATTERN_CAPABILITIES = [
   // read from a PNG). v4-pro / v4-flash-0731 accept image blocks but ignore
   // them (answered "Unknown"), so vision stays scoped to v4.* dotted releases.
   { pattern: "*deepseek-v4.*",  caps: { vision: true, reasoning: true, thinkingFormat: "deepseek", thinkingEffortSupported: true, contextWindow: 1000000, maxOutput: 128000 } },
+  { pattern: "*deepseek-v4-1*", caps: { vision: true, reasoning: true, thinkingFormat: "deepseek", thinkingEffortSupported: true, contextWindow: 1000000, maxOutput: 128000 } },
+  { pattern: "*deepseek-v41*",  caps: { vision: true, reasoning: true, thinkingFormat: "deepseek", thinkingEffortSupported: true, contextWindow: 1000000, maxOutput: 128000 } },
   { pattern: "*deepseek-v4*",   caps: { reasoning: true, thinkingFormat: "deepseek", thinkingEffortSupported: true, contextWindow: 1000000, maxOutput: 384000 } },
   { pattern: "*reasoner*",      caps: { reasoning: true, thinkingFormat: "deepseek", thinkingCanDisable: false, contextWindow: 128000 } },
   { pattern: "*deepseek-r*",    caps: { reasoning: true, thinkingFormat: "deepseek", thinkingCanDisable: false, contextWindow: 128000 } },
@@ -1354,8 +1356,13 @@ function lookupCapabilities(provider, model, catalogProvider = provider) {
   if (exact) return refine(exact, catalogProvider, model, provider);
 
   // 3. Pattern match (first match wins), refined by catalog + name heuristic
+  const patternModel = normalizedModel.replace(/[\s_]+/g, "-");
   for (const { pattern, caps } of PATTERN_CAPABILITIES) {
-    if (matchPattern(pattern, normalizedModel) || matchPattern(pattern, model)) {
+    if (
+      matchPattern(pattern, normalizedModel) ||
+      matchPattern(pattern, model) ||
+      (patternModel !== normalizedModel && matchPattern(pattern, patternModel))
+    ) {
       return refine(caps, catalogProvider, model, provider);
     }
   }

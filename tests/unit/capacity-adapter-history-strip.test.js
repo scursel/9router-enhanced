@@ -43,10 +43,14 @@ describe("stripHistoryForContext", () => {
     assertToolPairing(out.messages);
   });
 
-  it("keeps recent turns rather than only the head when there is room", () => {
+  it("keeps the head and the latest tool pair (upstream strip contract)", () => {
+    // Upstream a7b31e526 replaced the fork's backward recent-fill: it keeps the
+    // opening head units plus the current turn (and the tool call it answers),
+    // dropping the middle. The latest pair is what must survive.
     const body = agentConversation(40);
     const out = stripHistoryForContext(body, 5_000);
     const kept = new Set(out.messages.filter((m) => m.role === "tool").map((m) => m.tool_call_id));
-    expect(kept.has("c38"), "the turn before the latest is still there").toBe(true);
+    expect(kept.has("c39"), "the latest tool result is still there").toBe(true);
+    expect(kept.has("c38")).toBe(false);
   });
 });
