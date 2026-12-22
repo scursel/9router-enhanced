@@ -69,6 +69,11 @@ vi.mock("@/sse/services/antigravityQuota.js", () => ({
   handleAntigravityQuotaError: vi.fn(async () => null),
 }));
 
+vi.mock("@/lib/db/index.js", async (importOriginal) => ({
+  ...await importOriginal(),
+  getCombos: mocks.getCombos,
+}));
+
 vi.mock("@/lib/localDb", () => ({
   getSettings: mocks.getSettings,
   getComboByName: mocks.getComboByName,
@@ -102,6 +107,8 @@ const COMBOS = {
   [COMBO]: ["grok/grok-3", "glm/glm-4"],
   "outer-combo": ["inner-combo", "glm/glm-4"],
   "inner-combo": ["grok/grok-3"],
+  "deferred-outer": ["deferred-inner", "backup/gemini-4-hydrogen"],
+  "deferred-inner": ["primary/gemini-4-hydrogen", "plain/deepseek-chat"],
   // Neither member supports vision, so a vision request prepends the
   // capacity-adapter pool model (no-vision members verified against the
   // real capability registry: openai/gpt-3.5-turbo, glm/glm-4).
@@ -129,6 +136,7 @@ beforeEach(() => {
   resetAllCircuitBreakers();
   mocks.getSettings.mockResolvedValue({ requireApiKey: false });
   mocks.getComboModels.mockImplementation(async (m) => COMBOS[m] || null);
+  mocks.getCombos.mockImplementation(async () => Object.entries(COMBOS).map(([name, models]) => ({ name, models })));
   mocks.getModelInfo.mockImplementation(async (m) => {
     if (COMBOS[m]) return { provider: null, model: null };
     const [provider, ...rest] = m.split("/");
@@ -349,10 +357,34 @@ describe("combo identity reaches chatCore (winner-line attribution)", () => {
     expect(payloads[0].meta.requestId).toBe(calls[0].comboRequestId);
   });
 
-  it("a nested combo reached without a parent requestId (fusion panel) still stamps a requestId", async () => {
-    // fusionMemberHandler hands handleSingleModelChat a bare { comboPath } —
-    // no parent attemptUsage, hence no parent requestId. The nested branch
-    // must mint one instead of writing rows that count as legacy forever.
+  it("replays an unsupported nested seat once with its original combo and request ID", async () => {
+    mocks.handleChatCore.mockImplementation(async ({ modelInfo }) => (
+      modelInfo.provider === "plain" ? { success: true, response: jsonOk() } : failCore(503)
+    ));
+    const req = new Request("http://localhost/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "deferred-outer", messages: [{ role: "user", content: [
+        { type: "input_audio", input_audio: { data: "AA==", format: "wav" } },
+      ] }] }),
+    });
+    expect((await handleChat(req)).status).toBe(200);
+    const calls = mocks.handleChatCore.mock.calls.map(([call]) => call);
+    expect(calls.map(({ comboName, comboMember }) => [comboName, comboMember])).toEqual([
+      ["deferred-inner", "primary/gemini-4-hydrogen"],
+      ["deferred-outer", "backup/gemini-4-hydrogen"],
+      ["deferred-inner", "plain/deepseek-chat"],
+    ]);
+    const requestId = calls[0].comboRequestId;
+    expect(requestId).toBeTruthy();
+    expect(calls.every(call => call.comboRequestId === requestId)).toBe(true);
+    const rows = mocks.saveRequestUsage.mock.calls.map(([row]) => row);
+    expect(rows.map(row => row.meta)).toEqual([
+      expect.objectContaining({ combo: "deferred-inner", member: "primary/gemini-4-hydrogen", requestId }),
+      expect.objectContaining({ combo: "deferred-outer", member: "backup/gemini-4-hydrogen", requestId }),
+    ]);
+  });
+
+  it("stamps a requestId for a nested combo inside an untracked fusion panel", async () => {
     mocks.getSettings.mockResolvedValue({
       requireApiKey: false,
       comboStrategies: { "fusion-stack": { fallbackStrategy: "fusion" } },

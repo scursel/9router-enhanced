@@ -5,8 +5,8 @@
 import { checkFallbackError, formatRetryAfter } from "./accountFallback.js";
 import { classifyClaudeError } from "../utils/claudeCloaking.js";
 import { unavailableResponse } from "../utils/error.js";
-import { getCapabilitiesForModel } from "../providers/capabilities.js";
-import { parseModel, resolveProviderAlias } from "./model.js";
+import { CAPABILITY_TIER, createCapabilityRanker } from "./capacityAdapter.js";
+import { parseModel } from "./model.js";
 import { extractTextContent } from "../translator/formats/gemini.js";
 import { saveComboAttemptFailure } from "../handlers/chatCore/requestDetail.js";
 import { COMBO_STREAM_READINESS_TIMEOUT_MS } from "../config/runtimeConfig.js";
@@ -104,11 +104,17 @@ async function peekComboResponse(result, log, { countReasoningAsContent = false 
   return { outcome: peeked.outcome, finishReason: peeked.finishReason, timedOut: peeked.timedOut, response };
 }
 
-// Hard capabilities = input modalities; missing one drops request data (e.g. image
-// stripped). Must be prioritized. Soft (e.g. search) only degrades a feature.
-const HARD_CAPS = new Set(["vision", "pdf", "audioInput", "videoInput"]);
-// Hard caps whose unmet members are skipped instead of tried last (see reorderByCapabilities).
 const DROP_WHEN_UNMET = new Set(["videoInput"]);
+
+export function filterUnusableMediaModels(models, required, comboLookup, ancestors) {
+  if (!required?.size || models.length <= 1) return models;
+  const strict = new Set([...required].filter((cap) => DROP_WHEN_UNMET.has(cap)));
+  if (!strict.size) return models;
+  const rank = createCapabilityRanker(strict, comboLookup, ancestors);
+  // A text-only seat can answer 200 after silently discarding the video.
+  const capable = models.filter((model) => rank(model) !== CAPABILITY_TIER.UNSUPPORTED);
+  return capable.length > 0 && capable.length < models.length ? capable : models;
+}
 
 // Prefixes used when flattening tool turns into plain prose for panel models.
 const TOOL_CALL_PREFIX = "[Called tools: ";
@@ -157,36 +163,39 @@ function flattenToolHistory(messages) {
     });
 }
 
-// Reorder combo models by capability fit. Stable; never drops a model (fallback intact),
-// except for DROP_WHEN_UNMET caps below.
-// Tier 0: satisfies all hard + all soft. Tier 1: all hard only. Tier 2: rest.
-export function reorderByCapabilities(models, required) {
-  if (!required || required.size === 0 || !Array.isArray(models) || models.length <= 1) return models;
-  const hard = [...required].filter((c) => HARD_CAPS.has(c));
-  const soft = [...required].filter((c) => !HARD_CAPS.has(c));
+// Stable ties preserve fallback and round-robin order.
+export function reorderByCapabilities(models, required, comboLookup = null, rank = null, ancestors = null) {
+  if (!required?.size || !Array.isArray(models) || models.length <= 1) return models;
+  models = filterUnusableMediaModels(models, required, comboLookup, ancestors);
+  const tierOf = rank || createCapabilityRanker(required, comboLookup, ancestors);
+  const reordered = models
+    .map((model) => ({ model, tier: tierOf(model) }))
+    .sort((a, b) => a.tier - b.tier)
+    .map(({ model }) => model);
+  return reordered.every((m, i) => m === models[i]) ? models : reordered;
+}
 
-  const tierOf = (m) => {
-    const slash = typeof m === "string" ? m.indexOf("/") : -1;
-    const provider = slash > 0 ? resolveProviderAlias(m.slice(0, slash)) : "";
-    const model = slash > 0 ? m.slice(slash + 1) : m;
-    const caps = getCapabilitiesForModel(provider, model);
-    if (!hard.every((c) => caps[c] === true)) return 2;
-    return soft.every((c) => caps[c] === true) ? 0 : 1;
+// Defer the original attempts, including their branch-specific adapter and sticky state.
+function planComboAttempts(models, run, onFailure, comboLookup, rank, deferUnsupported, usage) {
+  const attempts = models.map((model, index) => ({ model, run, onFailure, usage, index }));
+  if (!rank || !comboLookup) return attempts;
+  const split = models.findIndex((model) => rank(model) === CAPABILITY_TIER.UNSUPPORTED);
+  const capable = split < 0 ? models.length : split;
+  if (!deferUnsupported && capable < 2) return attempts;
+
+  // Nested fallbacks follow all capable siblings but precede this combo's last resorts.
+  let insertAt = capable;
+  const defer = (later) => {
+    attempts.splice(insertAt, 0, ...later);
+    insertAt += later.length;
   };
-
-  // Stable sort by tier (Array.prototype.sort is stable in modern engines).
-  const ranked = models
-    .map((m, i) => ({ m, i, t: tierOf(m) }))
-    .sort((a, b) => a.t - b.t || a.i - b.i);
-  // A member that can't read a DROP_WHEN_UNMET cap would discard the media and
-  // still answer 200 ("I got no video"), which ends the combo with a wrong answer.
-  // Skip those members, but only when some member can serve the request. A member
-  // without a provider prefix is a nested combo (expanded at dispatch, where it
-  // filters its own members), so it is kept.
-  if (hard.some((c) => DROP_WHEN_UNMET.has(c)) && ranked[0].t < 2) {
-    return ranked.filter((x) => x.t < 2 || !x.m.includes("/")).map((x) => x.m);
+  for (let i = 0; i < capable; i++) {
+    if (Object.hasOwn(comboLookup, models[i])) attempts[i].defer = defer;
   }
-  return ranked.map((x) => x.m);
+  if (deferUnsupported) {
+    for (let i = capable; i < attempts.length; i++) attempts[i].lastResort = true;
+  }
+  return attempts;
 }
 
 /**
@@ -428,7 +437,7 @@ export function isZeroContentResponse(data) {
  * @param {Object} options
  * @param {Object} options.body - Request body
  * @param {string[]} options.models - Array of model strings to try
- * @param {Function} options.handleSingleModel - Function to handle single model: (body, modelStr) => Promise<Response>
+ * @param {Function} options.handleSingleModel - (body, modelStr, defer?) => Promise<Response>
  * @param {Object} options.log - Logger object
  * @param {string} [options.comboName] - Name of the combo (for round-robin tracking)
  * @param {Object} [options.attemptUsage] - Caller-owned scratch carrying the
@@ -436,17 +445,18 @@ export function isZeroContentResponse(data) {
  *   with their combo (D13/CB2). The loop resets and fills
  *   `comboName`/`member`/`attempt`/`reachedUpstream` before each dispatch; the
  *   caller (chat.js) flips `reachedUpstream` past the breaker/capacity gates and
- *   fills `connectionId`, plus the per-request `apiKey`/`endpoint`. It is passed
- *   as an object rather than as a 3rd argument to `handleSingleModel` so that
- *   injected callback's arity stays exactly as every existing caller wrote it.
+ *   fills `connectionId`, plus the per-request `apiKey`/`endpoint`. Deferred
+ *   attempts keep the scratch of the combo that originally planned them.
  *   Absent ⇒ this loop records no combo-attributed usage (capability adapter,
  *   other modalities: behaviour identical to before this feature).
  * @param {string} [options.comboStrategy] - Strategy: "fallback", "round-robin", or "smart"
  * @param {number|string} [options.comboStickyLimit=1] - Requests per combo model before switching
- * @param {boolean} [options.autoSwitch=true] - Capability auto-switch (chat)
- * @param {Function} [options.shouldContinueOnSuccess] - Optional: (response, ctx) => boolean|Promise<boolean>.
- *   When true, a 2xx response is treated as soft-miss and the next member is tried.
- *   Default undefined preserves historical behavior (return on first 2xx).
+ * @param {boolean} [options.autoSwitch=true] - Capability auto-switching
+ * @param {Function} [options.shouldContinueOnSuccess] - Treat a 2xx as a soft miss when true
+ * @param {Object} [options.comboLookup] - Combo members by name for this request
+ * @param {Set<string>} [options.comboPath] - Active ancestors for nested capability lookups
+ * @param {Function} [options.capabilityRank] - Shared adapter and routing rank for this branch
+ * @param {Function} [options.deferUnsupported] - Queue last-resort attempts behind capable siblings
  * @param {string|null} [options.sessionId=null] - Client session identifier for prompt cache retention
  * @param {string} [options.smartPolicy="smart"] - Policy: "smart" (adaptive ≥80%), "strict" (lock 1st model), "per-turn", or "custom"
  * @param {boolean} [options.sessionSticky=true] - Keep chosen model across session requests to retain prompt cache
@@ -465,6 +475,10 @@ export async function handleComboChat({
   comboStickyLimit = 1,
   autoSwitch = true,
   shouldContinueOnSuccess,
+  comboLookup = null,
+  comboPath = null,
+  capabilityRank = null,
+  deferUnsupported = null,
   sessionId = null,
   smartPolicy = "smart",
   sessionSticky = true,
@@ -557,11 +571,13 @@ export async function handleComboChat({
     rotatedModels = getRotatedModels(models, comboName, comboStrategy, comboStickyLimit);
   }
 
+  let rank = null;
   // Auto-switch: float models that satisfy the request's required capabilities to the front.
   if (autoSwitch) {
     const required = detectRequiredCapabilities(body);
     if (required.size > 0) {
-      const reordered = reorderByCapabilities(rotatedModels, required);
+      rank = capabilityRank || createCapabilityRanker(required, comboLookup, comboPath);
+      const reordered = reorderByCapabilities(rotatedModels, required, comboLookup, rank, comboPath);
       if (reordered[0] !== rotatedModels[0]) {
         log.info("COMBO", `auto-switch for [${[...required].join(",")}] → ${reordered[0]}`);
       }
@@ -587,25 +603,31 @@ export async function handleComboChat({
     discardBody(requestScopedFailure?.response);
   };
 
-  for (let i = 0; i < rotatedModels.length; i++) {
-    const modelStr = rotatedModels[i];
-    if (attemptUsage) {
-      // Reset before dispatch: a stale `reachedUpstream` would blame an
-      // untried member for the previous one's failure.
-      attemptUsage.comboName = comboName || null;
-      attemptUsage.member = modelStr;
-      attemptUsage.attempt = i + 1;
-      attemptUsage.reachedUpstream = false;
-      attemptUsage.connectionId = undefined;
-      // Capacity-adapter label for THIS attempt (caller maps its added models
-      // to the capability that pulled them in); null for configured members.
-      attemptUsage.adapter = attemptUsage.adapterByModel?.[modelStr] ?? null;
-      attemptUsage.hasNextMember = i < rotatedModels.length - 1 || !!attemptUsage.parentHasNextMember;
+  const clearSticky = activeStickyModel && sessionId ? (model) => {
+    if (model === activeStickyModel) clearStickyComboSession(comboName, sessionId);
+  } : null;
+  if (attemptUsage) attemptUsage.comboName = comboName || null;
+  const attempts = planComboAttempts(rotatedModels, handleSingleModel, clearSticky, comboLookup, rank, deferUnsupported, attemptUsage);
+  for (let i = 0; i < attempts.length; i++) {
+    const { model: modelStr, run, defer, onFailure, lastResort, usage, index } = attempts[i];
+    // Hand off only after visiting children, so their last resorts keep depth-first order.
+    if (deferUnsupported && lastResort) {
+      deferUnsupported(attempts.slice(i));
+      break;
     }
-    log.info("COMBO", `Trying model ${i + 1}/${rotatedModels.length}: ${modelStr}`);
+    const isLastModel = i === attempts.length - 1 && !attemptUsage?.parentHasNextMember;
+    if (usage) {
+      usage.member = modelStr;
+      usage.attempt = index + 1;
+      usage.reachedUpstream = false;
+      usage.connectionId = undefined;
+      usage.adapter = usage.adapterByModel?.[modelStr] ?? null;
+      usage.hasNextMember = !isLastModel;
+    }
+    log.info("COMBO", `Trying model ${i + 1}/${attempts.length}: ${modelStr}`);
 
     try {
-      const result = await handleSingleModel(body, modelStr);
+      const result = defer ? await run(body, modelStr, defer) : await run(body, modelStr);
       
       // Success (2xx). A 2xx is necessary but NOT sufficient: Gemini aborts (e.g.
       // MALFORMED_FUNCTION_CALL) still return 200 and stream empty content, which would
@@ -613,7 +635,6 @@ export async function handleComboChat({
       // Order: the caller's opt-in continue policy first (fork), then upstream's SSE
       // empty-content peek, then the JSON zero-content soft miss on a non-final seat.
       if (result.ok) {
-        const isLastModel = i === rotatedModels.length - 1;
         if (typeof shouldContinueOnSuccess === "function") {
           let cont = false;
           try {
@@ -624,7 +645,7 @@ export async function handleComboChat({
           if (cont) {
             discardBody(lastSoftSuccess);
             lastSoftSuccess = result;
-            recordAttemptFailure(attemptUsage, result.status, new Error("2xx rejected by the continue policy (soft miss)"));
+            recordAttemptFailure(usage, result.status, new Error("2xx rejected by the continue policy (soft miss)"));
             log.warn("COMBO", `Model ${modelStr} soft-miss (continue policy), trying next`);
             continue;
           }
@@ -647,24 +668,18 @@ export async function handleComboChat({
         }
 
         if (!peeked) {
-          // Non-streaming (or non-SSE) response — not the peek's job.
-          // Upstream 8f4e3800: a 2xx JSON body with zero usable content on a non-final
-          // seat is a soft miss too. Treated like the continue policy above (kept as the
-          // fallback response, recorded as a failed attempt) so it never turns into an
-          // error body carrying HTTP 200 when every later seat also fails.
+          // The zero-content JSON check applies on a non-final seat.
           if (!isLastModel) {
             const contentType = result.headers?.get?.("content-type") || "";
             if (contentType.includes("application/json")) {
               try {
                 const peekBody = await result.clone().json();
                 if (isZeroContentResponse(peekBody)) {
-                  if (comboStrategy === "smart" && sessionId && modelStr === activeStickyModel) {
-                    clearStickyComboSession(comboName, sessionId);
-                  }
+                  log.warn("COMBO", `Model ${modelStr} returned HTTP 200 with zero usable content, falling back to next model`);
+                  onFailure?.(modelStr);
                   discardBody(lastSoftSuccess);
                   lastSoftSuccess = result;
-                  recordAttemptFailure(attemptUsage, result.status, new Error("2xx rejected: zero usable content"));
-                  log.warn("COMBO", `Model ${modelStr} returned HTTP 200 with zero usable content, trying next`);
+                  recordAttemptFailure(usage, result.status, new Error("2xx rejected: zero usable content"));
                   continue;
                 }
               } catch {
@@ -695,9 +710,7 @@ export async function handleComboChat({
         }
 
         log.warn("COMBO", `Model ${modelStr} returned empty (${reasonLabel}) — falling through to next candidate`);
-        if (comboStrategy === "smart" && sessionId && modelStr === activeStickyModel) {
-          clearStickyComboSession(comboName, sessionId);
-        }
+        onFailure?.(modelStr);
         // Drain/close the discarded stream in the background so its usage logging still runs.
         discardBody(peeked.response);
         // An empty generation is a failed attempt: same bookkeeping as any other
@@ -705,14 +718,12 @@ export async function handleComboChat({
         lastError = `empty generation (${reasonLabel})`;
         lastStatus = 502;
         failures.push(`${modelStr}:empty`);
-        recordAttemptFailure(attemptUsage, result.status, new Error(`2xx rejected: ${lastError}`));
+        recordAttemptFailure(usage, result.status, new Error(`2xx rejected: ${lastError}`));
         continue;
       }
 
       // If the model that failed was the session-sticky model, clear it so next turns re-evaluate
-      if (comboStrategy === "smart" && sessionId && modelStr === activeStickyModel) {
-        clearStickyComboSession(comboName, sessionId);
-      }
+      onFailure?.(modelStr);
 
       // Extract error info from response
       let errorText = result.statusText || "";
@@ -775,7 +786,7 @@ export async function handleComboChat({
         lastError = errorText || String(result.status);
         lastStatus = result.status;
         failures.push(`${modelStr}:${result.status}`);
-        recordAttemptFailure(attemptUsage, result.status);
+        recordAttemptFailure(usage, result.status);
         continue;
       }
 
@@ -793,7 +804,7 @@ export async function handleComboChat({
         lastError = errorText || String(result.status);
         lastStatus = result.status;
         failures.push(`${modelStr}:${result.status}`);
-        recordAttemptFailure(attemptUsage, result.status);
+        recordAttemptFailure(usage, result.status);
         continue;
       }
 
@@ -809,23 +820,21 @@ export async function handleComboChat({
       lastError = errorText || String(result.status);
       lastStatus = result.status;
       failures.push(`${modelStr}:${result.status}`);
-      recordAttemptFailure(attemptUsage, result.status);
+      recordAttemptFailure(usage, result.status);
       log.warn("COMBO", `Model ${modelStr} failed, trying next`, { status: result.status });
     } catch (error) {
       // Catch unexpected exceptions to ensure fallback continues
-      if (comboStrategy === "smart" && sessionId && modelStr === activeStickyModel) {
-        clearStickyComboSession(comboName, sessionId);
-      }
+      onFailure?.(modelStr);
       lastError = error.message || String(error);
       lastStatus = 500;
       failures.push(`${modelStr}:threw`);
-      recordAttemptFailure(attemptUsage, null, error);
+      recordAttemptFailure(usage, null, error);
       log.warn("COMBO", `Model ${modelStr} threw error, trying next`, { error: lastError });
     }
   }
 
   // All members soft-missed (e.g. empty web results) with no hard error — return last 2xx.
-  if (lastSoftSuccess && lastError == null) {
+  if (lastSoftSuccess && lastError == null && !deferUnsupported && !attemptUsage?.parentHasNextMember) {
     log.info("COMBO", "All models soft-missed; returning last success envelope");
     return lastSoftSuccess;
   }

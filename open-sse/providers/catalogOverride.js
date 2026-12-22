@@ -20,9 +20,11 @@ export const CATALOG_RAW_FILE = path.join(DATA_DIR, "model-catalog-raw.json");
 export const CATALOG_VERSION = 4;
 
 const EMPTY = { models: {}, providers: {}, costs: {}, prices: {}, lifecycle: {} };
+const STAT_TTL_MS = 5000;
 const TEST_CACHE_MTIME = -2; // sentinel: skip disk reload (see __setCatalogCacheForTests)
 let cache = EMPTY;
 let cachedMtime = -1;
+let lastCheckedAt = 0;
 
 // "zai-org/GLM-4.6V:free" -> "glm-4.6v"
 function baseId(model) {
@@ -33,6 +35,11 @@ function baseId(model) {
 
 function load() {
   if (cachedMtime === TEST_CACHE_MTIME) return cache;
+  const now = Date.now();
+  if (lastCheckedAt > 0 && now - lastCheckedAt < STAT_TTL_MS) {
+    return cache;
+  }
+  lastCheckedAt = now;
   let mtime;
   try {
     mtime = fs.statSync(CATALOG_FILE).mtimeMs;
@@ -215,6 +222,7 @@ export function getCatalogPricing(provider, model) {
 export function invalidateCatalog() {
   cachedMtime = -1;
   localMtime = -1;
+  lastCheckedAt = 0;
 }
 
 // Test-only: inject a parsed catalog without touching disk.

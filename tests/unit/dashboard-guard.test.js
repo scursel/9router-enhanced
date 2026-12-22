@@ -63,6 +63,12 @@ describe("dashboard guard public LLM API access", () => {
     mocks.verifyDashboardAuthToken.mockResolvedValue(false);
   });
 
+  it.each(["/api/usage/stats", "/api/usage/keys"])("protects %s as a dashboard route", async (pathname) => {
+    expect((await proxy(request(pathname))).status).toBe(401);
+    mocks.getSettings.mockResolvedValue({ requireLogin: false });
+    expect(await proxy(request(pathname))).toBe(mocks.nextResponse);
+  });
+
   it("allows loopback public LLM API without API key", async () => {
     const response = await proxy(localRequest("/v1/chat/completions", { host: "localhost:20128" }));
 

@@ -277,17 +277,15 @@ const CODEX_EXTENDED_CAPS = { ...CODEX_GPT_56_DEFAULT_CAPS, contextWindow: 87200
 // the generic pattern rather than merging with it.
 const DEVIN_CLI_GPT_CAPS = { vision: true, reasoning: true, search: true, thinkingFormat: "openai", contextWindow: 200000, maxOutput: 128000 };
 
+const MUSE_EMBER_CAPS = { vision: true, videoInput: true, pdf: true, reasoning: true, thinkingFormat: "openai", contextWindow: 1048576, maxOutput: 524288 };
+
 /**
  * Provider-specific capability overrides. Keyed by provider alias/id.
  */
 export const PROVIDER_CAPABILITIES = {
-  // Meta Model API: models.dev files these under its `meta` id, and that feed
-  // carries limits and modalities only, never the reasoning flag. The entry
-  // keeps Muse Ember 1.1 advertised with reasoning, vision and its 1M window
-  // from the first start, before and independently of the catalog sync.
-  // Limits per models.dev meta/muse-ember-1.1 (context 1048576, output 524288).
+  // The native Meta API additionally accepts audio (models.dev meta entry).
   muse: {
-    "muse-ember-1.1": { vision: true, videoInput: true, pdf: true, audioInput: true, reasoning: true, thinkingFormat: "openai", contextWindow: 1048576, maxOutput: 524288 },
+    "muse-ember-1.1": { ...MUSE_EMBER_CAPS, audioInput: true },
   },
   minimax: {
     "MiniMax-M4": { tools: true, vision: true, reasoning: true, thinkingFormat: "claude-adaptive", thinkingCanDisable: false, contextWindow: 1000000, maxOutput: 262144 },
@@ -331,6 +329,9 @@ export const PROVIDER_CAPABILITIES = {
   // `thinking` object (400: unknown field "thinking") and wants reasoning_effort.
   // Overrides the global entry, whose z.ai shape is correct for z.ai itself.
   "opencode-go": {
+    // OpenCode Go caps Muse Ember output at 270000 (models.dev opencode-go entry) instead of
+    // Meta's 524288. Stated in full because the provider override short-circuits the catalog overlay.
+    "muse-ember-1.1": { vision: true, videoInput: true, pdf: true, reasoning: true, thinkingFormat: "openai", contextWindow: 1048576, maxOutput: 270000 },
     "glm-5.3-flash": { vision: true, videoInput: true, pdf: true, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: false, contextWindow: 1000000, maxOutput: 131072 },
     // OpenCode Go's claude-haiku-5-5 rejects `thinking.type.enabled` — the shape the
     // global *claude*haiku* → claude-budget pattern sends — with 400: `"thinking.type.enabled"
@@ -858,6 +859,8 @@ export const PATTERN_CAPABILITIES = [
 
 
   // ── OpenCode Free Muse Spark (multimodal text+image; OpenAI Responses reasoning supports up to xhigh) ─
+  // ── Meta Muse Ember (models.dev: 1048576 context, 524288 output, image/video/pdf input, reasoning) ─
+  { pattern: "*muse*ember*",    caps: MUSE_EMBER_CAPS },
   { pattern: "*muse*spark*",    caps: { vision: true, reasoning: true, thinkingFormat: "openai", contextWindow: 1048576, maxOutput: 131072 } },
   // ── Others ───────────────────────────────────────────────────────
   { pattern: "*hunyuan*",       caps: { reasoning: true, thinkingFormat: "hunyuan", contextWindow: 262144, maxOutput: 262144 } },
@@ -920,9 +923,9 @@ export function resolveComboOutputPolicy(comboName, { comboStrategies = {}, glob
  *
  * @param {string[]} comboModels   member strings ("prefix/model", nested combo name, alias)
  * @param {Object|null} [comboLookup] combo name → members array, for nested combos
+ * @param {(member: string, target: object, defaults: object) => (object|null)} [resolveCaps]
  * @param {Object} [options]
  * @param {(member: string) => ({provider: string|null, model: string}|null)} [options.resolveMember]
- * @param {(member: string, target: object, defaults: object) => (object|null)} [options.resolveCaps]
  * @param {"primary"|"min"} [options.outputPolicy="min"]
  * @param {string} [options.rootComboName] seed for the cycle guard (matches chat comboPath)
  * @param {(comboName: string) => ("primary"|"min"|null|undefined)} [options.resolveOutputPolicy]
@@ -930,8 +933,7 @@ export function resolveComboOutputPolicy(comboName, { comboStrategies = {}, glob
  * @param {string} [options.globalStrategy="fallback"]
  * @returns {object|null} full capabilities object, or null when no member resolves
  */
-export function aggregateComboCapabilities(comboModels, comboLookup = null, options = {}) {
-  const opts = typeof options === "function" ? { resolveCaps: options } : (options || {});
+export function aggregateComboCapabilities(comboModels, comboLookup = null, resolveCaps = null, opts = {}) {
   const outputPolicy = opts.outputPolicy === "primary" ? "primary" : "min";
   const visited = new Set();
   if (typeof opts.rootComboName === "string" && opts.rootComboName) visited.add(opts.rootComboName);
@@ -947,7 +949,7 @@ export function aggregateComboCapabilities(comboModels, comboLookup = null, opti
     opts.resolveMember || splitMember,
     0,
     visited,
-    opts.resolveCaps || null,
+    resolveCaps,
     outputPolicy,
     resolveOutputPolicy,
   );

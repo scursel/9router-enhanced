@@ -6,7 +6,7 @@ vi.mock("../../open-sse/utils/proxyFetch.js", () => ({
 
 import { proxyAwareFetch } from "../../open-sse/utils/proxyFetch.js";
 import { getUsageForProvider } from "../../open-sse/services/usage.js";
-import { getOpenRouterUsage, parseOpenRouter } from "../../open-sse/services/usage/openrouter.js";
+import { getOpenRouterUsage } from "../../open-sse/services/usage/openrouter.js";
 import { getCommandCodeUsage, parseCommandCode, commandCodeMonthlyTotal } from "../../open-sse/services/usage/commandcode.js";
 import { getXiaomiMimoUsage, parseMimo } from "../../open-sse/services/usage/xiaomiMimo.js";
 import { USAGE_SUPPORTED_PROVIDERS, USAGE_APIKEY_PROVIDERS } from "../../src/shared/constants/providers.js";
@@ -34,86 +34,51 @@ describe("Quota Collectors - Unit Tests", () => {
   });
 
   describe("OpenRouter Usage Collector", () => {
-    it("returns error message when API key is missing", async () => {
-      const res = await getOpenRouterUsage(null);
-      expect(res).toEqual({
-        message: "OpenRouter API key not available.",
-        quotas: {},
+    it("returns an actionable message when API key is missing", async () => {
+      expect(await getOpenRouterUsage(null)).toEqual({
+        message: "OpenRouter API key not available. Add a key to view usage.",
+      });
+      expect(proxyAwareFetch).not.toHaveBeenCalled();
+    });
+
+    it("fetches key limits and paid credits with their respective units", async () => {
+      proxyAwareFetch.mockResolvedValueOnce(jsonResponse({ data: {
+        is_free_tier: false,
+        effective_budget: { limit_usd: 50, spend_usd: 10, resets_at: "2026-09-01T00:00:00Z" },
+        free_model_daily_requests: { used: 4, limit: 50 },
+      } }));
+      proxyAwareFetch.mockResolvedValueOnce(jsonResponse({ data: { total_credits: 100, total_usage: 25 } }));
+      const result = await getOpenRouterUsage("sk-or-v1-testkey");
+      expect(proxyAwareFetch.mock.calls.map(([url]) => url)).toEqual([
+        "https://openrouter.ai/api/v1/key", "https://openrouter.ai/api/v1/credits",
+      ]);
+      expect(proxyAwareFetch.mock.calls[0][1].headers.Authorization).toBe("Bearer sk-or-v1-testkey");
+      expect(result.quotas).toEqual({
+        credits: { name: "Credits", unit: "USD", used: 25, total: 100, resetAt: null },
+        budget: { name: "Budget", unit: "USD", used: 10, total: 50, resetAt: "2026-09-01T00:00:00.000Z" },
+        free_requests: { name: "Free requests", unit: "requests", used: 4, total: 50, resetAt: expect.stringMatching(/T00:00:00\.000Z$/) },
       });
     });
 
-    it("fetches credits first and parses total_credits / total_usage", async () => {
-      proxyAwareFetch.mockResolvedValueOnce(
-        jsonResponse({
-          total_credits: 100,
-          total_usage: 25,
-        }),
-      );
-
-      const res = await getOpenRouterUsage("sk-or-v1-testkey");
-
+    it("does not fetch credits for free keys", async () => {
+      proxyAwareFetch.mockResolvedValueOnce(jsonResponse({ data: {
+        is_free_tier: true, free_model_daily_requests: { used: 3, limit: 50 },
+      } }));
+      const result = await getOpenRouterUsage("sk-or-v1-testkey");
       expect(proxyAwareFetch).toHaveBeenCalledTimes(1);
-      expect(proxyAwareFetch).toHaveBeenCalledWith(
-        "https://openrouter.ai/api/v1/credits",
-        expect.objectContaining({
-          headers: expect.objectContaining({
-            Authorization: "Bearer sk-or-v1-testkey",
-          }),
-        }),
-        undefined,
-      );
-
-      expect(res).toEqual({
-        plan: "Credits",
-        quotas: {
-          "Credits (USD)": {
-            used: 25,
-            total: 100,
-            remainingPercentage: 75,
-            resetAt: null,
-            unlimited: false,
-          },
-        },
-      });
+      expect(result.quotas).toEqual({ free_requests: expect.objectContaining({ unit: "requests", used: 3, total: 50 }) });
     });
 
-    it("falls back to /auth/key when /credits returns null parse", async () => {
-      // /credits returns 404 or empty json
-      proxyAwareFetch.mockResolvedValueOnce(jsonResponse({ error: "Not found" }, 404));
-      // /auth/key returns key limit data
-      proxyAwareFetch.mockResolvedValueOnce(
-        jsonResponse({
-          data: {
-            limit: 50,
-            usage: 10,
-            is_free_tier: false,
-            limit_reset: "2026-09-01T00:00:00Z",
-          },
-        }),
-      );
-
-      const res = await getOpenRouterUsage("sk-or-v1-testkey");
-
-      expect(proxyAwareFetch).toHaveBeenCalledTimes(2);
-      expect(res.plan).toBe("API key");
-      expect(res.quotas["Key limit (USD)"]).toEqual({
-        used: 10,
-        total: 50,
-        remainingPercentage: 80,
-        resetAt: "2026-09-01T00:00:00.000Z",
-        unlimited: false,
-      });
+    it.each([401, 403, 500])("does not disclose upstream error body on HTTP %s", async status => {
+      proxyAwareFetch.mockResolvedValueOnce(jsonResponse({ message: "secret-key-fixture" }, status));
+      const result = await getOpenRouterUsage("secret-key-fixture");
+      expect(result.message).toBe(status === 500 ? "OpenRouter usage API error (500)" : "OpenRouter authentication failed. Check the API key.");
+      expect(proxyAwareFetch).toHaveBeenCalledTimes(1);
     });
 
-    it("returns 401 error message when both endpoints fail with 401", async () => {
-      proxyAwareFetch.mockResolvedValueOnce(jsonResponse({ message: "Unauthorized" }, 401));
-      proxyAwareFetch.mockResolvedValueOnce(jsonResponse({ message: "Unauthorized" }, 401));
-
-      const res = await getOpenRouterUsage("invalid-key");
-      expect(res).toEqual({
-        message: "OpenRouter quota API error (401).",
-        quotas: {},
-      });
+    it("does not disclose transport error text", async () => {
+      proxyAwareFetch.mockRejectedValueOnce(new Error("secret-key-fixture"));
+      expect(await getOpenRouterUsage("secret-key-fixture")).toMatchObject({ message: "Unable to fetch OpenRouter usage right now." });
     });
   });
 
@@ -265,16 +230,15 @@ describe("Quota Collectors - Unit Tests", () => {
 
   describe("getUsageForProvider integration with USAGE_HANDLERS", () => {
     it("routes openrouter via getUsageForProvider", async () => {
-      proxyAwareFetch.mockResolvedValueOnce(
-        jsonResponse({ total_credits: 50, total_usage: 10 }),
-      );
+      proxyAwareFetch.mockResolvedValueOnce(jsonResponse({ data: { is_free_tier: false } }));
+      proxyAwareFetch.mockResolvedValueOnce(jsonResponse({ data: { total_credits: 50, total_usage: 10 } }));
 
       const res = await getUsageForProvider({
         provider: "openrouter",
         apiKey: "sk-or-key",
       });
 
-      expect(res.quotas["Credits (USD)"].total).toBe(50);
+      expect(res.quotas.credits.total).toBe(50);
     });
 
     it("routes commandcode via getUsageForProvider", async () => {

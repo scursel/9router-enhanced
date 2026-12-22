@@ -102,11 +102,12 @@ describe("models.dev sync reaches the Muse provider", () => {
     expect(hasKnownContextLimits("muse", "muse-ember-1.1")).toBe(true);
   });
 
-  it("scopes the Muse Ember 1.1 entry to the muse provider", () => {
+  it("inherits upstream Ember limits on resellers, but scopes native audio to muse", () => {
     setCatalogSource(null);
-    // The same weights behind another gateway keep their own numbers.
     const reseller = getCapabilitiesForModel("tokenharbor", "muse-ember-1.1");
-    expect(reseller.contextWindow).toBe(FLOOR.contextWindow);
-    expect(reseller.reasoning).toBe(false);
+    expect(reseller.contextWindow).toBe(1048576);
+    expect(reseller.maxOutput).toBe(524288);
+    expect(reseller.reasoning).toBe(true);
+    expect(reseller.audioInput).toBe(false);
   });
 });

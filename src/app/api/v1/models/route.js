@@ -67,32 +67,36 @@ const ALIAS_TO_PROVIDER_ID = {
   ...ALIAS_TO_ID,
 };
 
-// Per-provider live model resolvers. Each receives a connection record and
-// returns { models: [{ id, name? }, ...] } | null on failure.
-// Adding a provider here makes /v1/models prefer the live catalog for it.
-//
-// LIVE_TIER_PROVIDERS still run on a curated account, where id replacement is
-// off, so the curated ids can pick up per-account promo tier. Qoder is also in
-// LIVE_CATALOG_PROVIDERS: an uncurated visible listing replaces the static
-// registry with the live catalog, and a failed fetch leaves the registry in place.
-const LIVE_TIER_PROVIDERS = new Set(["qoder", "qoder-cn"]);
+const OPENCODE_CACHE_TTL_MS = 5 * 60 * 1000;
+const OPENCODE_ERROR_TTL_MS = 30 * 1000;
+const OPENCODE_FETCH_TIMEOUT_MS = 4000;
+let opencodeModelsCache = { result: null, expiresAt: 0 };
+let opencodeModelsInflight = null;
 
-const LIVE_MODEL_RESOLVERS = {
-  minimax: async (conn) => {
-    const { policy, egressBlocked } = await buildDiscoveryProxyPolicy(conn.providerSpecificData || {});
-    if (egressBlocked) return null;
-    const routed = createDiscoveryFetchImpl(policy);
-    return routed === fetch
-      ? resolveMiniMaxModels(conn)
-      : resolveMiniMaxModels(conn, routed, policy);
-  },
-  opencode: async (conn) => {
+export function resetOpencodeModelsCache() {
+  opencodeModelsCache = { result: null, expiresAt: 0 };
+  opencodeModelsInflight = null;
+}
+
+async function fetchOpencodeLiveModels() {
+  const now = Date.now();
+  if (opencodeModelsCache.expiresAt > now) {
+    return opencodeModelsCache.result;
+  }
+  if (opencodeModelsInflight) return opencodeModelsInflight;
+
+  opencodeModelsInflight = (async () => {
     try {
       const res = await fetch("https://opencode.ai/zen/v1/models", {
         headers: { "x-opencode-client": "desktop" },
         cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(OPENCODE_FETCH_TIMEOUT_MS),
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        opencodeModelsCache = { result: opencodeModelsCache.result, expiresAt: Date.now() + OPENCODE_ERROR_TTL_MS };
+        return opencodeModelsCache.result;
+      }
       const data = await res.json();
       const raw = Array.isArray(data?.models) ? data.models : Array.isArray(data?.data) ? data.data : [];
       const KNOWN_FREE = new Set(["big-pickle"]);
@@ -113,11 +117,34 @@ const LIVE_MODEL_RESOLVERS = {
           if (m.capabilities?.tools?.supported) caps.tools = true;
           return { id, name: m.name || id, capabilities: Object.keys(caps).length ? caps : undefined };
         });
-      return models.length ? { models } : null;
+      const result = models.length ? { models } : null;
+      opencodeModelsCache = { result, expiresAt: Date.now() + OPENCODE_CACHE_TTL_MS };
+      return result;
     } catch {
-      return null;
+      opencodeModelsCache = { result: opencodeModelsCache.result, expiresAt: Date.now() + OPENCODE_ERROR_TTL_MS };
+      return opencodeModelsCache.result;
+    } finally {
+      opencodeModelsInflight = null;
     }
+  })();
+
+  return opencodeModelsInflight;
+}
+
+// Per-provider live model resolvers. Each receives a connection record and
+// returns { models: [{ id, name? }, ...] } | null on failure.
+// Adding a provider here makes /v1/models prefer the live catalog for it.
+// Qoder live promo tiers still apply when curated ids prevent replacing the catalog.
+const LIVE_TIER_PROVIDERS = new Set(["qoder", "qoder-cn"]);
+
+const LIVE_MODEL_RESOLVERS = {
+  minimax: async (conn) => {
+    const { policy, egressBlocked } = await buildDiscoveryProxyPolicy(conn.providerSpecificData || {});
+    if (egressBlocked) return null;
+    const routed = createDiscoveryFetchImpl(policy);
+    return routed === fetch ? resolveMiniMaxModels(conn) : resolveMiniMaxModels(conn, routed, policy);
   },
+  opencode: () => fetchOpencodeLiveModels(),
   kiro: async (conn) => {
     const result = await resolveKiroModels({
       accessToken: conn.accessToken,
@@ -450,7 +477,11 @@ export async function buildModelsList(kindFilter, options = {}) {
   } catch (e) {
     console.log("Could not fetch disabled models");
   }
-  const isDisabled = (alias, modelId) => Array.isArray(disabledByAlias[alias]) && disabledByAlias[alias].includes(modelId);
+  const isProviderDisabled = (alias) =>
+    Array.isArray(disabledByAlias[alias]) && disabledByAlias[alias].includes("*");
+  const isDisabled = (alias, modelId) =>
+    Array.isArray(disabledByAlias[alias]) &&
+    (disabledByAlias[alias].includes("*") || disabledByAlias[alias].includes(modelId));
 
   const connectionsByProvider = new Map();
   const activeConnectionByProvider = new Map();
@@ -544,6 +575,11 @@ export async function buildModelsList(kindFilter, options = {}) {
         || getProviderAlias(providerId)
         || staticAlias
       ).trim();
+      // Skip providers disabled via the "*" wildcard sentinel before running
+      // any live catalog fetch (including noAuth providers such as opencode).
+      if (isProviderDisabled(outputAlias) || isProviderDisabled(staticAlias) || isProviderDisabled(providerId)) {
+        continue;
+      }
       const providerModels = PROVIDER_MODELS[staticAlias] || [];
       const isCompatibleProvider =
         isOpenAICompatibleProvider(providerId) || isAnthropicCompatibleProvider(providerId);
@@ -1065,7 +1101,7 @@ export async function buildModelsList(kindFilter, options = {}) {
           // per-model table. Omitted when the model has no reasoning.
           const thinkingCaps = typeof caps?.reasoning === "boolean"
             ? caps
-            : { ...getCapabilitiesForModel(providerId, modelId, catalogProvider), ...caps };
+            : { ...(catalog?.caps || getCapabilitiesForModel(providerId, modelId, catalogProvider)), ...caps };
           const thinkingLevels = getThinkingLevels(providerId, modelId, thinkingCaps);
           if (Array.isArray(thinkingLevels) && thinkingLevels.length > 0) model.thinking_levels = thinkingLevels;
         }
@@ -1117,24 +1153,22 @@ export async function buildModelsList(kindFilter, options = {}) {
     } else if ((combo.kind || LLM_KIND) === LLM_KIND) {
       // Inherit from the members: without this a combo is an id with no limits,
       // so clients guess its window from the name and guess high. The resolver
-      // maps custom connection prefixes and model aliases back to provider ids
-      // (upstream's static-seat comboSeatCapabilities covers only static aliases).
+      // maps custom connection prefixes and model aliases back to provider ids.
       // context_length (MIN) and max_completion_tokens (primary for ordered
       // fallback; MIN for RR/smart/fusion) are independent routing estimates.
       // Nested children use their own effective strategy via comboStrategies.
       // An unmeasured compatible member can inherit a name-based window.
       // Carry that provenance when it sets the minimum, including nested combos.
       const estimatedWindows = new Set();
-      const caps = aggregateComboCapabilities(combo.models, comboMembersByName, {
+      const caps = aggregateComboCapabilities(combo.models, comboMembersByName, (_member, { provider, model }, defaults) => {
+        const measured = providerMetadata.get(provider)?.(model);
+        if (!measured?.contextWindow && (isOpenAICompatibleProvider(provider) || isAnthropicCompatibleProvider(provider))) {
+          estimatedWindows.add(defaults.contextWindow);
+        }
+        const resolved = { ...defaults, ...measured };
+        return { ...measured, thinkingLevels: getThinkingLevels(provider, model, resolved) };
+      }, {
         resolveMember: resolveComboMember,
-        resolveCaps: (_member, { provider, model }, defaults) => {
-          const measured = providerMetadata.get(provider)?.(model);
-          if (!measured?.contextWindow && (isOpenAICompatibleProvider(provider) || isAnthropicCompatibleProvider(provider))) {
-            estimatedWindows.add(defaults.contextWindow);
-          }
-          const resolved = { ...defaults, ...measured };
-          return { ...measured, thinkingLevels: getThinkingLevels(provider, model, resolved) };
-        },
         rootComboName: combo.name,
         outputPolicy: resolveComboOutputPolicy(combo.name, {
           comboStrategies,

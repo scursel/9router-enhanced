@@ -126,10 +126,12 @@ describe("aggregateComboCapabilities — context/output limits", () => {
     const forward = aggregateComboCapabilities(
       ["opencode-go/mimo-v2.5", "opencode-go/kimi-k2.5"],
       null,
+      null,
       { resolveMember, outputPolicy: "primary" },
     );
     const reversed = aggregateComboCapabilities(
       ["opencode-go/kimi-k2.5", "opencode-go/mimo-v2.5"],
+      null,
       null,
       { resolveMember, outputPolicy: "primary" },
     );
@@ -207,13 +209,13 @@ describe("aggregateComboCapabilities — member resolution", () => {
   it("uses resolveMember to map connection prefixes and aliases", () => {
     const resolveMember = (m) => (m === "fast" ? { provider: "claude", model: "claude-sonnet-5" }
       : m.startsWith("myprefix/") ? { provider: "openai", model: m.slice(9) } : null);
-    const caps = aggregateComboCapabilities(["fast", "myprefix/gpt-4o-mini", "bare-provider"], null, { resolveMember });
+    const caps = aggregateComboCapabilities(["fast", "myprefix/gpt-4o-mini", "bare-provider"], null, null, { resolveMember });
     expect(caps.reasoning).toBe(true);
     expect(caps.contextWindow).toBe(128000);
   });
 
   it("returns null when no member resolves", () => {
-    expect(aggregateComboCapabilities(["x"], null, { resolveMember: () => null })).toBeNull();
+    expect(aggregateComboCapabilities(["x"], null, null, { resolveMember: () => null })).toBeNull();
   });
 
   it("limitsKnown is not part of the public shape", () => {

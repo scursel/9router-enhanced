@@ -707,16 +707,15 @@ function ComboCard({ combo, getCaps, comboByName = {}, resolveMember, activeProv
   // generic patterns and under-report the limits. getCaps carries the server's
   // answer for /api/models; sparseComboCapsOverride drops estimated DEFAULT floors
   // so dashboard aggregation matches /v1/models discovery.
-  const resolveCaps = (member, target, defaults) => sparseComboCapsOverride(getCaps?.(member));
+  const resolveCaps = (member) => sparseComboCapsOverride(getCaps?.(member));
   const aggregateOpts = {
     resolveMember,
-    resolveCaps,
     rootComboName: combo.name,
     outputPolicy: resolveComboOutputPolicy(combo.name, { comboStrategies, globalStrategy }),
     comboStrategies,
     globalStrategy,
   };
-  const comboCaps = aggregateComboCapabilities(combo.models, comboByName, aggregateOpts);
+  const comboCaps = aggregateComboCapabilities(combo.models, comboByName, resolveCaps, aggregateOpts);
 
   return (
     <Card padding="sm" className={`group ${selected ? "ring-1 ring-primary/40 bg-primary/[0.03]" : ""}`}>
@@ -751,7 +750,7 @@ function ComboCard({ combo, getCaps, comboByName = {}, resolveMember, activeProv
                     <span>{model}</span>
                     <CapacityBadges caps={
                       comboByName[model]
-                        ? aggregateComboCapabilities(comboByName[model], comboByName, {
+                        ? aggregateComboCapabilities(comboByName[model], comboByName, resolveCaps, {
                           ...aggregateOpts,
                           rootComboName: model,
                           outputPolicy: resolveComboOutputPolicy(model, { comboStrategies, globalStrategy }),

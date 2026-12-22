@@ -8,11 +8,11 @@ const resolveMember = (m) => {
   return i === -1 ? { provider: null, model: m } : { provider: m.slice(0, i), model: m.slice(i + 1) };
 };
 
-const primary = (models, lookup = null, extra = {}) =>
-  aggregateComboCapabilities(models, lookup, { resolveMember, outputPolicy: "primary", ...extra });
+const primary = (models, lookup = null, { resolveCaps = null, ...extra } = {}) =>
+  aggregateComboCapabilities(models, lookup, resolveCaps, { resolveMember, outputPolicy: "primary", ...extra });
 
-const minPolicy = (models, lookup = null, extra = {}) =>
-  aggregateComboCapabilities(models, lookup, { resolveMember, outputPolicy: "min", ...extra });
+const minPolicy = (models, lookup = null) =>
+  aggregateComboCapabilities(models, lookup, null, { resolveMember, outputPolicy: "min" });
 
 describe("aggregateComboCapabilities outputPolicy: primary", () => {
   it("ordered Claude+Workhorse advertises Claude output and MIN context", () => {
@@ -31,6 +31,7 @@ describe("aggregateComboCapabilities outputPolicy: primary", () => {
     const resolve = makeComboMemberResolver([], {});
     const caps = aggregateComboCapabilities(
       ["cc/claude-sonnet-5-5", "workhorse/qwen38-gguf-mtp(high)"],
+      null,
       null,
       { resolveMember: resolve, outputPolicy: "primary" },
     );
@@ -61,7 +62,7 @@ describe("aggregateComboCapabilities outputPolicy: primary", () => {
 
   it("round-robin child keeps MIN even when the parent is ordered primary", () => {
     const lookup = { rr: ["cc/claude-sonnet-5-5", "workhorse/qwen38-gguf-mtp"] };
-    const caps = aggregateComboCapabilities(["rr"], lookup, {
+    const caps = aggregateComboCapabilities(["rr"], lookup, null, {
       resolveMember,
       outputPolicy: "primary",
       comboStrategies: { rr: { fallbackStrategy: "round-robin" } },
@@ -78,11 +79,8 @@ describe("aggregateComboCapabilities outputPolicy: primary", () => {
     const caps = aggregateComboCapabilities(
       ["custom/all-unknown-zz"],
       null,
-      {
-        resolveMember,
-        outputPolicy: "primary",
-        resolveCaps: () => ({ contextWindow: 0, maxOutput: Number.NaN }),
-      },
+      () => ({ contextWindow: 0, maxOutput: Number.NaN }),
+      { resolveMember, outputPolicy: "primary" },
     );
     expect(caps.contextWindow).toBe(200000);
     expect(caps.maxOutput).toBe(64000);
@@ -123,6 +121,7 @@ describe("aggregateComboCapabilities outputPolicy: min (dynamic strategies)", ()
     const caps = aggregateComboCapabilities(
       ["cc/claude-sonnet-5-5", "workhorse/qwen38-gguf-mtp"],
       null,
+      null,
       { resolveMember },
     );
     expect(caps.maxOutput).toBe(16384);
@@ -144,7 +143,7 @@ describe("cycle nesting does not throw", () => {
       B: ["A", "workhorse/qwen38-gguf-mtp"],
     };
     // Pass member list + rootComboName (same shape as /v1/models), so B skips A.
-    const caps = aggregateComboCapabilities(lookup.A, lookup, {
+    const caps = aggregateComboCapabilities(lookup.A, lookup, null, {
       resolveMember,
       outputPolicy: "primary",
       rootComboName: "A",

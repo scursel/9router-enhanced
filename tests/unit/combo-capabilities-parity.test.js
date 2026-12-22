@@ -97,7 +97,7 @@ describe("/v1/models combo capabilities match the dashboard", () => {
     it(label, async () => {
       const inner = { id: "c2", name: "inner", models: ["work/claude-sonnet-5"] };
       const entry = await entryFor("PARITY", models, [inner]);
-      const dashboard = aggregateComboCapabilities(models, { PARITY: models, inner: inner.models }, {
+      const dashboard = aggregateComboCapabilities(models, { PARITY: models, inner: inner.models }, null, {
         resolveMember: makeComboMemberResolver(CONNECTIONS, ALIASES),
         outputPolicy: resolveComboOutputPolicy("PARITY", {}),
         rootComboName: "PARITY",

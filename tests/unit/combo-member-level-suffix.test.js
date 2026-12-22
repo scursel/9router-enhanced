@@ -14,7 +14,7 @@ describe("combo member resolver strips a thinking-level suffix", () => {
 
   it("aggregates the codex context window for a suffixed member", () => {
     const resolveMember = makeComboMemberResolver([], {});
-    const caps = aggregateComboCapabilities(["cx/gpt-5.6-sol(high)"], null, { resolveMember });
+    const caps = aggregateComboCapabilities(["cx/gpt-5.6-sol(high)"], null, null, { resolveMember });
     expect(caps.contextWindow).toBe(372000);
   });
 });
@@ -32,10 +32,7 @@ describe("dashboard resolveCaps strips a thinking-level suffix", () => {
 
   it("keeps the codex window end-to-end through the combo aggregate", () => {
     const resolveMember = makeComboMemberResolver([], {});
-    const caps = aggregateComboCapabilities(["cx/gpt-5.6-sol(high)"], null, {
-      resolveMember,
-      resolveCaps: (k) => resolveCaps({}, {}, k),
-    });
+    const caps = aggregateComboCapabilities(["cx/gpt-5.6-sol(high)"], null, (k) => resolveCaps({}, {}, k), { resolveMember });
     expect(caps.contextWindow).toBe(372000);
   });
 });

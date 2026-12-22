@@ -944,7 +944,7 @@ export function parseQuotaData(provider, data) {
               emptyMessage: quota.emptyMessage || null,
               unlimited: quota.unlimited,
               limitReached: quota.limitReached === true,
-              unit: quota.unit,
+              unit: quota.unit || null,
               isCreditBalance: quota.isCreditBalance,
             });
           });

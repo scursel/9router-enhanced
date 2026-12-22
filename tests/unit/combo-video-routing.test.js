@@ -37,9 +37,10 @@ describe("reorderByCapabilities — videoInput", () => {
     expect(reorderByCapabilities(models, new Set(["videoInput"]))).toEqual(["zai/glm-4.6v"]);
   });
 
-  it("keeps nested combo references (no provider prefix) — they route video themselves", () => {
-    const models = ["deepseek/deepseek-chat", "Gemini3.7", "zai/glm-4.6v"];
-    expect(reorderByCapabilities(models, new Set(["videoInput"]))).toEqual(["zai/glm-4.6v", "Gemini3.7"]);
+  it("keeps capable nested references and excludes known incapable ones", () => {
+    const models = ["deepseek/deepseek-chat", "text", "video", "zai/glm-4.6v"];
+    const lookup = { text: ["anthropic/claude-sonnet-4.6"], video: ["zai/glm-4.6v"] };
+    expect(reorderByCapabilities(models, new Set(["videoInput"]), lookup)).toEqual(["video", "zai/glm-4.6v"]);
   });
 
   it("keeps every member when none can read video (no worse than before)", () => {
