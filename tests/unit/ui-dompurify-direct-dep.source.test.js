@@ -17,7 +17,16 @@ describe("dompurify direct dependency (source)", () => {
   it("declares dompurify directly at the already-resolved range", () => {
     expect(pkg.dependencies.dompurify).toBe("^3.5.1");
     expect(pkg.overrides.dompurify).toBe("^3.5.1");
-    expect(lock.packages["node_modules/dompurify"].version).toBe("3.5.1");
+    // Lockfiles are not versioned, so a fresh install may resolve any release
+    // inside the declared caret range; require same major and >= minimum.
+    const declared = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(pkg.dependencies.dompurify);
+    const installed = /^(\d+)\.(\d+)\.(\d+)/.exec(lock.packages["node_modules/dompurify"].version);
+    expect(installed, "installed dompurify version must be valid semver").not.toBeNull();
+    const have = installed.slice(1).map(Number);
+    const need = declared.slice(1).map(Number);
+    expect(have[0]).toBe(need[0]);
+    const cmp = have.findIndex((v, i) => v !== need[i]);
+    expect(cmp === -1 ? 0 : have[cmp] - need[cmp]).toBeGreaterThanOrEqual(0);
   });
 
   it("keeps the lockfile root in sync with package.json (no drift)", () => {
