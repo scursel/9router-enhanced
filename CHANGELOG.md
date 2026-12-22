@@ -1,3 +1,7 @@
+# v0.6.5-enhanced.2 (2026-12-22)
+
+- **OpenCode gratuito**: `muse-ember-1.1-free` volta a usar Chat Completions. O v0.6.5 original monta o pedido no formato Responses, que essa linha recusa com um falso 429 de limite de uso.
+
 # v0.6.5-enhanced.1 (2026-12-22 — upstream v0.6.5 sync)
 
 - **Sincronização upstream `v0.6.5`**: incorporada a release oficial completa (`e6214d74f`). Onde o original resolve o mesmo problema, vale o código dele.
@@ -5,7 +9,6 @@
 - **Comportamento alterado**: um combo não pula mais um modelo só porque ele sumiu da lista; o erro do provedor leva ao próximo da ordem. Continuam pulados os modelos que o models.dev marca como retirados e que nenhuma conta lista ou seleciona. Um 404 não dispara mais uma sincronização. Os selos de catálogo e o botão Sync por conta deram lugar ao Refresh da página.
 - **Detect, importação e revisão de saúde** pedem uma lista nova ao provedor em vez de usar a lista salva.
 - **Codex**: `gpt-6.3-astra`, `gpt-6.2-astra` e `gpt-reserve` usam a janela oficial de 272 mil tokens e `gpt-6.2-sol`, a de 500 mil.
-- **OpenCode gratuito**: `muse-ember-1.1-free` volta a usar Chat Completions. O v0.6.5 original monta o pedido no formato Responses, que essa linha recusa com um falso 429 de limite de uso.
 - **Segurança**: a descoberta de modelos segue o proxy da conexão e não faz nenhuma chamada quando o proxy obrigatório está indisponível. URLs fixas recusam redirecionamento, a chave do Gemini saiu da URL e a atualização manual exige sessão de administrador.
 
 # v0.6.5 (2026-12-22)
