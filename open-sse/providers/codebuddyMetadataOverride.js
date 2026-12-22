@@ -54,6 +54,7 @@ export function installCodeBuddyMetadataSource() {
 }
 
 function maybeRefresh() {
+  if (globalThis.__routerModelSync) return;
   const state = getState();
   if (Date.now() - state.lastRefreshAttempt < REFRESH_MS) return;
   state.lastRefreshAttempt = Date.now();
@@ -64,6 +65,7 @@ function maybeRefresh() {
  * Warm/refresh the catalog for the active CodeBuddy connections. Never rejects.
  */
 export async function refreshCodeBuddyMetadataFromDb(options = {}) {
+  if (globalThis.__routerModelSync) return;
   // Background refresh is automatic sync: CONNECTION_MODEL_SYNC=off suppresses
   // it (manual/user-driven catalog reads still work). An explicitly injected
   // fetchImpl (tests) bypasses the policy resolution below.

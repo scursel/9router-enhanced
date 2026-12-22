@@ -20,6 +20,10 @@ const mocks = vi.hoisted(() => ({
   getApiKeyByKey: vi.fn(),
 }));
 
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  ...(await import("../helpers/providerCatalogs.js")).catalogRepo(() => mocks.getProviderConnections()),
+}));
 vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({ getApiKeyByKey: mocks.getApiKeyByKey }));
 vi.mock("@/lib/db/repos/combosRepo.js", () => ({ getCombos: mocks.getCombos }));
 vi.mock("@/lib/localDb", () => ({
@@ -160,7 +164,9 @@ describe("/v1/models?scope=all keeps the full routable catalogue", () => {
     const res = await GET(new Request("http://localhost/v1/models?scope=all"));
     const listed = ids((await res.json()).data);
     expect(listed).toContain("my-combo");
-    expect(listed).toContain(`${CLINE_ALIAS}/live/only-model`);
+    // A saved list answers on its own: no live request per call.
+    expect(listed).toContain(`${CLINE_ALIAS}/someone/uncurated-model`);
+    expect(mocks.resolveClineModels).not.toHaveBeenCalled();
     expect(listed).toContain(`${COMPAT}/compat-uncurated`);
     expect(listed).toContain(`${COMPAT}/compat-picked`);
   });

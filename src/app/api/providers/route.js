@@ -1,5 +1,8 @@
 import { vibeProxyConfigError } from "open-sse/executors/mistral-vibe.js";
 import { isVibeKey } from "open-sse/services/usage/mistral.js";
+import { readProviderCatalogs } from "@/lib/db/repos/connectionsRepo.js";
+import { withModelCapabilities } from "@/lib/modelCatalog/discovery";
+import { activeCatalogProviders, catalogModelsByProvider } from "@/shared/utils/selectableModels";
 import { NextResponse } from "next/server";
 import {
   getProviderConnectionById,
@@ -55,7 +58,7 @@ async function normalizeProxyPoolId(proxyPoolId) {
 }
 
 // GET /api/providers - List all connections
-export async function GET() {
+export async function GET(request) {
   try {
     const connections = await getProviderConnections();
 
@@ -80,6 +83,12 @@ export async function GET() {
       };
     });
 
+    if (request?.url && new URL(request.url).searchParams.get("include") === "models") {
+      const catalogs = await readProviderCatalogs(activeCatalogProviders(connections));
+      const liveModels = Object.fromEntries(Object.entries(catalogModelsByProvider(catalogs))
+        .map(([provider, models]) => [provider, withModelCapabilities(provider, models)]));
+      return NextResponse.json({ connections: safeConnections, liveModels });
+    }
     return NextResponse.json({ connections: safeConnections });
   } catch (error) {
     console.log("Error fetching providers:", error);
@@ -232,17 +241,6 @@ export async function POST(request) {
       // name collision is refused rather than silently overwriting a key. #4311
       allowOverwrite: body.id ? true : (body.allowOverwrite === true || body.overwrite === true),
     });
-
-    // First catalog sync: the account's real model list should be visible in
-    // /v1/models and the dashboard without waiting up to 24h for the daily
-    // scheduler. Fire-and-forget and fail-open — a sync failure must never
-    // fail connection creation, and no key material is logged (see
-    // connectionCatalog.js). Marked automatic: CONNECTION_MODEL_SYNC=off
-    // suppresses it (T1.5 M4), the dashboard "Models" button does not.
-    try {
-      const { syncConnectionCatalog } = await import("@/lib/modelSync/connectionCatalog.js");
-      syncConnectionCatalog(newConnection.id, { automatic: true }).catch(() => {});
-    } catch {}
 
     return NextResponse.json(
       { connection: toProviderConnectionResponse(newConnection) },

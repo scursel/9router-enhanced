@@ -6,6 +6,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ getCatalogLifecycle: vi.fn(() => null) }));
 
 // The lifecycle reader, mocked (never touch a real DATA_DIR catalog file).
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  ...(await import("../helpers/providerCatalogs.js")).catalogRepo(async () => (await import("@/lib/localDb")).getProviderConnections()),
+}));
 vi.mock("open-sse/providers/catalogOverride.js", () => ({
   getCatalogLifecycle: mocks.getCatalogLifecycle,
 }));
@@ -116,14 +120,4 @@ describe("combo skip of models.dev-retired members", () => {
     expect(await getComboModels("mix")).toEqual(["claude/dead", "claude/ghost"]);
   });
 
-  it("regression: the twice-unavailable rule still works untouched", async () => {
-    getComboByName.mockResolvedValue({ name: "mix", models: ["claude/old", "claude/new"] });
-    getProviderConnections.mockResolvedValue([
-      catalogConn("claude", [
-        { id: "old", availability: "unavailable", missingSyncs: 2 },
-        { id: "new", availability: "available", missingSyncs: 0 },
-      ]),
-    ]);
-    expect(await getComboModels("mix")).toEqual(["claude/new"]);
-  });
 });

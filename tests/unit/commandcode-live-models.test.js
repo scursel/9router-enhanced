@@ -3,6 +3,7 @@
 // The catalog URL is public, but the route still requires a seeded connection.
 // Self-isolating: DATA_DIR points at a temp dir so seeding never touches ~/.9router.
 import fs from "node:fs";
+import { resetCatalogPool } from "../helpers/providerCatalogs.js";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
@@ -99,6 +100,8 @@ async function getModels(connectionId) {
   const req = new Request(`http://localhost/api/providers/${connectionId}/models`);
   return GET(req, { params: Promise.resolve({ id: connectionId }) });
 }
+
+beforeEach(resetCatalogPool);
 
 describe("CommandCode catalog — live models reach the dashboard", () => {
   it("returns the vendor catalog with display copy and capability flags", async () => {

@@ -2,6 +2,10 @@
 // combo routing. Each block states the upstream behaviour being restored.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  ...(await import("../helpers/providerCatalogs.js")).catalogRepo(async () => (await import("@/lib/localDb")).getProviderConnections()),
+}));
 vi.mock("@/lib/localDb", () => ({
   getModelAliases: vi.fn(async () => ({})),
   getComboByName: vi.fn(async () => null),
@@ -62,16 +66,6 @@ describe("combo member filtering is fail-open", () => {
     expect(members.length).toBeGreaterThan(0);
   });
 
-  it("still strips a member when at least one other remains routable", async () => {
-    getComboByName.mockResolvedValue({ name: "mix", models: ["bai/gone", "bai/live"] });
-    getProviderConnections.mockResolvedValue([
-      catalogConn("bai", [
-        { id: "gone", availability: "unavailable" },
-        { id: "live", availability: "available" },
-      ]),
-    ]);
-    expect(await getComboModels("mix")).toEqual(["bai/live"]);
-  });
 });
 
 describe("circuit breaker is scoped per model, not per account", () => {

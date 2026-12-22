@@ -1,28 +1,31 @@
-# Model sync catalog (per-account `/models` sync)
+# Model sync catalog (one saved list per provider)
 
-Per-account automatic provider/model catalog, inspired by OmniRoute's
-`modelSyncScheduler` / `modelsDevSync` / `freeModels` / `openrouterCatalog`
-ideas. This implementation is native to 9Router: no OmniRoute code was copied.
+Since v0.6.5 this is the upstream engine: `src/lib/modelCatalog/sync.js` (schedule,
+queue, backoff) and `src/lib/modelCatalog/discovery.js` (how each provider is
+asked). The fork's per-account `src/lib/modelSync` was removed.
 
 ## What syncs, and when
 
-- Each active connection with a declarative GET `/models` endpoint
-  (`modelsFetcher.url` in its registry entry, or a custom node's `baseUrl`)
-  syncs its real model list into `connection.modelCatalog`.
-- First sync: fire-and-forget right after `POST /api/providers` creates the
-  connection (fail-open — creation never fails because sync failed).
-- Recurring: every 24h via `startConnectionCatalogSync()` (boot + 90s);
-  failures retry in 30min. `CONNECTION_MODEL_SYNC=off` disables ALL
-  automatic syncs (scheduler, creation-time, migration-suggestions) via the
-  `syncConnectionCatalog({automatic})` chokepoint — the manual button and
-  API POST keep working (that path passes `{automatic:false}`).
-- Manual: dashboard "Models" button per connection → `POST
-  /api/providers/[id]/model-catalog`, or `GET` to inspect status/counts.
-  Concurrent calls share one in-flight sync per connection; repeats within
-  30s get the cached result with `deduped:true` (no upstream quota burn).
-- Safety: 15s timeout, 3 attempts with backoff, no retry on 401/403/404,
-  empty 200 responses never wipe the previous list, SSRF guard on the URL,
-  and no keys/tokens/response bodies in logs.
+- One saved list per provider (kv scope `providerModels`), shared by its accounts.
+  One available account answers for all of them; a failed account rotates to the next.
+- Every 6h, and when an account is added. Failures retry in 30min and keep the last
+  saved list. `CONNECTION_MODEL_SYNC=off` (fork) stops the schedule only.
+- Manual: **Refresh** on the provider page → `POST /api/providers/[id]/models`
+  (dashboard admin only). Concurrent requests share one sync per provider.
+- `GET /api/providers/[id]/models` serves the saved list. Compatible nodes are asked
+  every time, with the saved list as fallback. Detect, import and health review add
+  `?fresh=1`, which only the internal CLI token may use.
+
+## What the fork adds to the upstream engine
+
+- Compatible nodes (`openai-compatible-*`, `anthropic-compatible-*`), `opencode` and
+  `orcarouter` also sync.
+- Rows keep tier, price, listed capabilities and whether a context window was measured
+  or estimated. A name-based guess is never saved.
+- Egress: requests follow the connection's proxy policy and are not sent when a required
+  proxy is unavailable. Fixed vendor URLs refuse redirects; user-typed base URLs go
+  through the SSRF guard with only their own origin trusted.
+- Failures surface as fixed `warningCode` values, never as upstream text.
 
 ## Discovery scope
 
@@ -32,19 +35,12 @@ aliases); the synced catalogue only enriches those with tier/pricing. The
 catalogue's own ids are advertised only with `?scope=all`, which is what the
 rules below describe — tooling that audits routability must read that scope.
 
-## Removal rule (two consecutive valid syncs)
+## Removal rule
 
-- A model missing from one valid sync becomes `temporarily-absent` and stays
-  advertised in `/v1/models`.
-- Missing from two consecutive valid syncs → `unavailable`: hidden from
-  `/v1/models` and skipped during combo fallback. The stored combo is never
-  edited.
-- Statuses: `never-synced` (no data yet), `error` (sync failing, previous
-  list kept), `stale` (last attempt failed but an older success exists),
-  `ok`. `temporarily-absent` vs `unavailable` is the "might come back" vs
-  "confirmed gone" distinction.
-- Multi-account union: a model stays advertised while ANY active account of
-  that provider still lists it as available.
+- A model missing from the latest valid list leaves `?scope=all`. Models the user added
+  or enabled stay.
+- Combos keep every member: a 404 moves to the next one. The only member skipped up front
+  is one models.dev marks retired that no account lists or enables.
 
 ## Tier precedence (free / credits / paid / unknown)
 
@@ -139,10 +135,10 @@ Local Qwen (HF/Modal) and other non-public hosts stay custom by design.
 
 ## Import picker and daily auto-import
 
-The import picker and daily auto-import feature work in tandem with the per-connection catalog sync described above. They answer a different question: **which discovered models should be added to Available Models?** The relationship is:
+The import picker and daily auto-import feature work in tandem with the provider catalog sync described above. They answer a different question: **which discovered models should be added to Available Models?** The relationship is:
 
-- **Catalog sync** discovers what models exist and are reachable by each connection (each account via its `/models` endpoint), and marks the ones that become unavailable after two consecutive missing syncs. Discovery is automatic and always happens (unless `CONNECTION_MODEL_SYNC=off`).
+- **Catalog sync** discovers what models exist and are reachable through each provider's `/models` endpoint. Discovery is automatic and always happens (unless `CONNECTION_MODEL_SYNC=off`).
 - **Import picker** runs on-demand: open the provider page, click "Import models", and select which discovered models you want to add to your Available Models list. The picker lists models via a **live `/models` call on the active connection** (not the synced catalog) — falling back to the provider's public catalog for providers without an active connection — filters by search/tier/kind/context/patterns, tests each selected model through the gateway before import, and records their actual working kind (llm vs image vs embedding, etc.) from the probes.
 - **Daily auto-import** saves the picker's filters and test setting as a recurring rule per provider, so new models matching those filters are discovered and tested automatically once per day at a configurable hour. Rules are created and removed only from a provider's own Import dialog (the "Use these filters for daily auto-import" checkbox); the Profile page's "Daily Model Auto-Import" settings card only has the global enable toggle, the run hour, and "Run now" — it does not create or edit per-provider rules. Each daily run imports only **new** models (ones not already in Available Models); it never removes models you've already added. A model becomes available the moment it passes a test probe, so the same model tested via the picker (on-demand) or auto-import (scheduled) behaves identically.
 
-The three flows are composable: a connection's catalog sync provides the discovery data; the picker lets you manually curate; and auto-import runs the picker's logic on a schedule. Together, they give you full control over which models are exposed to clients, while keeping discovery automatic and test-before-import as a safeguard against adding broken or misconfigured models.
+The three flows are composable: the catalog sync provides the discovery data; the picker lets you manually curate; and auto-import runs the picker's logic on a schedule. Together, they give you full control over which models are exposed to clients, while keeping discovery automatic and test-before-import as a safeguard against adding broken or misconfigured models.

@@ -10,6 +10,8 @@ import {
 } from "@/shared/constants/providers";
 import { getProviderConnections, getCombos, getCustomModels, getModelAliases, getSettings } from "@/lib/localDb";
 import { getModelMeta } from "@/lib/db/repos/modelMetaRepo.js";
+import { readProviderCatalogs } from "@/lib/db/repos/connectionsRepo.js";
+import { activeCatalogProviders, mergeCatalogModels, supportsLiveCatalog } from "@/shared/utils/selectableModels";
 import { getDisabledModels } from "@/lib/disabledModelsDb";
 import { classifyTier } from "@/shared/utils/modelTier.js";
 import { getKeyAccessContext, filterModelsListForKey } from "@/sse/services/keyAccess.js";
@@ -26,12 +28,11 @@ import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { resolveCodeBuddyModels } from "open-sse/services/codebuddyModels.js";
 import { installCodeBuddyMetadataSource } from "open-sse/providers/codebuddyMetadataOverride.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
-import { buildDiscoveryProxyPolicy, createDiscoveryFetchImpl, fetchDiscoveryPublic } from "@/lib/network/discoveryTransport.js";
+import { buildDiscoveryProxyPolicy, createDiscoveryFetchImpl, fetchDiscoveryPublic, modelsUrlFromBase, originOf } from "@/lib/network/discoveryTransport.js";
 import { aggregateComboCapabilities, capabilitiesFromServiceKind, resolveComboOutputPolicy, getCapabilitiesForModel, lookupModelCapabilities } from "open-sse/providers/capabilities.js";
 import { getCatalogCost, getCatalogLifecycle } from "open-sse/providers/catalogOverride.js";
 import { makeComboMemberResolver } from "@/shared/utils/comboMemberResolver";
 import { LIVE_CATALOG_PROVIDERS, readListedCapabilities, readListedContextLength } from "@/shared/utils/importProviderModels";
-import { modelsUrlFromBase } from "@/lib/modelSync/connectionCatalog.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 
@@ -168,7 +169,7 @@ const LIVE_MODEL_RESOLVERS = {
     const { policy, egressBlocked } = await buildDiscoveryProxyPolicy(conn.providerSpecificData || {});
     if (egressBlocked) return null;
     const routed = createDiscoveryFetchImpl(policy);
-    return routed === fetch ? resolveMiniMaxModels(conn) : resolveMiniMaxModels(conn, routed, policy);
+    return routed === fetch ? resolveMiniMaxModels(conn) : resolveMiniMaxModels(conn, routed, false, policy);
   },
   opencode: () => fetchOpencodeLiveModels(),
   kiro: async (conn) => {
@@ -341,10 +342,6 @@ function catalogLifecycleFor(providerId, modelId) {
   }
 }
 
-function originOf(url) {
-  try { return new URL(url).origin; } catch { return null; }
-}
-
 async function fetchCompatibleModels(connection, signal) {
   if (!connection?.apiKey) return [];
 
@@ -509,6 +506,13 @@ export async function buildModelsList(kindFilter, options = {}) {
     Array.isArray(disabledByAlias[alias]) &&
     (disabledByAlias[alias].includes("*") || disabledByAlias[alias].includes(modelId));
 
+  let catalogs = new Map();
+  try {
+    catalogs = await readProviderCatalogs(activeCatalogProviders(connections));
+  } catch (error) {
+    console.warn("[models] Failed to load saved catalogs", error.name);
+  }
+
   const connectionsByProvider = new Map();
   const activeConnectionByProvider = new Map();
   for (const conn of connections) {
@@ -623,10 +627,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       // the curated list is stored PER ACCOUNT, but discovery answers for the
       // whole provider, so EVERY active connection contributes its curated ids
       // — the provider advertises a curated model while any account that
-      // lists it has not confirmed it gone. Within one account the synced
-      // catalogue still decides status: `unavailable` removes the id from
-      // that account's contribution, `temporarily-absent` keeps it (one
-      // absence is not removal).
+      // lists it. The synced catalogue is one saved list per provider.
       const providerConnections = connectionsByProvider.get(providerId) || [];
       const stripProviderPrefix = (modelId) => {
         if (modelId.startsWith(`${outputAlias}/`)) return modelId.slice(outputAlias.length + 1);
@@ -641,29 +642,15 @@ export async function buildModelsList(kindFilter, options = {}) {
         const enabled = combined
           .filter((id) => typeof id === "string" && id.trim() !== "")
           .map((id) => id.trim());
-        const catalogModels = Array.isArray(c?.modelCatalog?.models) ? c.modelCatalog.models : [];
-        const available = new Set();
-        const unavailable = new Set();
-        for (const model of catalogModels) {
-          const id = typeof model?.id === "string" && model.id.trim() !== ""
-            ? stripProviderPrefix(model.id.trim())
-            : null;
-          if (!id) continue;
-          if (model.availability === "unavailable") {
-            if (!available.has(id)) unavailable.add(id);
-          } else {
-            available.add(id);
-            unavailable.delete(id);
-          }
-        }
-        return { account: c, enabled, available, unavailable, hasCatalog: catalogModels.length > 0 };
+        return { account: c, enabled };
       });
+      const catalogEntry = catalogs.get(providerId);
+      const syncedModels = catalogEntry ? mergeCatalogModels(providerId, catalogEntry.models) : [];
+      const syncedIds = new Set(syncedModels.map((model) => stripProviderPrefix(model.id)));
       // Live account evidence for the models.dev lifecycle (T-D): every id at
-      // least one account's synced catalogue still lists (anything but
-      // `unavailable` counts, including temporarily-absent) OR any active
-      // account curates in its enabledModels (F35, REV-B nit 3). The feed may
-      // hide a model, but never one an account still claims — symmetric with
-      // the "missing from 2 syncs" rule. Gateway-prefixed catalogue ids also
+      // the provider's synced catalogue still lists OR any active account curates
+      // in its enabledModels (F35, REV-B nit 3). The feed may hide a model, but
+      // never one an account still claims. Gateway-prefixed catalogue ids also
       // match on their last segment.
       const accountListedIds = new Set();
       const addLiveEvidence = (rawIds) => {
@@ -675,14 +662,12 @@ export async function buildModelsList(kindFilter, options = {}) {
           if (id.includes("/")) accountListedIds.add(id.split("/").pop());
         }
       };
+      addLiveEvidence(catalogEntry?.models.map((model) => model.id));
       for (const view of accountViews) {
-        addLiveEvidence(view.available);
         // F35 (REV-B nit 3): a curated enabledModels id is listing evidence
-        // even without a synced catalogue — revoked only by that SAME
-        // account's own `unavailable` entry, the same exclusion the curated
-        // union below applies. Conservative rule intact: feed retired +
-        // NO account listing it = still hidden.
-        addLiveEvidence(view.enabled.filter((id) => !view.unavailable.has(stripProviderPrefix(id))));
+        // even without a synced catalogue. Conservative rule intact: feed
+        // retired + NO account listing it = still hidden.
+        addLiveEvidence(view.enabled);
       }
       const hasExplicitEnabledModels = accountViews.some((v) => v.enabled.length > 0);
 
@@ -698,14 +683,11 @@ export async function buildModelsList(kindFilter, options = {}) {
         };
         for (const view of accountViews) {
           if (view.enabled.length > 0) {
-            for (const modelId of view.enabled) {
-              if (view.unavailable.has(stripProviderPrefix(modelId))) continue;
-              pushCurated(modelId);
-            }
-          } else if (view.hasCatalog) {
-            // Sibling account without curation: its synced catalogue is its
-            // own list of available models, so it joins the union too.
-            for (const modelId of view.available) pushCurated(modelId);
+            for (const modelId of view.enabled) pushCurated(modelId);
+          } else {
+            // Sibling account without curation: the synced catalogue is its
+            // list of available models, so it joins the union too.
+            for (const modelId of syncedIds) pushCurated(modelId);
           }
           // An account with neither curated ids nor a synced catalogue lists
           // nothing of its own — it must not resurrect ids the others curated
@@ -730,15 +712,8 @@ export async function buildModelsList(kindFilter, options = {}) {
         rawModelIds = providerModels.map((model) => model.id);
       }
 
-      // Account catalogues are authoritative when a provider publishes /models.
-      // Unlike the static seed they can add new provider models without a
-      // 9Router release. The union across every active account of this
-      // provider decides: a model stays advertised while any account still
-      // lists it as available (removal needs two consecutive confirmed
-      // absences per account — see connectionCatalog.js). Entries retained
-      // only for audit stay out of discovery, but remain in stored combos.
-      const syncedModels = (connectionsByProvider.get(providerId) || [])
-        .flatMap((c) => (Array.isArray(c?.modelCatalog?.models) ? c.modelCatalog.models : []));
+      // The synced catalogue is authoritative when a provider publishes /models:
+      // unlike the static seed it can add new models without a 9Router release.
       const tierById = new Map();
       const tierPricingById = new Map();
       const syncedKindById = new Map();
@@ -749,33 +724,13 @@ export async function buildModelsList(kindFilter, options = {}) {
       for (const model of syncedModels) {
         const modelId = model?.id;
         if (typeof modelId !== "string" || modelId.trim() === "") continue;
-        const incomingTier = typeof model?.tier === "string" ? model.tier : null;
-        const storedTier = tierById.get(modelId);
-        // Merge policy: free wins over everything; paid/credits overwrite
-        // unknown; never downgrade free to paid/credits/unknown.
-        const shouldTakeTier = incomingTier && (
-          !storedTier
-          || incomingTier === "free"
-          || (storedTier === "unknown" && incomingTier !== "unknown")
-        );
-        if (shouldTakeTier) {
-          tierById.set(modelId, incomingTier);
-          if (model?.pricing) tierPricingById.set(modelId, model.pricing);
-          else tierPricingById.delete(modelId);
-          if (model?.kind) syncedKindById.set(modelId, model.kind);
-        }
+        if (model.tier) tierById.set(modelId, model.tier);
+        if (model.pricing) tierPricingById.set(modelId, model.pricing);
+        const kind = modelKind(model);
+        if (kind !== LLM_KIND) syncedKindById.set(modelId, kind);
       }
       if (includeCatalog && !hasExplicitEnabledModels && syncedModels.length > 0) {
-        const added = new Set();
-        rawModelIds = [];
-        for (const model of syncedModels) {
-          const modelId = model?.id;
-          if (typeof modelId !== "string" || modelId.trim() === "") continue;
-          if (model?.availability === "unavailable") continue;
-          if (added.has(modelId)) continue;
-          added.add(modelId);
-          rawModelIds.push(modelId);
-        }
+        rawModelIds = syncedModels.map((model) => model.id);
       }
       const hasSyncedModels = syncedModels.length > 0;
 
@@ -783,38 +738,23 @@ export async function buildModelsList(kindFilter, options = {}) {
       if (isCompatibleProvider && hasExplicitEnabledModels) {
         // Decide ownership independently of whether a model still needs a live
         // lookup. An unrelated account can list it incidentally during a combo.
-        for (const { account, enabled, unavailable } of accountViews) {
+        for (const { account, enabled } of accountViews) {
           for (const rawId of enabled) {
             const id = stripProviderPrefix(rawId);
-            if (!id || unavailable.has(id)) continue;
+            if (!id) continue;
             const prior = modelOwnerAccount.get(id);
             if (!prior?.apiKey || !prior.providerSpecificData?.baseUrl) modelOwnerAccount.set(id, account);
           }
         }
-        for (const { account, enabled, available } of accountViews) {
+        for (const { account, enabled } of accountViews) {
           if (enabled.length) continue;
-          for (const id of available) {
+          for (const id of syncedIds) {
             if (!modelOwnerAccount.has(id)) modelOwnerAccount.set(id, account);
           }
         }
       }
 
-      const syncedByAccount = new Map();
-      const latestSynced = new Map();
-      for (const account of providerConnections) {
-        const rows = account.modelCatalog?.models;
-        if (!Array.isArray(rows)) continue;
-        const byId = new Map();
-        const timestamp = Date.parse(account.modelCatalog.lastSuccessAt) || 0;
-        for (const row of rows) {
-          if (typeof row?.id !== "string" || row.availability === "unavailable") continue;
-          const id = stripProviderPrefix(row.id);
-          const entry = { row, timestamp };
-          byId.set(id, entry);
-          if (!latestSynced.has(id) || timestamp > latestSynced.get(id).timestamp) latestSynced.set(id, entry);
-        }
-        syncedByAccount.set(account, byId);
-      }
+      const syncedById = new Map((catalogEntry?.models || []).map((row) => [stripProviderPrefix(row.id), row]));
       let liveByAccount = new Map();
       let fullListingAccount = null;
       const aliases = new Set([outputAlias, staticAlias, getProviderAlias(providerId), providerId]);
@@ -861,13 +801,14 @@ export async function buildModelsList(kindFilter, options = {}) {
             }
           }
         }
-        const catalog = owner ? syncedByAccount.get(owner) : latestSynced;
-        const synced = catalog?.get(upstreamId) ?? catalog?.get(modelId);
-        if (synced) {
-          const { row, timestamp } = synced;
+        const row = syncedById.get(upstreamId) ?? syncedById.get(modelId);
+        if (row) {
           measurements.push({
-            timestamp,
+            timestamp: catalogEntry.syncedAt || 0,
             caps: {
+              ...(typeof row.isVL === "boolean" ? { vision: row.isVL } : {}),
+              ...(typeof row.isReasoning === "boolean" ? { reasoning: row.isReasoning } : {}),
+              maxOutput: row.maxOutputTokens,
               ...readListedCapabilities(row),
               contextWindow: readListedContextLength(row) ?? (row.contextLengthEstimated ? null : row.capabilities?.contextWindow),
             },
@@ -930,15 +871,19 @@ export async function buildModelsList(kindFilter, options = {}) {
       // Config-driven live catalog override (e.g. Kiro returns dynamic
       // -thinking/-agentic variants per account). On failure, fall back to
       // whatever rawModelIds already holds.
-      const liveResolver = LIVE_MODEL_RESOLVERS[providerId];
+      // The scheduler owns discovery for providers with an account; without a saved list the
+      // static one stands in. No-auth providers have no account, so their resolver still runs.
+      const saved = syncedModels;
+      const scheduled = globalThis.__routerModelSync && connectionsByProvider.has(providerId) && supportsLiveCatalog(conn);
+      const liveResolver = scheduled ? null : LIVE_MODEL_RESOLVERS[providerId];
       // Curated enabledModels decide which ids are advertised, but they carry no
       // pricing — a tier-only provider still needs its live catalog to tier the
       // curated ids. So curation gates the id replacement, not the resolver.
       const liveReplacesIds =
         !hasExplicitEnabledModels && (includeCatalog || LIVE_CATALOG_PROVIDERS.has(providerId));
-      if (liveResolver && (liveReplacesIds || LIVE_TIER_PROVIDERS.has(providerId))) {
+      if ((saved.length || liveResolver) && (liveReplacesIds || LIVE_TIER_PROVIDERS.has(providerId))) {
         try {
-          const live = await liveResolver(conn);
+          const live = saved.length ? { models: saved } : await liveResolver(conn);
           if (live?.models?.length) {
             if (liveReplacesIds) {
               rawModelIds = live.models.map((m) => m.id);
@@ -954,7 +899,8 @@ export async function buildModelsList(kindFilter, options = {}) {
                     return [m.id, staticKind && staticKind !== LLM_KIND ? staticKind : modelKind(m)];
                   })
               );
-              liveCapabilitiesById = new Map(
+              // Saved rows reach the entry as measured facts (readMetadata), over the static table.
+              if (!saved.length) liveCapabilitiesById = new Map(
                 live.models
                   .filter((m) => m?.id && m.capabilities)
                   .map((m) => [m.id, m.capabilities])
@@ -1107,8 +1053,8 @@ export async function buildModelsList(kindFilter, options = {}) {
         // Emitted at top level because not every client recurses into nested
         // objects; the camelCase `capabilities` block stays for compatibility.
         if (kind === LLM_KIND || allowAsLlm) {
-          let contextWindow = caps?.contextWindow;
-          let maxOutput = caps?.maxOutput;
+          let contextWindow = model.capabilities?.contextWindow;
+          let maxOutput = model.capabilities?.maxOutput;
           // Live-catalog and service-kind capabilities are usually partial
           // (often just { tools: true }), so fill the gaps from the static
           // table rather than emitting null and leaving clients to guess.

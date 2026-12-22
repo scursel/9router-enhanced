@@ -6,9 +6,14 @@
 // 128k because its id contains "deepseek").
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { resetCatalogPool } from "../helpers/providerCatalogs.js";
 
 const h = vi.hoisted(() => ({ connection: null }));
 
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  ...(await import("../helpers/providerCatalogs.js")).catalogRepo(() => [h.connection]),
+}));
 vi.mock("@/models", () => ({
   getProviderConnectionById: async (id) => (h.connection && h.connection.id === id ? h.connection : null),
 }));
@@ -53,6 +58,8 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.fetch = originalFetch;
 });
+
+beforeEach(resetCatalogPool);
 
 describe("openai-compatible /models listing context", () => {
   it("reads vLLM's max_model_len as the provider-reported context", async () => {

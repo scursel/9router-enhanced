@@ -21,6 +21,10 @@ const mocks = vi.hoisted(() => ({
   getCatalogCost: vi.fn(() => null),
 }));
 
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  ...(await import("../helpers/providerCatalogs.js")).catalogRepo(() => mocks.getProviderConnections()),
+}));
 vi.mock("@/lib/localDb", () => ({
   getProviderConnections: mocks.getProviderConnections,
   getCombos: mocks.getCombos,
@@ -126,18 +130,6 @@ describe("F35 /v1/models: curated enabledModels is listing evidence", () => {
     expect(e.lifecycle).toBe("retired");
   });
 
-  it("conservative: the SAME account's `unavailable` entry revokes its curation", async () => {
-    mocks.getProviderConnections.mockResolvedValue([
-      conn("openai", {
-        providerSpecificData: { enabledModels: ["dead-200k"] },
-        modelCatalog: catalog([{ id: "dead-200k", availability: "unavailable" }]),
-      }),
-    ]);
-    installLifecycle({ "openai/dead-200k": "retired" });
-    const ids = (await buildModelsList(["llm"], { skipDynamicFetch: true })).map((m) => m.id);
-    expect(ids).not.toContain("openai/dead-200k");
-  });
-
   it("non-vacuity: retired id NO account lists stays hidden (static seed, no connections)", async () => {
     const providerId = "claude";
     const alias = PROVIDER_ID_TO_ALIAS[providerId] || providerId;
@@ -172,18 +164,4 @@ describe("F35 combo fallback: curated enabledModels keeps a retired member", () 
     expect(await getComboModels("mix")).toEqual(["claude/other"]);
   });
 
-  it("conservative: the member's curation revoked by that same account's unavailable catalogue still skips", async () => {
-    mocks.getComboByName.mockResolvedValue({ name: "mix", models: ["claude/dead", "claude/live"] });
-    mocks.getProviderConnections.mockResolvedValue([
-      conn("claude", {
-        providerSpecificData: { enabledModels: ["dead"] },
-        modelCatalog: catalog([
-          { id: "dead", availability: "unavailable", missingSyncs: 2 },
-          { id: "live", availability: "available" },
-        ]),
-      }),
-    ]);
-    installLifecycle({ "claude/dead": "retired" });
-    expect(await getComboModels("mix")).toEqual(["claude/live"]);
-  });
 });

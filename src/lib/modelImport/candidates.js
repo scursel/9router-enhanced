@@ -84,7 +84,7 @@ export async function fetchLiveModels(providerId, { fetchImpl = fetch } = {}) {
   for (const conn of activeConnections.slice(0, MAX_CONNECTION_ATTEMPTS)) {
     let body;
     try {
-      body = await fetchInternalEndpoint(`${internalBaseUrl()}/api/providers/${conn.id}/models`, fetchImpl);
+      body = await fetchInternalEndpoint(`${internalBaseUrl()}/api/providers/${conn.id}/models?fresh=1`, fetchImpl);
     } catch (error) {
       lastError = error;
       partial = true;

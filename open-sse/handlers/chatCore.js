@@ -18,7 +18,6 @@ import { upstreamResponseHeaders } from "../utils/upstreamHeaders.js";
 import { handleBypassRequest } from "../utils/bypassHandler.js";
 import { trackPendingRequest, appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
 import { isProbeContext, recordProbeUpstreamError } from "../utils/probeContext.js";
-import { triggerReactiveModelSync } from "@/lib/modelSync/reactive.js";
 import * as streamModule from "../utils/stream.js";
 import { getExecutor } from "../executors/index.js";
 import { supportsGrokCliReasoningEffort } from "../config/grokCli.js";
@@ -791,16 +790,6 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
   if (!providerResponse.ok) {
     const { statusCode, message, resetsAtMs } = await parseUpstreamError(providerResponse, executor)
       .finally(() => settlePending(true));
-    // T3.2/RB: upstream 404 == model_not_found (config/errorConfig.js maps the
-    // status; this block only ever sees the provider's own response, never a
-    // local-route 404). The account may have gained/lost this model since the
-    // last catalog sync, so kick off a fire-and-forget automatic resync for
-    // THIS connection (cooldown/dedupe/kill-switch live in the trigger). Not
-    // awaited: the original error below propagates exactly as before — the
-    // failing request is never retried or delayed by this hook.
-    if (!isProbeContext() && statusCode === HTTP_STATUS.NOT_FOUND) {
-      triggerReactiveModelSync({ connectionId, provider, model }, { log });
-    }
     // Upstream (v0.5.91): pass the provider's rate-limit headers through to the client.
     return failUpstream(statusCode, message, resetsAtMs, upstreamResponseHeaders(providerResponse.headers));
   }

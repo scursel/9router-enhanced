@@ -36,7 +36,7 @@ async function fetchModels(url, headers, fetchImpl, proxyOptions) {
  * fails closed under strictProxy); callers without one keep the ambient fetch,
  * which is already the env-proxied global.
  */
-export async function resolveMiniMaxModels(connection, fetchImpl = fetch, proxyOptions = null) {
+export async function resolveMiniMaxModels(connection, fetchImpl = fetch, forceRefresh = false, proxyOptions = null) {
   const key = connection?.apiKey;
   if (!key) return null;
   // The proxy policy is part of the cache identity: two connections may share a
@@ -58,7 +58,7 @@ export async function resolveMiniMaxModels(connection, fetchImpl = fetch, proxyO
   const fingerprint = createHash("sha256").update(`${key}\u0000${proxyTag}`).digest("hex");
   const previous = cache.get(fingerprint);
   if (previous?.pending) return previous.pending;
-  if (previous?.expiresAt > Date.now()) {
+  if (!forceRefresh && previous?.expiresAt > Date.now()) {
     // Callers can display cached values without treating them as a new measurement.
     return previous.result ? { ...previous.result, fromCache: true } : previous.result;
   }
@@ -101,7 +101,7 @@ export async function resolveMiniMaxModels(connection, fetchImpl = fetch, proxyO
       lists,
       expiresAt: Date.now() + (complete ? TTL_MS : 30_000),
     });
-    return result;
+    return forceRefresh && !openai && !anthropic ? null : result;
   })();
   if (cache.size >= MAX_ACCOUNTS && !previous) cache.delete(cache.keys().next().value);
   cache.set(fingerprint, { pending });

@@ -57,6 +57,11 @@ async function fetchClineRawModels(credentials) {
   }
 }
 
+// Price and window as published, so callers can tell free models from paid ones.
+function listedFacts({ pricing, context_length }) {
+  return { ...(pricing && { pricing }), ...(context_length && { context_length }) };
+}
+
 /**
  * Fetch ClinePass live model catalog from Cline's /models endpoint.
  * Returns only models with the cline-pass/ prefix.
@@ -73,6 +78,7 @@ export async function resolveClinepassModels(credentials) {
     .map((m) => ({
       id: m.id,
       name: m.name || m.id,
+      ...listedFacts(m),
     }));
 
   return models.length ? { models } : null;
@@ -129,6 +135,7 @@ export async function resolveClineModels(credentials) {
     .map((m) => ({
       id: m.id,
       name: m.name || m.id,
+      ...listedFacts(m),
     }));
 
   // Free tier: /api/v1/models lists no `cline-free/*` ids, so merge the feed's

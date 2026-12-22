@@ -336,15 +336,6 @@ export function formatPricePerMillion(value) {
   return String(rounded);
 }
 
-export function connectionCanSyncCatalog({
-  modelsFetcher = null,
-  baseUrl = null,
-} = {}) {
-  if (typeof modelsFetcher?.url === "string" && modelsFetcher.url.trim()) return true;
-  return typeof baseUrl === "string" && baseUrl.trim().length > 0;
-}
-
-
 // OpenAI-compatible listings can declare reasoning and limits outside capabilities.
 export function readListedCapabilities(row) {
   const caps = row?.capabilities && typeof row.capabilities === "object" ? { ...row.capabilities } : {};

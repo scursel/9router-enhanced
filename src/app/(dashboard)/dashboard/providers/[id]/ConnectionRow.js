@@ -5,7 +5,6 @@ import { createPortal } from "react-dom";
 import { getStatusVariant as getConnectionStatusVariant } from "@/shared/utils/connectionStatus";
 import PropTypes from "prop-types";
 import { Badge, Toggle, Tooltip, ErrorReason } from "@/shared/components";
-import { describeProviderError } from "@/shared/utils/errorReason";
 import { translate } from "@/i18n/runtime";
 import CooldownTimer from "./CooldownTimer";
 import CircuitBreakerBadge from "../components/CircuitBreakerBadge";
@@ -21,11 +20,9 @@ const STATUS_LABELS = {
   unavailable: "Unavailable",
 };
 
-export default function ConnectionRow({ connection, affectedCombos = [], proxyPools, isOAuth, isFirst, isLast, onMoveUp, onMoveDown, onToggleActive, onUpdateProxy, onEdit, onDelete, oneByOneStatus = null, autoPing = null, circuitBreaker = null, onResetCircuit = null, onCatalogSynced = null, canSyncCatalog = false }) {
+export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst, isLast, onMoveUp, onMoveDown, onToggleActive, onUpdateProxy, onEdit, onDelete, oneByOneStatus = null, autoPing = null, circuitBreaker = null, onResetCircuit = null }) {
   const [showProxyDropdown, setShowProxyDropdown] = useState(false);
   const [updatingProxy, setUpdatingProxy] = useState(false);
-  const [syncingModels, setSyncingModels] = useState(false);
-  const [catalogMessage, setCatalogMessage] = useState("");
   const proxyDropdownRef = useRef(null);
   const proxyBtnRef = useRef(null);
   const [proxyDropdownStyle, setProxyDropdownStyle] = useState(null);
@@ -198,71 +195,6 @@ export default function ConnectionRow({ connection, affectedCombos = [], proxyPo
     return null;
   };
 
-  const catalog = connection.modelCatalog;
-  const catalogModels = catalog?.models || [];
-  const countByTier = (tier) => catalogModels.filter((m) => m.availability !== "unavailable" && m.tier === tier).length;
-  const freeCount = countByTier("free");
-  const creditsCount = countByTier("credits");
-  const paidCount = countByTier("paid");
-  const unknownCount = countByTier("unknown");
-  const availableCount = catalogModels.filter((m) => m.availability !== "unavailable").length;
-  const unavailableModels = catalogModels.filter((m) => m.availability === "unavailable");
-  const pendingModels = catalogModels.filter((m) => m.availability === "temporarily-absent");
-  const curatedHasWarning = catalogModels.some((m) => m.tierSource === "curated");
-  const status = !catalog ? "never-synced"
-    : catalog.lastError && !catalog.lastSuccessAt ? "error"
-    : catalog.lastError ? "stale"
-    : !catalog.lastSuccessAt ? "never-synced"
-    : "ok";
-  const catalogErrorReason = catalog?.lastError ? describeProviderError(catalog.lastError) : null;
-  // The connection test and the model sync usually fail for the same cause
-  // (provider unreachable, bad key). When the row already shows that reason next
-  // to the status pill, repeating it under the model list is only noise.
-  const connectionErrorReason = connection.lastError && connection.isActive !== false
-    ? describeProviderError(connection.lastError)
-    : null;
-  const syncErrorAlreadyShown = Boolean(
-    catalogErrorReason?.title && connectionErrorReason?.title && catalogErrorReason.title === connectionErrorReason.title
-  );
-  const catalogErrorTitle = catalogErrorReason?.title ? translate(catalogErrorReason.title) : null;
-  const stale = (() => {
-    const ts = Date.parse(catalog?.lastSuccessAt || "");
-    if (!Number.isFinite(ts)) return false;
-    return Date.now() - ts > 26 * 60 * 60 * 1000;
-  })();
-  const formatSyncDate = (iso) => {
-    if (!iso) return "—";
-    try { return new Date(iso).toLocaleString(); } catch { return iso; }
-  };
-  const catalogPillDetail = status === "error"
-    ? `${translate("Last sync failed")}: ${catalogErrorTitle || catalog?.lastError || translate("unknown error")}`
-    : `${translate("Last sync")}: ${formatSyncDate(catalog?.lastSuccessAt)}`;
-  const [showCatalogDetails, setShowCatalogDetails] = useState(false);
-  const [tierFilter, setTierFilter] = useState("all");
-  const filteredForDetails = (() => {
-    if (tierFilter === "all") return catalogModels.filter((m) => m.availability !== "unavailable");
-    return catalogModels.filter((m) => m.availability !== "unavailable" && m.tier === tierFilter);
-  })();
-  const syncModels = async () => {
-    if (!canSyncCatalog) return;
-    setSyncingModels(true);
-    setCatalogMessage("");
-    try {
-      const response = await fetch(`/api/providers/${connection.id}/model-catalog`, { method: "POST" });
-      const data = await response.json().catch(() => ({}));
-      if (data.skipped) setCatalogMessage(translate("This provider does not publish a model list."));
-      else if (data.error) setCatalogMessage(data.error);
-      else {
-        const available = data.available ?? data.counts?.available ?? 0;
-        setCatalogMessage(`${translate("Model list updated.")} ${available} ${available === 1 ? translate("model found.") : translate("models found.")} ${translate("Use Import models to add them to Available Models.")}`);
-        if (typeof onCatalogSynced === "function") await onCatalogSynced(data.catalog || null);
-      }
-    } catch {
-      setCatalogMessage(translate("Could not update the model catalog."));
-    } finally {
-      setSyncingModels(false);
-    }
-  };
   const actionCount = 2 + ((proxyPools || []).length > 0 ? 1 : 0) + (autoPing ? 1 : 0);
 
   return (
@@ -326,20 +258,6 @@ export default function ConnectionRow({ connection, affectedCombos = [], proxyPo
                 {getOneByOneLabel()}
               </Badge>
             )}
-            {catalog && (
-              <>
-                {/* Badge ignores title, so the explanation lives on a wrapper and in sr-only text. */}
-                <span title={catalogPillDetail}>
-                  <Badge variant={status === "error" || status === "stale" ? "error" : status === "ok" ? "success" : "default"} size="sm">
-                    {status === "never-synced" ? translate("Not yet synced") : status === "error" ? translate("Sync failed") : status === "stale" ? translate("Stale") : `${availableCount} ${translate("models")}`}
-                  </Badge>
-                  <span className="sr-only">{catalogPillDetail}</span>
-                </span>
-                {catalog.lastSuccessAt && <span className="text-[11px] text-text-muted">{translate("Updated")} {formatSyncDate(catalog.lastSuccessAt)}</span>}
-                {stale && status === "ok" && <span className="text-[11px] text-amber-600 dark:text-amber-400">{translate("Catalog outdated — update now")}</span>}
-                {curatedHasWarning && <span className="text-[11px] text-amber-600 dark:text-amber-400" title={translate("Some models rely on curated rules and pricing may change")}>{translate("Curated rule")}</span>}
-              </>
-            )}
           </div>
           {hasAnyProxy && (
             <div className="mt-1 flex items-center gap-2 flex-wrap">
@@ -358,104 +276,6 @@ export default function ConnectionRow({ connection, affectedCombos = [], proxyPo
               )}
             </div>
           )}
-          {catalog && status !== "never-synced" && status !== "error" && (freeCount + creditsCount + paidCount + unknownCount) > 0 && (
-            <div
-              className="mt-1 flex flex-wrap items-center gap-1"
-              role="group"
-              title={translate("Pricing tier of each discovered model — not your account balance")}
-              aria-label={`${translate("Model pricing tiers")}: ${freeCount} ${translate("free")}, ${creditsCount} ${translate("per request")}, ${paidCount} ${translate("paid")}, ${unknownCount} ${translate("unknown price")}`}
-            >
-              {freeCount > 0 && <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300"aria-label={`${freeCount} ${translate("free")}`} title={translate("Models with no usage charge")}>{freeCount} {translate("free")}</span>}
-              {creditsCount > 0 && <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-300" aria-label={`${creditsCount} ${translate("per request")}`} title={translate("Models billed per request (e.g. image), not token-priced")}>{creditsCount} {translate("per request")}</span>}
-              {paidCount > 0 && <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[11px] text-sky-700 dark:text-sky-300"aria-label={`${paidCount} ${translate("paid")}`} title={translate("Models billed by usage")}>{paidCount} {translate("paid")}</span>}
-              {unknownCount > 0 && <span className="rounded bg-zinc-500/10 px-1.5 py-0.5 text-[11px] text-text-muted"aria-label={`${unknownCount} ${translate("unknown price")}`} title={translate("Models whose price could not be determined")}>{unknownCount} {translate("unknown price")}</span>}
-            </div>
-          )}
-          {catalog && unavailableModels.length > 0 && (
-            <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
-              {unavailableModels.length} {unavailableModels.length === 1 ? translate("saved model is unavailable and will be skipped by combos. Your combos are unchanged until you confirm a change below.") : translate("saved models are unavailable and will be skipped by combos. Your combos are unchanged until you confirm a change below.")}
-              {(affectedCombos || []).length > 0 && ` ${translate("Affected combos:")} ${(affectedCombos || []).join(", ")}.`}
-            </p>
-          )}
-          {catalog && pendingModels.length > 0 && (
-            <p className="mt-1 text-xs text-text-muted">
-              {pendingModels.length} {pendingModels.length === 1 ? translate("model is missing from the latest sync. It stays listed and will be hidden if the next sync does not find it either.") : translate("models are missing from the latest sync. They stay listed and will be hidden if the next sync does not find them either.")}
-            </p>
-          )}
-          {catalog && status !== "never-synced" && availableCount === 0 && (
-            <p className="mt-1 text-xs text-text-muted">{translate("No models loaded yet")}</p>
-          )}
-          {catalog && status !== "never-synced" && availableCount > 0 && (
-            <div className="mt-1">
-              <button
-                type="button"
-                onClick={() => setShowCatalogDetails((v) => !v)}
-                aria-expanded={showCatalogDetails}
-                className="text-xs text-text-muted underline underline-offset-2 hover:text-primary"
-              >
-                {showCatalogDetails ? translate("Hide model list") : `${translate("Show model list")} (${availableCount})`}
-              </button>
-              {showCatalogDetails && (
-                <div className="mt-1 rounded-lg border border-border p-2">
-                  <div className="flex flex-wrap items-center gap-1" role="group" aria-label={translate("Filter models by pricing tier")}>
-                    {[["all", translate("All")], ["free", translate("Free")], ["credits", translate("Per-request")], ["paid", translate("Paid")], ["unknown", translate("Unknown")]].map(([value, label]) => (
-                      <button
-                        key={value}
-                        type="button"
-                        onClick={() => setTierFilter(value)}
-                        aria-pressed={tierFilter === value}
-                        className={`rounded px-2 py-0.5 text-[11px] ${tierFilter === value ? "bg-primary/10 text-primary" : "text-text-muted hover:bg-black/5 dark:hover:bg-white/5"}`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  {curatedHasWarning && (
-                    <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
-                      {translate("Some models rely on curated rules and pricing may change.")}
-                    </p>
-                  )}
-                  <ul className="mt-1 max-h-40 space-y-0.5 overflow-y-auto text-xs">
-                    {filteredForDetails.map((m) => (
-                      <li key={m.id} className="flex items-center justify-between gap-2 py-0.5">
-                        <span className="min-w-0 truncate" title={m.name || m.id}>{m.name || m.id}</span>
-                        <span className="flex shrink-0 items-center gap-1 text-[11px] text-text-muted">
-                          {m.pricing && (m.pricing.prompt !== null || m.pricing.completion !== null) && (
-                            <span title={`${translate("Input")} ${m.pricing.prompt ?? "?"} / ${translate("Output")} ${m.pricing.completion ?? "?"}`}>
-                              {m.pricing.prompt ?? "?"} / {m.pricing.completion ?? "?"}
-                            </span>
-                          )}
-                          <span className={`rounded px-1 py-px ${m.tier === "free" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : m.tier === "credits" ? "bg-amber-500/10 text-amber-700 dark:text-amber-300" : m.tier === "paid" ? "bg-sky-500/10 text-sky-700 dark:text-sky-300" : "bg-zinc-500/10"}`}>
-                            {m.tier === "credits" ? translate("per request") : translate(m.tier || "unknown")}
-                          </span>
-                        </span>
-                      </li>
-                    ))}
-                    {filteredForDetails.length === 0 && <li className="text-text-muted">{translate("No models in this tier.")}</li>}
-                  </ul>
-                  {unavailableModels.length > 0 && (
-                    <div className="mt-1 border-t border-border pt-1">
-                      <p className="text-[11px] font-medium text-amber-600 dark:text-amber-400">{translate("Unavailable — kept in saved combos, skipped at runtime:")}</p>
-                      <ul className="mt-0.5 space-y-0.5 text-[11px] text-text-muted">
-                        {unavailableModels.map((m) => (
-                          <li key={m.id} className="truncate" title={m.name || m.id}>{m.name || m.id}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-          {catalog && status === "error" && (syncingModels || !syncErrorAlreadyShown || availableCount > 0) && (
-            <div className="mt-1 flex flex-wrap items-start gap-1 text-xs text-text-muted">
-              {syncingModels
-                ? <span>{translate("Retrying…")}</span>
-                : !syncErrorAlreadyShown && <ErrorReason error={catalog.lastError} compact className="text-xs" />}
-              {!syncingModels && availableCount > 0 && <span>{translate("Your previous model list is kept.")}</span>}
-            </div>
-          )}
-          {catalogMessage && <p className="mt-1 text-xs text-text-muted" role="status" aria-live="polite">{catalogMessage}</p>}
         </div>
       </div>
       <div className="flex w-full items-center gap-2 sm:w-auto sm:justify-end">
@@ -519,18 +339,6 @@ export default function ConnectionRow({ connection, affectedCombos = [], proxyPo
               </button>
             </Tooltip>
           )}
-          {canSyncCatalog && (
-            <button
-              type="button"
-              onClick={syncModels}
-              disabled={syncingModels}
-              className="flex w-full flex-col items-center rounded px-2 py-1 text-text-muted transition-colors hover:bg-black/5 hover:text-primary disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-white/5"
-              title={translate("Refresh this account's model list. Does not add models to Available Models — use Import models there.")}
-            >
-              <span className={`material-symbols-outlined text-[18px]${syncingModels ? " animate-spin" : ""}`}>{syncingModels ? "progress_activity" : "sync"}</span>
-              <span className="text-[11px] leading-tight">{translate("Sync")}</span>
-            </button>
-          )}
           <button onClick={onEdit} className="flex flex-col items-center rounded px-1.5 py-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5">
             <span className="material-symbols-outlined text-[18px]">edit</span>
             <span className="text-[10px] leading-tight whitespace-nowrap">Edit</span>
@@ -553,7 +361,6 @@ export default function ConnectionRow({ connection, affectedCombos = [], proxyPo
 }
 
 ConnectionRow.propTypes = {
-  affectedCombos: PropTypes.arrayOf(PropTypes.string),
   connection: PropTypes.shape({
     id: PropTypes.string,
     name: PropTypes.string,
@@ -580,8 +387,6 @@ ConnectionRow.propTypes = {
   onMoveDown: PropTypes.func.isRequired,
   onToggleActive: PropTypes.func.isRequired,
   onUpdateProxy: PropTypes.func,
-  onCatalogSynced: PropTypes.func,
-  canSyncCatalog: PropTypes.bool,
   onEdit: PropTypes.func.isRequired,
   onDelete: PropTypes.func.isRequired,
   oneByOneStatus: PropTypes.shape({

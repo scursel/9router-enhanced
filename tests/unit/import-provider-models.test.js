@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  connectionCanSyncCatalog,
   stripProviderPrefix,
   IMPORT_KINDS,
   IMPORT_TIERS,
@@ -67,22 +66,6 @@ describe("buildImportCandidates tier from a provider free flag", () => {
 describe("LIVE_CATALOG_PROVIDERS", () => {
   it("contains the providers whose page shows the live catalog", () => {
     expect([...LIVE_CATALOG_PROVIDERS].sort()).toEqual(["cursor", "qoder", "qoder-cn", "zed"]);
-  });
-});
-
-describe("connectionCanSyncCatalog", () => {
-  it("is true when the provider has a modelsFetcher", () => {
-    expect(
-      connectionCanSyncCatalog({ modelsFetcher: { url: "https://api.cline.bot/api/v1/models" } }),
-    ).toBe(true);
-  });
-
-  it("is true when the account has a baseUrl", () => {
-    expect(connectionCanSyncCatalog({ baseUrl: "https://api.example.com/v1" })).toBe(true);
-  });
-
-  it("is false when neither a fetcher nor a baseUrl exists", () => {
-    expect(connectionCanSyncCatalog({})).toBe(false);
   });
 });
 

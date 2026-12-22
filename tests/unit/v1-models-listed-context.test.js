@@ -16,6 +16,10 @@ const db = vi.hoisted(() => ({
   getSettings: vi.fn(async () => ({})),
 }));
 
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  ...(await import("../helpers/providerCatalogs.js")).catalogRepo(() => db.getProviderConnections()),
+}));
 vi.mock("@/lib/localDb", () => db);
 vi.mock("@/lib/db/repos/modelMetaRepo.js", () => ({ getModelMeta: db.getModelMeta }));
 vi.mock("@/lib/disabledModelsDb", () => ({
@@ -161,18 +165,6 @@ describe("/v1/models live listing of a custom node", () => {
     const models = await buildModelsList(["llm"], { scope: "visible" });
     expect(models.find((m) => m.id === `LCTX/${MODEL}`)?.context_length).toBe(128000);
     expect(nodeCalls()).toHaveLength(1);
-  });
-
-  it("keeps the selection empty when every enabled model is unavailable", async () => {
-    const node = connection();
-    node.providerSpecificData.enabledModels = [MODEL];
-    node.modelCatalog = { models: [{ id: MODEL, availability: "unavailable" }] };
-    db.getProviderConnections.mockResolvedValue([node]);
-    fetchStub.mockResolvedValue(json({ data: [{ id: "unselected-model" }] }));
-
-    const models = await buildModelsList(["llm"], { scope: "all" });
-    expect(models.some((m) => m.id.startsWith("LCTX/"))).toBe(false);
-    expect(nodeCalls()).toHaveLength(0);
   });
 
   it.each([false, true])("uses the contributing account even when another lists the ID (combo: %s)", async (combo) => {

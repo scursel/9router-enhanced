@@ -41,3 +41,18 @@ export async function fetchDiscoveryPublic(url, init, { providerSpecificData, tr
     conclusiveDnsOnCrossOriginRedirect: policy.strictProxy === true,
   });
 }
+
+export function modelsUrlFromBase(baseUrl) {
+  // Chat overrides (Alibaba MaaS, custom OpenAI/Anthropic nodes) store the
+  // full chat endpoint. Strip the chat leaf so /models resolves on the same host.
+  let base = String(baseUrl).trim().replace(/\/$/, "");
+  base = base
+    .replace(/\/chat\/completions$/i, "")
+    .replace(/\/messages$/i, "")
+    .replace(/\/responses$/i, "");
+  return `${base}/models`;
+}
+
+export function originOf(url) {
+  try { return new URL(url).origin; } catch { return null; }
+}

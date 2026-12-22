@@ -36,7 +36,7 @@ vi.mock("@/lib/localDb", () => ({
 vi.mock("@/lib/oauth/providers", () => ({ backfillCodexEmails: vi.fn() }));
 vi.mock("@/lib/usageEligibility", () => ({ isUsageEligible: () => true }));
 vi.mock("open-sse/services/usage.js", () => ({ getUsageForProvider: vi.fn() }));
-vi.mock("open-sse/services/tokenRefresh.js", () => ({ isUnrecoverableRefreshError: () => false }));
+vi.mock("open-sse/services/tokenRefresh.js", async (importOriginal) => ({ ...(await importOriginal()), isUnrecoverableRefreshError: () => false }));
 vi.mock("open-sse/executors/index.js", () => ({ getExecutor: vi.fn() }));
 vi.mock("@/lib/network/connectionProxy", () => ({ resolveConnectionProxyConfig: vi.fn() }));
 vi.mock("@/shared/constants/providers", async (importOriginal) => {

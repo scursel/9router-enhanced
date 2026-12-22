@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetCatalogPool } from "../helpers/providerCatalogs.js";
 
 import {
   NOUS_CHAT_COMPLETIONS_URL,
@@ -14,6 +15,10 @@ const mocks = vi.hoisted(() => ({
   testProxyUrl: vi.fn(),
 }));
 
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  ...(await import("../helpers/providerCatalogs.js")).catalogRepo(async () => [await mocks.getProviderConnectionByIdFromModels()]),
+}));
 vi.mock("next/server", () => ({
   NextResponse: {
     json(body, init = {}) {
@@ -58,6 +63,8 @@ const makeValidationRequest = () => new Request("http://localhost/api/providers/
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ provider: "nous", apiKey: "portal-key" }),
 });
+
+beforeEach(resetCatalogPool);
 
 describe("Nous route wiring (API key + OAuth)", () => {
   beforeEach(() => {

@@ -12,6 +12,10 @@ const mocks = vi.hoisted(() => ({
   getDisabledModels: vi.fn(),
 }));
 
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  ...(await import("../helpers/providerCatalogs.js")).catalogRepo(() => mocks.getProviderConnections()),
+}));
 vi.mock("@/lib/localDb", () => ({
   getProviderConnections: mocks.getProviderConnections,
   getCombos: mocks.getCombos,
@@ -111,34 +115,6 @@ describe("B2: /v1/models/free via buildModelsList tier filter", () => {
 });
 
 describe("B2: união multi-conta com dedup correto (free wins)", () => {
-  it("dedups by id across accounts of the same provider and keeps free tier when any account lists it as free", async () => {
-    mocks.getProviderConnections.mockResolvedValue([
-      conn("bai", { id: "bai-a", modelCatalog: catalog([{ id: "shared", tier: "paid", availability: "available" }]) }),
-      conn("bai", { id: "bai-b", modelCatalog: catalog([{ id: "shared", tier: "free", availability: "available" }]) }),
-    ]);
-    const all = await buildModelsList(["llm"]);
-    const shared = all.filter((m) => m.id === "bai/shared");
-    expect(shared).toHaveLength(1);
-    expect(shared[0].tier).toBe("free");
-  });
-
-  it("lets paid/credits overwrite a prior unknown tier across accounts", async () => {
-    mocks.getProviderConnections.mockResolvedValue([
-      conn("bai", { id: "bai-a", modelCatalog: catalog([{ id: "shared", tier: "unknown", availability: "available" }]) }),
-      conn("bai", { id: "bai-b", modelCatalog: catalog([{ id: "shared", tier: "paid", availability: "available", pricing: { prompt: 0.01, completion: 0.02 } }]) }),
-    ]);
-    const all = await buildModelsList(["llm"]);
-    expect(all.find((m) => m.id === "bai/shared")?.tier).toBe("paid");
-  });
-
-  it("does not let paid overwrite an existing free tier", async () => {
-    mocks.getProviderConnections.mockResolvedValue([
-      conn("bai", { id: "bai-a", modelCatalog: catalog([{ id: "shared", tier: "free", availability: "available" }]) }),
-      conn("bai", { id: "bai-b", modelCatalog: catalog([{ id: "shared", tier: "paid", availability: "available" }]) }),
-    ]);
-    const all = await buildModelsList(["llm"]);
-    expect(all.find((m) => m.id === "bai/shared")?.tier).toBe("free");
-  });
 
   it("single-appearance model is emitted once regardless of account count", async () => {
     mocks.getProviderConnections.mockResolvedValue([

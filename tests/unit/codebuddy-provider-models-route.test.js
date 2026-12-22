@@ -1,7 +1,12 @@
 import fs from "node:fs";
+import { resetCatalogPool } from "../helpers/providerCatalogs.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({ connection: null }));
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  ...(await import("../helpers/providerCatalogs.js")).catalogRepo(() => [db.connection]),
+}));
 vi.mock("@/lib/localDb", () => ({
   getProviderConnections: async () => [db.connection],
   getCombos: async () => [],
@@ -56,6 +61,8 @@ afterEach(() => {
   setProviderThinkingLevelsSource(null);
   vi.unstubAllGlobals();
 });
+
+beforeEach(resetCatalogPool);
 
 describe("CodeBuddy dashboard live catalog", () => {
   it("serves the live catalog through the provider-models route with caps and levels", async () => {

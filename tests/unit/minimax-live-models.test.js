@@ -1,6 +1,11 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetCatalogPool } from "../helpers/providerCatalogs.js";
 
 const db = vi.hoisted(() => ({ connection: null }));
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  ...(await import("../helpers/providerCatalogs.js")).catalogRepo(() => [db.connection]),
+}));
 vi.mock("@/lib/localDb", () => ({
   getProviderConnections: async () => [db.connection],
   getCombos: async () => [],
@@ -22,6 +27,8 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+beforeEach(resetCatalogPool);
 
 describe("MiniMax live discovery", () => {
   it("merges both authenticated catalogs, deduplicates, and preserves non-chat models", async () => {
@@ -112,7 +119,7 @@ describe("MiniMax live discovery", () => {
     });
   });
 
-  it("prefers the declared protocol and marks partial or cached observations as incomplete", async () => {
+  it("prefers the declared protocol and marks partial observations as incomplete, also when saved", async () => {
     db.connection = connection("protocol-choice");
     const fetchImpl = vi.fn(async (url) => Response.json({
       has_more: url === ANTHROPIC,
@@ -128,7 +135,7 @@ describe("MiniMax live discovery", () => {
     expect(first.find((m) => m.id === "MiniMax-M4")?.contextLength).toBe(8192);
     expect(first.find((m) => m.id === "unmeasured")?.listingIncomplete).toBe(true);
     const cached = await getRows();
-    expect(cached.find((m) => m.id === "MiniMax-M4")?.listingIncomplete).toBe(true);
+    expect(cached.find((m) => m.id === "unmeasured")?.listingIncomplete).toBe(true);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 });

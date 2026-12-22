@@ -1,4 +1,4 @@
-// Daily timers — mirrors the modelSync/credentialHealth scheduler shape: a
+// Daily timers — mirrors the credentialHealth scheduler shape: a
 // startup delay, then a recurring tick that re-checks settings and runs the
 // daily auto-import and/or health sweep when due (once per local day, at/
 // after the import hour). Import runs first, then health; health is

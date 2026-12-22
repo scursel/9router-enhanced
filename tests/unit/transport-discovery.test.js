@@ -73,10 +73,10 @@ describe("MiniMax cache fingerprint", () => {
     };
     const fetchImpl = vi.fn(async () => Response.json({ data: [{ id: "MiniMax-A" }] }));
 
-    await resolveMiniMaxModels(conn, fetchImpl, base);
+    await resolveMiniMaxModels(conn, fetchImpl, false, base);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
 
-    await resolveMiniMaxModels(conn, fetchImpl, {
+    await resolveMiniMaxModels(conn, fetchImpl, false, {
       ...base,
       connectionNoProxy: "api.minimax.io",
     });

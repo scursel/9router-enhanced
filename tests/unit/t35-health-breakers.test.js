@@ -211,20 +211,19 @@ describe("t35 matrix — cooldowns and catalogue", () => {
       id: "conn-cat",
       provider: "t35-cat",
       data: {
-        modelCatalog: {
-          models: [{ id: "m1" }],
-          lastSuccessAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
-          lastError: "sync failed",
-        },
       },
     });
+
+    const { getAdapter } = await import("@/lib/db/driver.js");
+    const saved = { provider: "t35-cat", models: [{ id: "m1" }], syncedAt: Date.now() - 3 * 86_400_000 };
+    (await getAdapter()).run("INSERT INTO kv(scope, key, value) VALUES('providerModels', ?, ?)",
+      ["t35-cat", JSON.stringify(saved)]);
 
     const { body } = await matrix();
     const prov = body.providers.find((p) => p.provider === "t35-cat");
     expect(prov.catalog.worst).toBe("stale");
     expect(prov.connections[0].catalogStatus).toBe("stale");
     expect(prov.connections[0].catalogModels).toBe(1);
-    expect(prov.connections[0].catalogLastError).toBe("sync failed");
     // no traffic at all → unknown, even though the catalogue is stale
     expect(prov.status).toBe("unknown");
   });

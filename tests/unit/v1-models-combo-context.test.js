@@ -10,6 +10,10 @@ const db = vi.hoisted(() => ({
   getSettings: vi.fn(async () => ({})),
 }));
 
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  ...(await import("../helpers/providerCatalogs.js")).catalogRepo(() => db.getProviderConnections()),
+}));
 vi.mock("@/lib/localDb", () => db);
 vi.mock("@/lib/db/repos/modelMetaRepo.js", () => ({ getModelMeta: db.getModelMeta }));
 vi.mock("@/lib/disabledModelsDb", () => ({

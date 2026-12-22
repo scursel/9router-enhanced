@@ -26,16 +26,13 @@ export async function register() {
     // Server-only: live CodeBuddy model metadata from /v3/config overlays the
     // static capabilities/levels tables; warm it in the background so chat
     // requests (which never hit /v1/models) see current limits too.
-    const { installCodeBuddyMetadataSource, refreshCodeBuddyMetadataFromDb } =
+    const { installCodeBuddyMetadataSource } =
       await import("open-sse/providers/codebuddyMetadataOverride.js");
     installCodeBuddyMetadataSource();
-    refreshCodeBuddyMetadataFromDb().catch(() => {});
 
-    const { startModelCatalogSync } = await import("@/lib/modelCatalog/sync.js");
+    const { startModelCatalogSync, startProviderModelSync } = await import("@/lib/modelCatalog/sync.js");
     startModelCatalogSync();
-
-    const { startConnectionCatalogSync } = await import("@/lib/modelSync/scheduler.js");
-    startConnectionCatalogSync();
+    startProviderModelSync();
 
     // Daily sweep of saved per-provider auto-import rules (adds new models only).
     const { startAutoModelImport } = await import("@/lib/modelImport/scheduler.js");

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getUsageHistory, getRequestDetails } from "@/lib/usageDb";
 import { getProviderConnections, getSettings } from "@/lib/db/index.js";
 import { getAllCircuitBreakerStatuses } from "open-sse/utils/circuitBreaker.js";
-import { catalogStatus, getConnectionCatalog } from "@/lib/modelSync/connectionCatalog.js";
+import { readProviderCatalogs } from "@/lib/db/repos/connectionsRepo.js";
 import { MODEL_LOCK_PREFIX, MODEL_LOCK_ALL } from "open-sse/services/accountFallback.js";
 import { verifyDashboardAuthToken } from "@/lib/auth/dashboardSession";
 
@@ -73,6 +73,8 @@ const SEVERITY = { unknown: 0, ok: 1, cooldown: 2, degraded: 3, down: 4 };
 const BREAKER_SEVERITY = { DEGRADED: 1, HALF_OPEN: 2, OPEN: 3 };
 const CATALOG_SEVERITY = { ok: 0, "never-synced": 1, stale: 2, error: 3 };
 const OK_BREAKER = "CLOSED";
+/** The provider list refreshes every 6h; a day without success is stale. */
+const CATALOG_STALE_MS = 24 * 60 * 60 * 1000;
 
 const CELL_SEP = "\u0000";
 const cellKey = (provider, model) => `${provider}${CELL_SEP}${model}`;
@@ -354,6 +356,8 @@ export async function GET(request) {
     const records = (Array.isArray(breakerStatuses) ? breakerStatuses : [])
       .filter((s) => s && typeof s.name === "string" && s.name)
       .map((s) => ({ ...s }));
+    const catalogs = await guard("providerCatalogs",
+      readProviderCatalogs(new Set((connections || []).map((conn) => conn.provider))), new Map());
     const consumed = new Set();
     const connsByProvider = new Map();
     const recordsByProvider = new Map();
@@ -387,13 +391,15 @@ export async function GET(request) {
         lockUntil,
         lockModel,
         breaker: breakerDigest(mine),
-        catalogStatus: catalogStatus(conn),
+        catalogStatus: !catalogs.has(provider) ? "never-synced"
+          : now - catalogs.get(provider).syncedAt > CATALOG_STALE_MS ? "stale" : "ok",
         catalog: (() => {
-          const cat = getConnectionCatalog(conn);
+          // One saved list per provider, shared by its accounts.
+          const cat = catalogs.get(provider);
           return {
-            modelCount: cat.models.length,
-            lastSuccessAt: cat.lastSuccessAt || null,
-            lastError: cat.lastError ? String(cat.lastError).slice(0, 200) : null,
+            modelCount: cat?.models.length || 0,
+            lastSuccessAt: cat?.syncedAt ? new Date(cat.syncedAt).toISOString() : null,
+            lastError: null,
           };
         })(),
       });
@@ -568,7 +574,7 @@ export async function GET(request) {
           : "requestDetails recording is off (settings.enableObservability=false), so observed/successRate/avgLatencyMs are empty for every provider — an absence of samples, not a healthy fleet",
         breaker: "in-memory circuit breaker registry — since process start, NOT range-scoped",
         cooldowns: "connection rateLimitedUntil / unavailableUntil / modelLock_* fields",
-        catalog: "modelSync/connectionCatalog status per connection (informational, never health)",
+        catalog: "synced provider model list status (informational, never health)",
         noScore: "categorical thresholds on observed counts only — no blended score is computed",
         readFailures,
       },

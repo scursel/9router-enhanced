@@ -1,6 +1,7 @@
 // Re-export from open-sse with localDb integration
 import { getModelAliases, getComboByName, getProviderNodes, getProviderConnections } from "@/lib/localDb";
 import { getCustomModel } from "@/lib/db/repos/aliasRepo.js";
+import { readProviderCatalogs } from "@/lib/db/repos/connectionsRepo.js";
 import { parseModel as parseModelCore, resolveModelAliasFromMap, getModelInfoCore } from "open-sse/services/model.js";
 import REGISTRY from "open-sse/providers/registry/index.js";
 import { getCatalogLifecycle } from "open-sse/providers/catalogOverride.js";
@@ -111,59 +112,17 @@ export async function getComboModels(modelStr) {
 
   const combo = await getComboByName(modelStr);
   if (combo && combo.models && combo.models.length > 0) {
-    return filterUnavailableComboMembers(combo.models);
+    return filterRetiredComboMembers(combo.models);
   }
   return null;
 }
 
-// A catalog is account-specific. A combo member remains runnable when at least
-// one active account either has not been catalogued yet or still lists it. This
-// deliberately preserves the stored combo: sync only changes routing, never a
-// user's fallback order or aliases. Matching is prefix-aware: gateways report
-// ids like `anthropic/claude-sonnet-5` while the member may carry only the
-// trailing segment.
-function catalogEntryIdMatches(entry, model) {
-  const candidate = String(entry?.id || "");
-  if (!candidate) return false;
-  const bare = model.includes("/") ? model.split("/").pop() : model;
-  if (candidate === model || candidate === bare) return true;
-  const candidateBare = candidate.includes("/") ? candidate.split("/").pop() : candidate;
-  return candidateBare === bare;
-}
-
-function catalogListsModel(catalogModels, providerId, model) {
-  return (catalogModels || []).some((entry) => {
-    if (!entry || entry.availability === "unavailable") return false;
-    return catalogEntryIdMatches(entry, model);
-  });
-}
-
-function catalogKnowsModel(catalogModels, model) {
-  return (catalogModels || []).some((entry) => catalogEntryIdMatches(entry, model));
-}
-
-function connectionHasSyncedCatalog(connection) {
-  // A failed first sync writes `{ models: [], lastError }` with no lastSuccessAt.
-  // That is not a catalog: treating it as one would strip every combo member.
-  return Array.isArray(connection.modelCatalog?.models) && Boolean(connection.modelCatalog.lastSuccessAt);
-}
-
-// F35 (REV-B nit 3): a curated enabledModels id is listing evidence too — the
-// user activated it on purpose, catalogue synced or not. Only that SAME
-// account's own `unavailable` catalogue entry revokes its curation, mirroring
-// the union rule in /v1/models.
-function accountCuratesModel(connection, model) {
-  const raw = connection?.providerSpecificData?.enabledModels;
-  if (!Array.isArray(raw)) return false;
-  const curates = raw.some((id) => typeof id === "string" && id.trim() !== ""
-    && catalogEntryIdMatches({ id: id.trim() }, model));
-  if (!curates) return false;
-  const models = connectionHasSyncedCatalog(connection) ? connection.modelCatalog.models : [];
-  return !models.some((entry) => entry?.availability === "unavailable" && catalogEntryIdMatches(entry, model));
-}
-
-function providerIsPassthrough(providerId) {
-  return REGISTRY.some((entry) => entry.id === providerId && entry.passthroughModels === true);
+// Matching is prefix-aware: gateways report ids like `anthropic/claude-sonnet-5` while
+// the member may carry only the trailing segment.
+function sameModelId(candidate, model) {
+  if (typeof candidate !== "string" || !candidate.trim()) return false;
+  const bare = (id) => id.split("/").pop();
+  return candidate.trim() === model || bare(candidate.trim()) === bare(model);
 }
 
 // models.dev lifecycle signal (T-D), fail-open like everything the catalog
@@ -177,55 +136,41 @@ function feedLifecycleIsRetired(providerId, modelId) {
   }
 }
 
-async function filterUnavailableComboMembers(models) {
-  const connections = await getProviderConnections({ isActive: true });
-  const candidates = await Promise.all(models.map(async (member) => {
-    const info = await getModelInfo(member, { resolveUpstreamId: true });
-    if (!info?.provider || !info?.model) return member;
-    const accounts = connections.filter((connection) => connection.provider === info.provider);
-    if (!accounts.length) return member;
-    const catalogued = accounts.filter(connectionHasSyncedCatalog);
-    const catalogModel = info.upstreamModelId ? stripThinkingSuffix(info.upstreamModelId) : info.model;
-    // A synced catalogue that still lists the member (available or
-    // temporarily-absent) beats every feed signal: the models.dev lifecycle
-    // never removes what an account still lists — same authority shape as the
-    // "missing from 2 syncs" rule (docs/MODEL_SYNC_CATALOG.md). F35 (REV-B
-    // nit 3): an active account's curated enabledModels counts as listing
-    // evidence too, even when that account never synced a catalogue.
-    const listedLive = catalogued.some((connection) =>
-      catalogListsModel(connection.modelCatalog.models, info.provider, catalogModel)
-    ) || accounts.some((connection) => accountCuratesModel(connection, info.model));
-    if (listedLive) return member;
-    const knownSomewhere = catalogued.some((connection) =>
-      catalogKnowsModel(connection.modelCatalog.models, catalogModel)
-    );
-    // Passthrough providers accept ids the listing never heard of (Cline
-    // remaps, user-typed aggregators). Only act on members the catalog
-    // actually listed and then marked unavailable.
-    if (providerIsPassthrough(info.provider) && !knownSomewhere) return member;
-    // models.dev lifecycle (T-D): reaching here means no account lists this
-    // member, so nothing contradicts the feed. A retired/EOL model is skipped
-    // at this SAME decision point that drops a twice-unavailable one —
-    // deprecated/alpha members are never dropped, only annotated elsewhere.
-    if (feedLifecycleIsRetired(info.provider, info.model)) {
+// Skip only combo members that models.dev marks retired AND that no account still lists
+// (synced catalog) or curates (enabledModels). The stored combo is never changed. A model
+// merely absent from a listing keeps its place: lists can be partial, and a real 404 moves
+// the combo to its next member anyway.
+async function filterRetiredComboMembers(models) {
+  const kept = [];
+  for (const member of models) {
+    if (await isRetiredEverywhere(member)) {
       log.warn("COMBO", `skipping "${member}": models.dev marks it retired and no account lists it`);
-      return null;
-    }
-    // Nothing synced yet for this provider: the feed had no opinion, route blind.
-    if (!catalogued.length) return member;
-    const unverifiedSomewhere = accounts.length > catalogued.length;
-    return unverifiedSomewhere ? member : null;
-  }));
-  // Fail-open. The catalog is a routing hint, never an authority over a combo
-  // the user configured: a stale sync, a paginated listing or a plan-scoped
-  // listing can mark every member "unavailable" and erase the whole fallback
-  // chain. When nothing survives, route the stored members and let the provider
-  // return the real error — that is strictly more informative than a synthetic
-  // 503, and it keeps `getComboModels`'s contract (non-empty array, or null).
-  const kept = candidates.filter(Boolean);
-  if (kept.length > 0) return kept;
-  log.warn("COMBO", `every member filtered out by catalog sync — routing the stored combo as-is (${models.join(", ")})`);
-  return [...models];
+    } else kept.push(member);
+  }
+  // Fail-open: with nothing left, let the provider return the real error.
+  return kept.length ? kept : [...models];
+}
+
+async function isRetiredEverywhere(member) {
+  try {
+    const info = await getModelInfo(member, { resolveUpstreamId: true });
+    if (!info?.provider || !info?.model || !feedLifecycleIsRetired(info.provider, info.model)) return false;
+    const accounts = await getProviderConnections({ provider: info.provider, isActive: true });
+    // Passthrough providers accept ids their listing never mentions.
+    if (!accounts.length || providerIsPassthrough(info.provider)) return false;
+    const model = info.upstreamModelId ? stripThinkingSuffix(info.upstreamModelId) : info.model;
+    const curated = accounts.flatMap((account) => account.providerSpecificData?.enabledModels || []);
+    if (curated.some((id) => sameModelId(id, info.model))) return false;
+    const catalog = (await readProviderCatalogs(new Set([info.provider]))).get(info.provider);
+    return !catalog?.models.some((entry) => sameModelId(entry?.id, model));
+  } catch (error) {
+    log.warn("COMBO", `could not check "${member}" (${error?.name})`);
+    return false;
+  }
+}
+
+function providerIsPassthrough(providerId) {
+  return REGISTRY.some((entry) => entry.id === providerId && entry.passthroughModels === true);
 }
 
 // A bare `claude-*` id infers provider "anthropic" (API key). When no anthropic

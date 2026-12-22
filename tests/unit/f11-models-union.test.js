@@ -22,6 +22,10 @@ const mocks = vi.hoisted(() => ({
   getDisabledModels: vi.fn(),
 }));
 
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  ...(await import("../helpers/providerCatalogs.js")).catalogRepo(() => mocks.getProviderConnections()),
+}));
 vi.mock("@/lib/localDb", () => ({
   getProviderConnections: mocks.getProviderConnections,
   getCombos: mocks.getCombos,
@@ -125,19 +129,6 @@ describe("F11: enabledModels union across all active accounts", () => {
     const all = await buildModelsList(["llm"]);
     expect(ids(all)).toContain("bai/gone1");
     expect(ids(all)).toContain("bai/kept");
-  });
-
-  it("hides a curated model only when every account that lists it confirms unavailable", async () => {
-    mocks.getProviderConnections.mockResolvedValue([
-      curatedAccount("bai-1", ["hidden1"], [
-        { id: "hidden1", availability: "unavailable" },
-      ]),
-      curatedAccount("bai-2", ["hidden1"], [
-        { id: "hidden1", availability: "unavailable" },
-      ]),
-    ]);
-    const all = await buildModelsList(["llm"]);
-    expect(ids(all)).not.toContain("bai/hidden1");
   });
 
   it("keeps a temporarily-absent curated model advertised (one absence is not removal)", async () => {

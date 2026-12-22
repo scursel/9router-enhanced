@@ -8,7 +8,6 @@ import CapacityBadges from "./CapacityBadges";
 import { useModelCaps } from "@/shared/hooks/useModelCaps";
 import { getModelsByProviderId, getModelKind } from "@/shared/constants/models";
 import { OAUTH_PROVIDERS, APIKEY_PROVIDERS, FREE_PROVIDERS, FREE_TIER_PROVIDERS, AI_PROVIDERS, isOpenAICompatibleProvider, isAnthropicCompatibleProvider, getProviderAlias } from "@/shared/constants/providers";
-import { modelsFromStoredCatalog, pickerModelLabel, resolvePickerModels } from "@/shared/utils/pickerCatalog";
 import { parseSearchQuery, matchesSearch } from "@/shared/utils/modelSearchFilter";
 import { getDeactivatedProviderIds } from "@/shared/utils/connectionStatus";
 import { translate } from "@/i18n/runtime";
@@ -21,63 +20,6 @@ const PROVIDER_ORDER = [
   ...Object.keys(FREE_TIER_PROVIDERS),
   ...Object.keys(APIKEY_PROVIDERS),
 ];
-
-// Providers with per-account live catalogs live in selectableModels so the Combo
-// picker, the CLI-tool cards and /api/providers/[id]/models cannot drift apart
-// (commandcode models were unreachable from the cards for exactly that reason).
-
-// Stable identity for the "nothing live" state so callers that memoize on the
-// returned array keep a referentially stable value between renders.
-const EMPTY_LIVE_MODELS = [];
-
-// Fetch a provider's account-scoped catalog for every active connection and merge
-// the results. Entries collapse by model id on purpose: two connections of the
-// same provider produce the same picker value (`alias/id`), so keeping the first
-// avoids duplicate rows. There is no per-connection metadata to preserve beyond
-// {id,name}. Empty array means "nothing live" so callers keep the static fallback.
-function useLiveProviderModels(isOpen, connectionIds, label) {
-  const idsKey = (connectionIds ?? []).join("|");
-  // Fetched data is tagged with the key it was loaded for: a closed modal, an empty
-  // connection list or a changed connection set all fail the `liveData.key ===
-  // activeKey` guard below, so stale catalogs never render — no synchronous
-  // setState-in-effect reset is needed. Reopening with the same connections shows
-  // the previous catalog while the refresh is in flight instead of flashing empty.
-  const [liveData, setLiveData] = useState({ key: null, models: [] });
-  const activeKey = isOpen && idsKey ? idsKey : null;
-
-  useEffect(() => {
-    if (!activeKey) return undefined;
-
-    let cancelled = false;
-    Promise.all(activeKey.split("|").map(async (connectionId) => {
-      const response = await fetch(`/api/providers/${connectionId}/models`, { cache: "no-store" });
-      if (!response.ok) return [];
-      const data = await response.json();
-      return Array.isArray(data.models) ? data.models : [];
-    }))
-      .then((modelLists) => {
-        if (cancelled) return;
-        const seen = new Set();
-        setLiveData({
-          key: activeKey,
-          models: modelLists.flat().filter((model) => {
-            if (!model?.id || seen.has(model.id)) return false;
-            seen.add(model.id);
-            return true;
-          }),
-        });
-      })
-      .catch((error) => {
-        // Do not hide the static fallback when the account catalog is unavailable.
-        console.warn(`Unable to load ${label} models for selector:`, error);
-        if (!cancelled) setLiveData({ key: activeKey, models: [] });
-      });
-
-    return () => { cancelled = true; };
-  }, [activeKey, label]);
-
-  return activeKey && liveData.key === activeKey ? liveData.models : EMPTY_LIVE_MODELS;
-}
 
 export default function ModelSelectModal({
   isOpen,
@@ -99,16 +41,19 @@ export default function ModelSelectModal({
 }) {
   // Live-fetched connections on modal open, fallback to activeProviders prop
   const [fetchedConnections, setFetchedConnections] = useState(null);
+  const [liveModelsByProvider, setLiveModelsByProvider] = useState({});
 
   const fetchConnections = async () => {
     try {
-      const res = await fetch("/api/providers");
+      const res = await fetch("/api/providers?include=models", { cache: "no-store" });
       if (!res.ok) throw new Error(`Failed to fetch providers: ${res.status}`);
       const data = await res.json();
       setFetchedConnections(data.connections || []);
+      setLiveModelsByProvider(data.liveModels || {});
     } catch (error) {
       console.error("Error fetching providers in ModelSelectModal:", error);
       setFetchedConnections([]);
+      setLiveModelsByProvider({});
     }
   };
 
@@ -142,39 +87,6 @@ export default function ModelSelectModal({
   const [providerNodes, setProviderNodes] = useState([]);
   const [customModels, setCustomModels] = useState([]);
   const [disabledModels, setDisabledModels] = useState({});
-  // Cursor exposes the usable catalog per account, so the static catalog is
-  // kept only as a fallback: it goes stale quickly and entitlements differ per account.
-  // Single map driven by LIVE_CATALOG_PROVIDERS so the constant cannot drift
-  // from the memos below; per-provider arrays stay referentially stable unless
-  // activeProviders itself changes.
-  const liveConnectionIdsByProvider = useMemo(() => {
-    const map = Object.fromEntries(LIVE_CATALOG_PROVIDERS.map((id) => [id, []]));
-    for (const p of filteredActiveProviders) {
-      if (p?.id && Object.prototype.hasOwnProperty.call(map, p.provider)) map[p.provider].push(p.id);
-    }
-    return map;
-  }, [filteredActiveProviders]);
-  const cursorConnectionIds = liveConnectionIdsByProvider.cursor;
-  const clineConnectionIds = liveConnectionIdsByProvider.cline;
-  const clinepassConnectionIds = liveConnectionIdsByProvider.clinepass;
-  const zedConnectionIds = liveConnectionIdsByProvider.zed;
-  const qoderConnectionIds = liveConnectionIdsByProvider.qoder;
-  const qoderCnConnectionIds = liveConnectionIdsByProvider["qoder-cn"];
-  const claudeConnectionIds = liveConnectionIdsByProvider.claude;
-  const commandcodeConnectionIds = liveConnectionIdsByProvider.commandcode;
-
-  const cursorModels = useLiveProviderModels(isOpen, cursorConnectionIds, "Cursor");
-  const clineModels = useLiveProviderModels(isOpen, clineConnectionIds, "Cline");
-  const clinepassModels = useLiveProviderModels(isOpen, clinepassConnectionIds, "ClinePass");
-  const zedModels = useLiveProviderModels(isOpen, zedConnectionIds, "Zed");
-  const qoderModels = useLiveProviderModels(isOpen, qoderConnectionIds, "Qoder");
-  const qoderCnModels = useLiveProviderModels(isOpen, qoderCnConnectionIds, "Qoder CN");
-  const claudeModels = useLiveProviderModels(isOpen, claudeConnectionIds, "Claude");
-  const commandcodeModels = useLiveProviderModels(isOpen, commandcodeConnectionIds, "CommandCode");
-
-  // Fetch all modal metadata concurrently when the modal opens. Results are applied
-  // per endpoint (one failing endpoint degrades to its fallback without blocking the
-  // others) and state updates land in a single batched render.
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
@@ -217,19 +129,6 @@ export default function ModelSelectModal({
   // Group models by provider with priority order
   const groupedModels = useMemo(() => {
     const groups = {};
-    // Keyed by provider id so a provider added to LIVE_CATALOG_PROVIDERS only needs
-    // its connection ids above, not another ternary.
-    const liveModelsByProvider = {
-      cursor: cursorModels,
-      cline: clineModels,
-      clinepass: clinepassModels,
-      zed: zedModels,
-      qoder: qoderModels,
-      "qoder-cn": qoderCnModels,
-      claude: claudeModels,
-      commandcode: commandcodeModels,
-    };
-
     // Kinds where the provider IS the model (no per-model selection needed)
     const PROVIDER_AS_MODEL_KINDS = new Set(["webSearch", "webFetch"]);
     // For these kinds, providers without hardcoded models can still be picked (provider-as-model fallback)
@@ -290,6 +189,8 @@ export default function ModelSelectModal({
         return;
       }
 
+      const live = LIVE_CATALOG_PROVIDERS.includes(providerId) && liveModelsByProvider[providerId];
+      const catalog = live?.length ? live : getModelsByProviderId(providerId);
       if (providerInfo.passthroughModels) {
         const aliasModels = Object.entries(modelAliases)
           .filter(([, fullModel]) => fullModel.startsWith(`${alias}/`))
@@ -314,7 +215,7 @@ export default function ModelSelectModal({
           const registeredTyped = customRegisteredModels.filter((m) => getModelKind(m) === kindFilter);
           combined = [
             ...registeredTyped,
-            ...getModelsByProviderId(providerId)
+            ...catalog
             .filter((m) => getModelKind(m) === kindFilter)
             .map((m) => ({ id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m) }))
             .filter((m) => !registeredTyped.some((registered) => registered.value === m.value)),
@@ -328,10 +229,7 @@ export default function ModelSelectModal({
           // LLM/null kind: merge hardcoded models (e.g. mimo-free → mimo-auto) with user-added models
           const registeredLlms = customRegisteredModels.filter((m) => !getModelKind(m) || getModelKind(m) === "llm");
           const seen = new Set([...aliasModels, ...registeredLlms].map((m) => m.value));
-          // A passthrough provider can still have a live per-account catalog (commandcode),
-          // which replaces the static list (mirrors selectableModels.js).
-          const livePassthroughModels = liveModelsByProvider[providerId] || [];
-          const hardcoded = (livePassthroughModels.length > 0 ? livePassthroughModels : getModelsByProviderId(providerId))
+          const hardcoded = catalog
             .filter((m) => !getModelKind(m) || getModelKind(m) === "llm")
             .map((m) => ({ id: m.id, name: m.name, value: `${alias}/${m.id}`, kind: getModelKind(m), caps: liveModelCaps(m) }))
             .filter((m) => !seen.has(m.value));
@@ -400,23 +298,10 @@ export default function ModelSelectModal({
           hasModels: mergedModels.length > 0,
         };
       } else {
-        // Account catalog first: routing strips combo members missing from a
-        // fully catalogued account, so offering stale registry ids (Token Plan
-        // qwen3.8-max-preview vs live qwen3.8-max) lets the user save a member
-        // that will never run. Live catalog providers (LIVE_CATALOG_PROVIDERS)
-        // override via live fetch.
-        const liveModels = liveModelsByProvider[providerId] || [];
-        const hardcodedModels = resolvePickerModels({
-          liveModels,
-          storedModels: modelsFromStoredCatalog(effectiveConnections, providerId),
-          staticModels: getModelsByProviderId(providerId),
-        });
         // Alias, registered-custom and kind rules live in selectableModels.js so
         // the picker and the CLI-tool cards cannot drift (§ the two-lists test).
-        // Kind is filtered BEFORE dedupe there, so a registration for another
-        // kind can no longer hide the catalog id (or the reverse).
         let allModels = buildStandardProviderModels({
-          alias, hardcodedModels, customModels: customModels, modelAliases: modelAliases, kindFilter,
+          alias, hardcodedModels: catalog, customModels: customModels, modelAliases: modelAliases, kindFilter,
         });
 
         // Provider-as-model fallback: providers that support the kind but have no hardcoded models
@@ -484,7 +369,7 @@ export default function ModelSelectModal({
     }
 
     return groups;
-  }, [filteredActiveProviders, modelAliases, allProviders, providerNodes, customModels, disabledModels, kindFilter, effectiveConnections, deactivatedProviderIds, cursorModels, clineModels, clinepassModels, zedModels, qoderModels, qoderCnModels, claudeModels, commandcodeModels]);
+  }, [filteredActiveProviders, modelAliases, allProviders, providerNodes, customModels, disabledModels, kindFilter, effectiveConnections, deactivatedProviderIds, liveModelsByProvider]);
 
   // Parse search query into structured query (regex, positive tokens, negative tokens)
   const parsedQuery = useMemo(() => parseSearchQuery(searchQuery), [searchQuery]);

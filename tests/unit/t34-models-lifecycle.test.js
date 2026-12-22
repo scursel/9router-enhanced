@@ -20,6 +20,10 @@ const mocks = vi.hoisted(() => ({
   getCatalogLifecycle: vi.fn(() => null),
 }));
 
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  ...(await import("../helpers/providerCatalogs.js")).catalogRepo(() => mocks.getProviderConnections()),
+}));
 vi.mock("@/lib/localDb", () => ({
   getProviderConnections: mocks.getProviderConnections,
   getCombos: mocks.getCombos,

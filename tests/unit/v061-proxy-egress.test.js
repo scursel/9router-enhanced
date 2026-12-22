@@ -61,7 +61,7 @@ describe("v0.6.1 capability egress keeps the connection's network policy", () =>
     vi.resetModules();
     const mod = await import("../../open-sse/services/minimaxModels.js");
     const proxy = await import("../../open-sse/utils/proxyFetch.js");
-    const resolve = (conn, policy) => mod.resolveMiniMaxModels(conn, proxy.proxyAwareFetch, policy);
+    const resolve = (conn, policy) => mod.resolveMiniMaxModels(conn, proxy.proxyAwareFetch, false, policy);
     return { resolveMiniMaxModels: resolve, raw: mod.resolveMiniMaxModels };
   };
 

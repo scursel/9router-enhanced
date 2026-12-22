@@ -12,12 +12,12 @@ import { isUsageEligible } from "../../src/lib/usageEligibility.js";
 
 // Pins the conflict decisions of the upstream v0.5.123 sync. Red until the merge lands.
 describe("upstream v0.5.123 sync decisions", () => {
-  it("live catalog list is the union", () => {
-    // Stage 4 (upstream da8c56684) adds codebuddy-cn/codebuddy-intl; the fork
-    // qoder/qoder-cn entries stay — union semantics unchanged.
-    expect([...LIVE_CATALOG_PROVIDERS].sort()).toEqual(
-      ["claude", "cline", "clinepass", "codebuddy-cn", "codebuddy-intl", "commandcode", "cursor", "qoder", "qoder-cn", "zed"].sort()
-    );
+  it("live catalog list keeps the fork providers and has no duplicates", () => {
+    expect(LIVE_CATALOG_PROVIDERS).toEqual(expect.arrayContaining([
+      "claude", "cline", "clinepass", "codebuddy-cn", "codebuddy-intl", "commandcode", "cursor",
+      "qoder", "qoder-cn", "zed", "opencode", "orcarouter",
+    ]));
+    expect(new Set(LIVE_CATALOG_PROVIDERS).size).toBe(LIVE_CATALOG_PROVIDERS.length);
   });
 
   it("ModelSelectModal has no local copy of the list", () => {

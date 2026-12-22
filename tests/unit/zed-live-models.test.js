@@ -2,6 +2,7 @@
 //   GET /api/providers/[connectionId]/models  →  resolveZedModels  →  UI rows
 // Self-isolating: DATA_DIR points at a temp dir so seeding never touches ~/.9router.
 import fs from "node:fs";
+import { resetCatalogPool } from "../helpers/providerCatalogs.js";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
@@ -107,6 +108,8 @@ async function getModels(connectionId) {
   return GET(req, { params: Promise.resolve({ id: connectionId }) });
 }
 
+beforeEach(resetCatalogPool);
+
 describe("criterion 1+2 — active connection + live catalog → models with metadata", () => {
   it("returns enabled models with preserved metadata, no secrets", async () => {
     const conn = await seedZed("m1");
@@ -155,7 +158,7 @@ describe("criterion 5 — resolver failure → useful warning, no crash", () => 
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.models).toEqual([]);
-    expect(data.warningCode).toBe("discovery_network_error");
+    expect(data.warningCode).toBe("discovery_http_error");
   });
 });
 

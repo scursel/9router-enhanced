@@ -3,12 +3,17 @@
 // warnings, and no raw upstream bodies in logs or responses.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { resetCatalogPool } from "../helpers/providerCatalogs.js";
 
 const h = vi.hoisted(() => ({
   connection: null,
   connections: [],
 }));
 
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  ...(await import("../helpers/providerCatalogs.js")).catalogRepo(() => [h.connection]),
+}));
 vi.mock("@/models", () => ({
   getProviderConnectionById: async (id) => (h.connection && h.connection.id === id ? h.connection : null),
 }));
@@ -60,6 +65,8 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
   vi.restoreAllMocks();
 });
+
+beforeEach(resetCatalogPool);
 
 describe("connection-configured discovery URL (ollama-local)", () => {
   it("configured http://127.0.0.1:1234 endpoint is still fetched (trusted origin)", async () => {
