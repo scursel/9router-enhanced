@@ -11,6 +11,15 @@ const isOpenCodeAlias = (aliasOrId) => !aliasOrId || ["oc", "opencode", "ocg", "
 
 
 // Helper functions
+// Fork: the free OpenCode lane serves Muse Ember on /chat/completions only. A Responses body
+// is refused there with a misleading 429 FreeUsageLimitError (live check 2026-12-22); the Go
+// lane does take /responses, as upstream maps it.
+function opencodeFormats(aliasOrId, modelId) {
+  const freeLane = aliasOrId === "oc" || aliasOrId === "opencode";
+  if (freeLane && /^muse[-_]?ember/i.test(String(modelId))) return null;
+  return opencodeFamilyFormats(modelId);
+}
+
 export function getProviderModels(aliasOrId) {
   return PROVIDER_MODELS[aliasOrId] || [];
 }
@@ -63,7 +72,7 @@ export function getModelTargetFormat(aliasOrId, modelId) {
   const found = findModel(models, modelId, aliasOrId);
   if (found) return modelTargetFormat(found);
   // Family fallback keeps modelsFetcher/passthrough ids on their endpoint lane
-  if (isOpenCodeAlias(aliasOrId)) return opencodeFamilyFormats(modelId)?.targetFormat || null;
+  if (isOpenCodeAlias(aliasOrId)) return opencodeFormats(aliasOrId, modelId)?.targetFormat || null;
   return null;
 }
 
@@ -76,7 +85,7 @@ export function getModelSupportedFormats(aliasOrId, modelId) {
   if (!models) return null;
   const found = findModel(models, modelId, aliasOrId);
   if (found) return modelSupportedFormats(found);
-  if (isOpenCodeAlias(aliasOrId)) return opencodeFamilyFormats(modelId)?.supportedFormats || [FORMATS.OPENAI];
+  if (isOpenCodeAlias(aliasOrId)) return opencodeFormats(aliasOrId, modelId)?.supportedFormats || [FORMATS.OPENAI];
   return null;
 }
 
