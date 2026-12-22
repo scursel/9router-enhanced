@@ -129,3 +129,62 @@ describe("B — updateProviderConnection gains the optional model scope", () => 
     expect("modelLockScope" in res).toBe(false);
   });
 });
+
+describe("C — Antigravity account binding (upstream 131e4476b)", () => {
+  const patch = (binding, email) => ({
+    testStatus: "active",
+    authType: "oauth",
+    ...(email ? { email } : {}),
+    providerSpecificData: { antigravityAccountBinding: binding, projectId: "p-new" },
+  });
+
+  it("matching binding passes and merges providerSpecificData", () => {
+    const existing = {
+      provider: "antigravity",
+      email: "a@b.c",
+      providerSpecificData: { antigravityAccountBinding: "bind-1", keepMe: "yes" },
+    };
+    const out = repo.resetHealthStateOnActivation(existing, patch("bind-1", "other@x.y"));
+    expect(out.providerSpecificData).toEqual({
+      antigravityAccountBinding: "bind-1",
+      keepMe: "yes",
+      projectId: "p-new",
+    });
+  });
+
+  it("different binding is rejected", () => {
+    const existing = {
+      provider: "antigravity",
+      email: "a@b.c",
+      providerSpecificData: { antigravityAccountBinding: "bind-1" },
+    };
+    expect(() => repo.resetHealthStateOnActivation(existing, patch("bind-2", "a@b.c")))
+      .toThrow(/original Google account/);
+  });
+
+  it("legacy row without binding falls back to case-insensitive email", () => {
+    const existing = { provider: "antigravity", email: "A@B.c", providerSpecificData: {} };
+    const out = repo.resetHealthStateOnActivation(existing, patch("bind-9", "a@b.C"));
+    expect(out.providerSpecificData.antigravityAccountBinding).toBe("bind-9");
+    expect(() => repo.resetHealthStateOnActivation(existing, patch("bind-9", "someone-else@x.y")))
+      .toThrow(/original Google account/);
+  });
+
+  it("binding check also applies when modelLockScope is given (no early-return bypass)", () => {
+    const existing = {
+      provider: "antigravity",
+      email: "a@b.c",
+      modelLock_gemini_pro: FUTURE,
+      providerSpecificData: { antigravityAccountBinding: "bind-1", keepMe: "yes" },
+    };
+    expect(() => repo.resetHealthStateOnActivation(existing, patch("bind-2", "a@b.c"), "gemini_pro"))
+      .toThrow(/original Google account/);
+    const out = repo.resetHealthStateOnActivation(existing, patch("bind-1", "a@b.c"), "gemini_pro");
+    expect(out.modelLock_gemini_pro).toBe(null);
+    expect(out.providerSpecificData).toEqual({
+      antigravityAccountBinding: "bind-1",
+      keepMe: "yes",
+      projectId: "p-new",
+    });
+  });
+});

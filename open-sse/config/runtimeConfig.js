@@ -205,11 +205,6 @@ export function stripInternalClientHeaders(headers) {
   return out;
 }
 
-// Aggregate diagnostics for streamed Codex tool calls sent to Chat clients.
-export function isCodexToolDiagnosticsEnabled() {
-  return process.env.CODEX_TOOL_DIAGNOSTICS === "1";
-}
-
 // Opt-in for routing Responses API `phase: "commentary"` / `"analysis"` messages
 // to `reasoning_content` for OpenAI Chat Completions clients (never `/v1/messages`).
 // Defaults to false so generic Chat clients never get blank turns.

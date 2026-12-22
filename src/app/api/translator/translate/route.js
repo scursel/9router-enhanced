@@ -34,6 +34,9 @@ export async function POST(request) {
 
         // translateRequest(source, OPENAI) = only the first half
         const result = translateRequest(sourceFormat, FORMATS.OPENAI, model, clientBody, stream, null, provider);
+        if (!result) {
+          return NextResponse.json({ success: false, error: "Translation failed: translator returned no result for this body" }, { status: 400 });
+        }
         delete result._toolNameMap;
 
         return NextResponse.json({ success: true, result: { body: result } });
@@ -54,6 +57,9 @@ export async function POST(request) {
 
         // translateRequest(OPENAI, target) = second half of pipeline
         const translated = translateRequest(FORMATS.OPENAI, targetFormat, model, openaiBody, stream, null, provider);
+        if (!translated) {
+          return NextResponse.json({ success: false, error: "Translation failed: translator returned no result for this body" }, { status: 400 });
+        }
         delete translated._toolNameMap;
 
         // Build URL + headers via executor (same as chatCore → executor.execute)

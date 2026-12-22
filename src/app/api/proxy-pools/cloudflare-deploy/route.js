@@ -4,6 +4,23 @@ import { buildCloudflareWorkerUploadRequest } from "@/lib/cloudflare-worker-uplo
 
 // Relay worker source code deployed to Cloudflare
 const RELAY_WORKER_CODE = `
+const DROP_HEADERS = new Set([
+  "host",
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "content-length",
+  "x-relay-target",
+  "x-relay-path",
+  "x-real-ip",
+]);
+
 export default {
   async fetch(request, env, ctx) {
     const target = request.headers.get("x-relay-target");
@@ -17,9 +34,30 @@ export default {
     }
 
     const targetUrl = target.replace(/\\/$/, "") + relayPath;
+    const headers = new Headers();
+    for (const [key, value] of request.headers) {
+      const name = key.toLowerCase();
+      if (DROP_HEADERS.has(name) || name.startsWith("cf-") || name.startsWith("x-forwarded-") || name.startsWith("proxy-")) continue;
+      headers.set(key, value);
+    }
+
+    // Fork security addition over upstream's denylist: scrub the Cloudflare
+    // access cookie so the relay never forwards it to the target, and never
+    // follow redirects with the forwarded headers attached.
+    const cookie = headers.get("cookie");
+    if (cookie && cookie.includes("CF_Authorization=")) {
+      const cleanedCookie = cookie
+        .split(";")
+        .map((c) => c.trim())
+        .filter((c) => c && !c.startsWith("CF_Authorization="))
+        .join("; ");
+      if (cleanedCookie) headers.set("cookie", cleanedCookie);
+      else headers.delete("cookie");
+    }
+
     const newRequestInit = {
       method: request.method,
-      headers: new Headers(request.headers),
+      headers,
       redirect: "manual",
     };
 
@@ -28,26 +66,6 @@ export default {
       newRequestInit.duplex = "half";
     }
 
-    newRequestInit.headers.delete("x-relay-target");
-    newRequestInit.headers.delete("x-relay-path");
-    newRequestInit.headers.delete("host");
-    newRequestInit.headers.delete("cf-access-client-id");
-    newRequestInit.headers.delete("cf-access-client-secret");
-    newRequestInit.headers.delete("cf-access-jwt-assertion");
-    newRequestInit.headers.delete("cf-access-authenticated-user-identity");
-    const cookie = newRequestInit.headers.get("cookie");
-    if (cookie && cookie.includes("CF_Authorization=")) {
-      const cleanedCookie = cookie
-        .split(";")
-        .map((c) => c.trim())
-        .filter((c) => c && !c.startsWith("CF_Authorization="))
-        .join("; ");
-      if (cleanedCookie) {
-        newRequestInit.headers.set("cookie", cleanedCookie);
-      } else {
-        newRequestInit.headers.delete("cookie");
-      }
-    }
 
     try {
       const response = await fetch(targetUrl, newRequestInit);

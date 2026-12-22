@@ -168,7 +168,6 @@ export function buildOnStreamComplete({ provider, model, connectionId, apiKey, r
       providerResponse: safeContent,
       response: {
         content: safeContent, thinking: safeThinking, type: "streaming",
-        ...(contentObj?.toolDiagnostics && { toolDiagnostics: contentObj.toolDiagnostics }),
       },
       pxpipe,
       status: "success"

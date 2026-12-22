@@ -1,5 +1,3 @@
-import { createCodexToolDiagnostics } from "./codexToolDiagnostics.js";
-import { isCodexToolDiagnosticsEnabled } from "../config/runtimeConfig.js";
 import { translateResponse, initState } from "../translator/index.js";
 import { RESPONSES_EVENT, RESPONSES_ITEM } from "../translator/schema/index.js";
 import { FORMATS } from "../translator/formats.js";
@@ -132,10 +130,6 @@ export function createSSEStream(options = {}) {
       }
     : null;
 
-  const diagnostics = provider === "codex" && targetFormat === FORMATS.OPENAI_RESPONSES &&
-    sourceFormat === FORMATS.OPENAI && isCodexToolDiagnosticsEnabled()
-    ? createCodexToolDiagnostics() : null;
-
   // Record presence only. Responses deltas can carry sensitive arguments or text.
   // The same item may appear in added, done and the terminal output snapshot.
   let hasToolCalls = false;
@@ -222,9 +216,7 @@ export function createSSEStream(options = {}) {
     }
 
     if (onStreamComplete) {
-      const toolDiagnostics = diagnostics?.summary(finalUsage);
       onStreamComplete({
-        ...(toolDiagnostics && { toolDiagnostics }),
         content: accumulatedContent,
         thinking: accumulatedThinking,
         ...(hasToolCalls && { hasToolCalls }),
@@ -263,7 +255,6 @@ export function createSSEStream(options = {}) {
     const completed = translateResponse(targetFormat, sourceFormat, null, state);
     for (const item of completed || []) {
       if (item === null || item === undefined) continue;
-      diagnostics?.translated(item);
       applyFinishUsage(item);
       const output = formatSSE(item, sourceFormat);
       reqLogger?.appendConvertedChunk?.(output);
@@ -318,7 +309,6 @@ export function createSSEStream(options = {}) {
             try {
               let parsed = JSON.parse(trimmed.slice(5).trim());
               observeOutput(parsed);
-              diagnostics?.upstream(parsed);
 
               let mistralNormalized = false;
               if (provider === "mistral") for (const choice of parsed.choices || []) {
@@ -470,7 +460,6 @@ export function createSSEStream(options = {}) {
           if (choice.delta) choice.delta = normalizeMistralContent(choice.delta);
         }
         observeOutput(parsed);
-        diagnostics?.upstream(parsed);
 
         // Responses API same-format passthrough: preserve event framing + track terminal state
         const isOpenAIResponsesStream = targetFormat === FORMATS.OPENAI_RESPONSES;
@@ -595,7 +584,6 @@ export function createSSEStream(options = {}) {
             }
 
             // Inject estimated usage if finish chunk has no valid usage
-            diagnostics?.translated(item);
             applyFinishUsage(item);
 
             const output = formatSSE(item, sourceFormat);
@@ -712,7 +700,6 @@ export function createSSEStream(options = {}) {
               if (choice.delta) choice.delta = normalizeMistralContent(choice.delta);
             }
             observeOutput(parsed);
-            diagnostics?.upstream(parsed);
             // Same accumulation the transform loop does, so finalizeStream() can
             // log a tail chunk's tokens instead of falling back to null.
             const extracted = extractUsage(parsed);
@@ -731,7 +718,6 @@ export function createSSEStream(options = {}) {
             if (translated?.length > 0) {
               for (const item of translated) {
                 if (item === null || item === undefined) continue;
-                diagnostics?.translated(item);
                 applyFinishUsage(item);
                 const output = formatSSE(item, sourceFormat);
                 reqLogger?.appendConvertedChunk?.(output);
@@ -754,7 +740,6 @@ export function createSSEStream(options = {}) {
         if (flushed?.length > 0) {
           for (const item of flushed) {
             if (item === null || item === undefined) continue;
-            diagnostics?.translated(item);
             applyFinishUsage(item);
             const output = formatSSE(item, sourceFormat);
             reqLogger?.appendConvertedChunk?.(output);

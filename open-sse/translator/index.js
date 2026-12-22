@@ -12,7 +12,7 @@ import { AntigravityExecutor } from "../executors/antigravity.js";
 import { PROVIDERS } from "../providers/index.js";
 import opencode from "../providers/registry/opencode.js";
 import { ROLE, GEMINI_ROLE } from "./schema/roles.js";
-import { RESPONSES_ITEM } from "./schema/blocks.js";
+import { RESPONSES_ITEM, RESPONSES_NAMESPACES } from "./schema/blocks.js";
 
 // Registry for translators. Lazy-init guards against circular-import order:
 // translator modules call register() (side-effect) before this module's body runs.
@@ -131,6 +131,7 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
     preserveCacheControl: targetFormat === FORMATS.OPENAI && !!PROVIDERS[provider]?.quirks?.preserveCacheControl,
   };
 
+  let responsesTools;
   // If same format, skip translation steps
   if (sourceFormat !== targetFormat) {
     // Direct route: if a translator is registered for this exact source:target
@@ -139,12 +140,15 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
     const directFn = requestRegistry.get(`${sourceFormat}:${targetFormat}`);
     if (directFn) {
       result = directFn(model, result, stream, credentials, translationOptions);
+      if (!result) return null;
     } else {
       // Step 1: source -> openai (if source is not openai)
       if (sourceFormat !== FORMATS.OPENAI) {
         const toOpenAI = requestRegistry.get(`${sourceFormat}:${FORMATS.OPENAI}`);
         if (toOpenAI) {
           result = toOpenAI(model, result, stream, credentials, translationOptions);
+          if (!result) return null;
+          if (sourceFormat === FORMATS.OPENAI_RESPONSES) responsesTools = result;
           // Log OpenAI intermediate format
           reqLogger?.logOpenAIRequest?.(result);
         }
@@ -206,6 +210,12 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
   //   }
   // }
 
+  // Keep Responses metadata through provider renames without replacing their aliases.
+  if (result && responsesTools) {
+    const namespaces = responsesTools._toolNameMap?.get(RESPONSES_NAMESPACES);
+    if (namespaces) (result._toolNameMap ??= new Map()).set(RESPONSES_NAMESPACES, namespaces);
+    if (responsesTools._customToolNames) result._customToolNames = responsesTools._customToolNames;
+  }
   return result;
 }
 
@@ -372,6 +382,7 @@ import "./response/gemini-to-openai.js";
 import "./response/openai-to-antigravity.js";
 import "./response/openai-to-gemini.js";
 import "./response/openai-responses.js";
+export { responsesToolCalls } from "./response/openai-responses.js";
 import "./response/kiro-to-openai.js";
 import "./response/cursor-to-openai.js";
 import "./response/ollama-to-openai.js";

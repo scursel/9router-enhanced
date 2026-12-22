@@ -37,6 +37,18 @@ export function resetHealthStateOnActivation(existing, patch, modelLockScope) {
   //    declaration, leave sibling locks alone;
   //  * neither (legacy account-wide activation: dashboard re-enable, OAuth
   //    re-import) → keep wiping every modelLock_* (unchanged behavior).
+  // Both OAuth reconnection and a duplicate sign-in activate the row inside this transaction.
+  // Upstream account-binding check: runs BEFORE the modelLockScope early return below,
+  // so a scoped per-model activation cannot bypass the Antigravity account guard.
+  if (existing?.provider === "antigravity" && patch.authType === "oauth" && patch.providerSpecificData?.antigravityAccountBinding) {
+    const binding = existing.providerSpecificData?.antigravityAccountBinding;
+    const sameAccount = binding
+      ? binding === patch.providerSpecificData.antigravityAccountBinding
+      : existing.email && existing.email.trim().toLowerCase() === patch.email?.trim().toLowerCase();
+    if (!sameAccount) throw new Error("Sign in with the original Google account or add a separate Antigravity connection.");
+    normalized.providerSpecificData = { ...existing.providerSpecificData, ...patch.providerSpecificData };
+  }
+
   if (modelLockScope) {
     normalized[`${MODEL_LOCK_PREFIX}${modelLockScope}`] = null;
     return normalized;

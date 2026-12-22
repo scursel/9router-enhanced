@@ -100,3 +100,14 @@ describe("OpenAI → Codex Responses (reverse)", () => {
     expect(fc.call_id.length).toBeLessThanOrEqual(64);
   });
 });
+
+describe("Responses → OpenAI flat tool_choice (upstream prepareTools)", () => {
+  it("flat {type:function, name} tool_choice becomes nested Chat shape", () => {
+    const out = R2O({
+      input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }],
+      tools: [{ type: "function", name: "f", parameters: { type: "object", properties: {} } }],
+      tool_choice: { type: "function", name: "f" },
+    });
+    expect(out.tool_choice).toEqual({ type: "function", function: { name: "f" } });
+  });
+});

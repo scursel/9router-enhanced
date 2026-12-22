@@ -11,7 +11,8 @@
 // failure — no cancel() involved.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/usageDb", async () => {
+// Upstream route imports from the canonical "@/lib/db/index.js" (stage 2 usage/stream = upstream).
+vi.mock("@/lib/db/index.js", async () => {
   const { EventEmitter } = await import("node:events");
   return {
     statsEmitter: new EventEmitter(),
@@ -21,7 +22,7 @@ vi.mock("@/lib/usageDb", async () => {
   };
 });
 
-const usageDb = await import("@/lib/usageDb");
+const usageDb = await import("@/lib/db/index.js");
 const { GET } = await import("@/app/api/usage/stream/route.js");
 
 const OriginalReadableStream = globalThis.ReadableStream;

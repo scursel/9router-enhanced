@@ -15,8 +15,12 @@ describe("Codex GPT-6 Sol/Luna transport", () => {
   // (tests/unit/capabilities.test.js), so it stays out of this 272k it.each.
   it.each(["gpt-6.3-astra", "gpt-6.1-sol", "gpt-6-sol"])("lists %s with Codex capabilities", (model) => {
     const entry = getModelsByProviderId("codex").find((item) => item.id === model);
+    // Upstream 1424248de: only GPT-6.3 Astra carries the `persistent` level.
+    const expectedLevels = model === "gpt-6.3-astra"
+      ? ["low", "medium", "high", "xhigh", "max", "persistent"]
+      : ["low", "medium", "high", "xhigh", "max"];
     expect(entry?.responsesLite).toBe(true);
-    expect(entry?.thinkingLevels).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(entry?.thinkingLevels).toEqual(expectedLevels);
     expect(getCapabilitiesForModel("codex", model)).toMatchObject({
       vision: true,
       reasoning: true,
@@ -25,7 +29,7 @@ describe("Codex GPT-6 Sol/Luna transport", () => {
       contextWindow: 272000,
       maxOutput: 128000,
     });
-    expect(getThinkingLevels("codex", model)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(getThinkingLevels("codex", model)).toEqual(expectedLevels);
     expect(getThinkingLevels("codex", `${model}(high)`)).toEqual(entry.thinkingLevels);
   });
 
