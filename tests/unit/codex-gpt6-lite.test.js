@@ -26,16 +26,16 @@ describe("Codex GPT-6 Sol/Luna transport", () => {
       reasoning: true,
       search: true,
       thinkingFormat: "openai",
-      contextWindow: model === "gpt-6.3-astra" ? 1050000 : 272000,
+      contextWindow: 272000,
       maxOutput: 128000,
     });
     expect(getThinkingLevels("codex", model)).toEqual(expectedLevels);
     expect(getThinkingLevels("codex", `${model}(high)`)).toEqual(entry.thinkingLevels);
   });
 
-  it("uses upstream's GPT-6 family limits for the extended Astra alias and maps it to the base model", () => {
+  it("gives gpt-6.3-astra[1m] the extended Codex window and maps it to the base model", () => {
     expect(getCapabilitiesForModel("codex", "gpt-6.3-astra[1m]")).toMatchObject({
-      contextWindow: 1050000,
+      contextWindow: 872000,
       maxOutput: 128000,
     });
     expect(getModelUpstreamId("cx", "gpt-6.3-astra[1m]")).toBe("gpt-6.3-astra");
