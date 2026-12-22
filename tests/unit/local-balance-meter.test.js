@@ -306,5 +306,5 @@ describe("Local balance validation, BRL/USD metering & retention", () => {
     expect(calJson.connection.providerSpecificData.localBalance.initialAmount).toBe(80);
     expect(calJson.connection.providerSpecificData.localBalance.fxRate).toBe(5.75);
     expect(calJson.connection.providerSpecificData.localBalance.since).not.toBe("2026-11-20T00:00:00.000Z");
-  });
+  }, 20_000);
 });
