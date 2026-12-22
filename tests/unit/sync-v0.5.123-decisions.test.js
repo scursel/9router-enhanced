@@ -13,8 +13,10 @@ import { isUsageEligible } from "../../src/lib/usageEligibility.js";
 // Pins the conflict decisions of the upstream v0.5.123 sync. Red until the merge lands.
 describe("upstream v0.5.123 sync decisions", () => {
   it("live catalog list is the union", () => {
+    // Stage 4 (upstream da8c56684) adds codebuddy-cn/codebuddy-intl; the fork
+    // qoder/qoder-cn entries stay — union semantics unchanged.
     expect([...LIVE_CATALOG_PROVIDERS].sort()).toEqual(
-      ["claude", "cline", "clinepass", "commandcode", "cursor", "qoder", "qoder-cn", "zed"].sort()
+      ["claude", "cline", "clinepass", "codebuddy-cn", "codebuddy-intl", "commandcode", "cursor", "qoder", "qoder-cn", "zed"].sort()
     );
   });
 

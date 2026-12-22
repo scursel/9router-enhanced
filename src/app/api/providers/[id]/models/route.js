@@ -19,6 +19,8 @@ import { resolveClineModels, resolveClinepassModels } from "open-sse/services/cl
 import { NOUS_MODELS_URL, normalizeNousModels } from "open-sse/services/nous.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
+import { resolveCodeBuddyModels } from "open-sse/services/codebuddyModels.js";
+import { installCodeBuddyMetadataSource } from "open-sse/providers/codebuddyMetadataOverride.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import codexProvider from "open-sse/providers/registry/codex.js";
@@ -272,6 +274,42 @@ function buildQoderModelsResolver(providerId) {
         console.log(`Failed to fetch Qoder models (${warningCode})`);
       }
       return { models: getStaticProviderModels(providerId), ...(warningCode ? { warningCode } : {}) };
+    },
+  };
+}
+
+function buildCodeBuddyModelsResolver(providerId) {
+  return {
+    customResolver: async (connection) => {
+      installCodeBuddyMetadataSource();
+      let warningCode;
+      try {
+        // Egress policy like every other discovery resolver in this route:
+        // strict-proxy unavailable means zero direct requests (refresh included).
+        const { policy, egressBlocked } = await buildDiscoveryProxyPolicy(connection.providerSpecificData || {});
+        if (egressBlocked) {
+          return { models: [], warningCode: "discovery_blocked_url" };
+        }
+        const routed = createDiscoveryFetchImpl(policy);
+        const result = await resolveCodeBuddyModels(connection, providerId, {
+          log: console,
+          ...(routed ? { fetchImpl: routed } : {}),
+          onCredentialsRefreshed: async (refreshed) => {
+            await updateProviderCredentials(connection.id, {
+              ...refreshed,
+              existingProviderSpecificData: connection.providerSpecificData || {},
+            });
+            if (refreshed.accessToken) connection.accessToken = refreshed.accessToken;
+            if (refreshed.refreshToken) connection.refreshToken = refreshed.refreshToken;
+          },
+        });
+        if (result?.models?.length) return { models: result.models };
+        warningCode = "discovery_http_error";
+      } catch (error) {
+        warningCode = discoveryWarningCodeForError(error);
+        console.log(`Failed to fetch CodeBuddy models (${warningCode})`);
+      }
+      return { models: [], ...(warningCode ? { warningCode } : {}) };
     },
   };
 }
@@ -671,6 +709,8 @@ const PROVIDER_MODELS_CONFIG = {
   },
   qoder: buildQoderModelsResolver("qoder"),
   "qoder-cn": buildQoderModelsResolver("qoder-cn"),
+  "codebuddy-cn": buildCodeBuddyModelsResolver("codebuddy-cn"),
+  "codebuddy-intl": buildCodeBuddyModelsResolver("codebuddy-intl"),
   "gemini-cli": {
     customResolver: buildOAuthResolver({
       refreshFn: (conn) => refreshGoogleToken(conn.refreshToken, GEMINI_CONFIG.clientId, GEMINI_CONFIG.clientSecret),

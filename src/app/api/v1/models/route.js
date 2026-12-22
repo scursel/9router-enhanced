@@ -23,6 +23,8 @@ import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
+import { resolveCodeBuddyModels } from "open-sse/services/codebuddyModels.js";
+import { installCodeBuddyMetadataSource } from "open-sse/providers/codebuddyMetadataOverride.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { buildDiscoveryProxyPolicy, createDiscoveryFetchImpl, fetchDiscoveryPublic } from "@/lib/network/discoveryTransport.js";
 import { aggregateComboCapabilities, capabilitiesFromServiceKind, resolveComboOutputPolicy, getCapabilitiesForModel, lookupModelCapabilities } from "open-sse/providers/capabilities.js";
@@ -137,7 +139,31 @@ async function fetchOpencodeLiveModels() {
 // Qoder live promo tiers still apply when curated ids prevent replacing the catalog.
 const LIVE_TIER_PROVIDERS = new Set(["qoder", "qoder-cn"]);
 
+// CodeBuddy live catalog (and its token refresh) rides the connection's egress
+// policy like every other discovery call: a strict-proxy connection whose
+// required proxy is unavailable fails closed with zero direct requests, and
+// credentialed calls refuse redirects (redirect: "error" in the service).
+const codeBuddyLiveResolver = (providerId) => async (conn) => {
+  installCodeBuddyMetadataSource();
+  const { policy, egressBlocked } = await buildDiscoveryProxyPolicy(conn.providerSpecificData || {});
+  if (egressBlocked) return null;
+  const routed = createDiscoveryFetchImpl(policy);
+  const result = await resolveCodeBuddyModels(conn, providerId, {
+    log: console,
+    ...(routed ? { fetchImpl: routed } : {}),
+    onCredentialsRefreshed: async (refreshed) => {
+      await updateProviderCredentials(conn.id, {
+        ...refreshed,
+        existingProviderSpecificData: conn.providerSpecificData || {},
+      });
+    },
+  });
+  return result?.models?.length ? { models: result.models } : null;
+};
+
 const LIVE_MODEL_RESOLVERS = {
+  "codebuddy-cn": codeBuddyLiveResolver("codebuddy-cn"),
+  "codebuddy-intl": codeBuddyLiveResolver("codebuddy-intl"),
   minimax: async (conn) => {
     const { policy, egressBlocked } = await buildDiscoveryProxyPolicy(conn.providerSpecificData || {});
     if (egressBlocked) return null;

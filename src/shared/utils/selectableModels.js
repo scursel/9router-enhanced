@@ -40,7 +40,18 @@ export const NO_AUTH_PROVIDER_IDS = Object.keys(AI_PROVIDERS)
 // but the frontend omitted it, hiding Zed entirely from the Combo picker.
 // Single source of truth: ModelSelectModal and the CLI-tool cards import this, so a
 // provider supported by that route cannot be missing from just one picker.
-export const LIVE_CATALOG_PROVIDERS = ["cursor", "cline", "clinepass", "zed", "qoder", "qoder-cn", "claude", "commandcode"];
+export const LIVE_CATALOG_PROVIDERS = [
+  "cursor",
+  "cline",
+  "clinepass",
+  "zed",
+  "qoder",
+  "qoder-cn",
+  "claude",
+  "commandcode",
+  "codebuddy-cn",
+  "codebuddy-intl",
+];
 
 /**
  * Capabilities carried by a live catalog row, when the provider reports any.
