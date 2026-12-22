@@ -1,5 +1,5 @@
 // v0.6.1-enhanced.1 upgrade path: a DB written by the fork before this sync
-// (SCHEMA_VERSION 4) must reach the merged schema (5) in place — one pre-change
+// (SCHEMA_VERSION 4) must reach the merged schema (6) in place — one pre-change
 // safety backup, the official apiKeys limit/note columns added, both usage
 // indexes (fork idx_uh_conn_ts + official idx_uh_key_ts) present — and a second
 // boot must be a no-op. An official v2 database must take the same single
@@ -217,7 +217,7 @@ describe("v0.6.1 schema upgrade from a fork v4 database", () => {
     expect(indexes).toEqual(expect.arrayContaining(["idx_uh_conn_ts", "idx_uh_key_ts"]));
 
     const backups = backupDirs();
-    expect(backups.filter((d) => d.startsWith("schema-4-to-5"))).toHaveLength(1);
+    expect(backups.filter((d) => d.startsWith("schema-4-to-6"))).toHaveLength(1);
 
     // Every legacy key survives with its access restriction and no invented limit.
     const keys = await db.getApiKeys();
@@ -260,14 +260,25 @@ describe("v0.6.1 schema upgrade from a fork v4 database", () => {
     const keys = await second.db.getApiKeys();
     expect(keys.map((k) => k.id)).toEqual(["key-open", "key-restricted", "key-paused"]);
     expect(backupDirs()).toEqual(backupsAfterFirst);
-    expect(backupDirs().filter((d) => d.startsWith("schema-4-to-5"))).toHaveLength(1);
-    expect(second.adapter.get(`SELECT value FROM _meta WHERE key = 'backupSchemaVersion'`).value).toBe("5");
+    expect(backupDirs().filter((d) => d.startsWith("schema-4-to-6"))).toHaveLength(1);
+    expect(second.adapter.get(`SELECT value FROM _meta WHERE key = 'backupSchemaVersion'`).value).toBe("6");
   });
 
   it("upgrades an official v2 database with the same single backup", async () => {
     writeLegacyDb(tempDir, { schemaVersion: 2, backupSchemaVersion: 2 });
     await boot();
-    expect(backupDirs().filter((d) => d.startsWith("schema-2-to-5"))).toHaveLength(1);
+    expect(backupDirs().filter((d) => d.startsWith("schema-2-to-6"))).toHaveLength(1);
+  });
+
+  it("moves a v5 database to v6 with one backup, the replay cache table and every row intact", async () => {
+    writeLegacyDb(tempDir, { schemaVersion: 3, backupSchemaVersion: 5 });
+    const { db, adapter } = await boot();
+    expect(backupDirs().filter((d) => d.startsWith("schema-5-to-6"))).toHaveLength(1);
+    expect(adapter.get(`SELECT COUNT(*) AS n FROM thinkingCache`).n).toBe(0);
+    expect((await db.getApiKeys()).map((k) => k.id)).toEqual(["key-open", "key-restricted", "key-paused"]);
+    expect(adapter.get(`SELECT COUNT(*) AS n FROM usageHistory`).n).toBe(3);
+    // Versioned migrations 002 and 003 had already run and must stay recorded.
+    expect(adapter.get(`SELECT value FROM _meta WHERE key = 'schemaVersion'`).value).toBe("3");
   });
 
   it("keeps new limit/expiry fields on a key that already existed", async () => {

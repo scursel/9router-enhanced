@@ -151,6 +151,8 @@ export async function importDb(payload) {
     db.run(`DELETE FROM proxyPools`);
     db.run(`DELETE FROM apiKeys`);
     db.run(`DELETE FROM combos`);
+    // Replay data belongs to the replaced connections and keys; exportDb omits it.
+    db.run(`DELETE FROM thinkingCache`);
     db.run(`DELETE FROM kv WHERE scope IN ('modelAliases', 'customModels', 'mitmAlias', 'pricing', 'disabledModels', 'removedModels', 'modelHealthSuspects', 'modelHealthReview', 'providerLeases', 'modelGenerations')`);
 
     // Settings

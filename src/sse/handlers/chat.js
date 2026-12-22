@@ -379,6 +379,9 @@ async function handleSingleModelChat(body, modelStr, context, requestedModel = n
   const capacityDeferred = new Set();
   const capacityExhausted = new Set();
   let capacityWaitPhase = false;
+  // First account picked for this request. The capacity wait phase re-admits
+  // accounts, so the exclusion set alone cannot tell whether it changed.
+  let firstConnectionId = null;
   let lastError = null;
   let lastStatus = null;
   let lastHeaders = null;
@@ -434,6 +437,8 @@ async function handleSingleModelChat(body, modelStr, context, requestedModel = n
       // (fork); the last upstream's rate-limit headers still ride along (v0.5.91).
       return errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable", lastHeaders);
     }
+
+    firstConnectionId ??= credentials.connectionId;
 
     // Account selection shown in the unified "▶" line (acc:...)
     let refreshedCredentials;
@@ -569,6 +574,7 @@ async function handleSingleModelChat(body, modelStr, context, requestedModel = n
         // body is retried on the next account and the next combo member.
         body: { ...structuredClone(body), model: `${provider}/${model}` },
         modelInfo,
+        accountChanged: credentials.connectionId !== firstConnectionId,
         credentials: refreshedCredentials,
         log,
         clientRawRequest,

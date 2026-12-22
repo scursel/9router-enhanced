@@ -182,6 +182,7 @@ describe("MiniMax-M3 multi-transport routing", () => {
       expect.anything(),
       "test-connection",
       null,
+      null, // claudeBinding: only set when the target speaks the Claude format
     );
     expect(executeMock).toHaveBeenCalledTimes(1);
     const requestBody = executeMock.mock.calls[0][0].body;

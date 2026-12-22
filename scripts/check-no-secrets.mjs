@@ -93,7 +93,7 @@ const FILENAME_RULES = [
     label: "archive — packs historically embedded HOME state (jwt-secret, db); inspect with `tar tz` and justify in the commit BEFORE staging",
   },
   { re: /(?:^|\/)\.env(?:\.[^/]*)?$/, skip: /(^|\/)\.env\.example$/, label: ".env file (only .env.example may be tracked)" },
-  { re: /(?:^|\/)(?:jwt-secret|machine-id)$/, label: "credential state file (DATA_DIR state)" },
+  { re: /(?:^|\/)(?:jwt-secret|machine-id|thinking-cache\.key)$/, label: "credential state file (DATA_DIR state)" },
   // SQLite sidecars (-wal/-shm/-journal) hold committed pages too.
   { re: /\.(?:sqlite3?|db)(?:-(?:wal|shm|journal))?$/, label: "database file" },
   { re: /\.pem$|\.key$|(?:^|\/)id_rsa(?:\..*)?$|(?:^|\/)id_ed25519(?:\..*)?$|\.p12$|\.pfx$|\.jks$|\.keystore$/, label: "key material" },

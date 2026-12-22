@@ -9,7 +9,6 @@ import { toOpenAIFinish } from "../concerns/finishReason.js";
 import { canonicalToolCallSignature } from "../concerns/toolCall.js";
 import { TOOL_LOOP_BREAKER_THRESHOLD } from "../../config/appConstants.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
-import { storeGeminiThoughtSignature } from "../../services/thoughtSignatureStore.js";
 
 // Build chunk meta for current gemini state
 function chunkMeta(state) {
@@ -17,7 +16,7 @@ function chunkMeta(state) {
 }
 
 // Build a tool_call chunk from a gemini functionCall part (shared by sig/non-sig branches)
-function emitFunctionCall(functionCall, state, thoughtSignature = null) {
+function emitFunctionCall(functionCall, state) {
   const rawName = functionCall.name;
   // Restore original tool name from mapping (AG cloaking)
   const fcName = state.toolNameMap?.get(rawName) || rawName;
@@ -34,10 +33,6 @@ function emitFunctionCall(functionCall, state, thoughtSignature = null) {
   }
   const toolCallIndex = state.functionIndex++;
   const callId = functionCall.id || `${fcName}-${Date.now()}-${toolCallIndex}`;
-  // Official: persist Gemini thoughtSignature scoped by session + model family for replay.
-  if (thoughtSignature) {
-    storeGeminiThoughtSignature(callId, thoughtSignature, state.sessionId, state.model);
-  }
   const toolCall = {
     id: callId,
     index: toolCallIndex,
@@ -86,37 +81,7 @@ export function geminiToOpenAIResponse(chunk, state) {
   // Process parts
   if (content?.parts) {
     for (const part of content.parts) {
-      const hasThoughtSig = part.thoughtSignature || part.thought_signature;
-      if (hasThoughtSig && typeof hasThoughtSig === "string") {
-        state.pendingThoughtSignature = hasThoughtSig;
-      }
       const isThought = part.thought === true;
-
-      // Handle thought signature (thinking mode)
-      if (hasThoughtSig) {
-        const hasTextContent = part.text !== undefined && part.text !== "";
-        const hasFunctionCall = !!part.functionCall;
-
-        // Standalone thoughtSignature part (no text, no functionCall): keep pending for next functionCall
-        if (!hasTextContent && !hasFunctionCall) {
-          continue;
-        }
-
-        if (hasTextContent) {
-          results.push(buildChunk(
-            chunkMeta(state),
-            isThought ? reasoningDelta(part.text) : { content: part.text },
-            null
-          ));
-        }
-
-        if (hasFunctionCall) {
-          const toolCallChunk = emitFunctionCall(part.functionCall, state, hasThoughtSig);
-          if (toolCallChunk) results.push(toolCallChunk);
-          state.pendingThoughtSignature = null;
-        }
-        continue;
-      }
 
       // Text content. Gemini marks model-internal thinking with `thought: true`.
       // Some responses include a thoughtSignature, but Google AI Studio/Gemini API
@@ -132,10 +97,8 @@ export function geminiToOpenAIResponse(chunk, state) {
 
       // Function call
       if (part.functionCall) {
-        const sig = state.pendingThoughtSignature || null;
-        const toolCallChunk = emitFunctionCall(part.functionCall, state, sig);
+        const toolCallChunk = emitFunctionCall(part.functionCall, state);
         if (toolCallChunk) results.push(toolCallChunk);
-        state.pendingThoughtSignature = null;
       }
 
       // Inline data (images)

@@ -506,9 +506,25 @@ describe("handleChat account resilience", () => {
       expect(response.status).toBe(200);
       expect(mocks.handleChatCore).toHaveBeenCalledTimes(1);
       expect(mocks.handleChatCore.mock.calls[0][0].connectionId).toBe(SECOND_ID);
+      expect(mocks.handleChatCore.mock.calls[0][0].accountChanged, "signed history belongs to the first account").toBe(true);
       expect(elapsed, "must not sit on the long wait while another account is free").toBeLessThan(10_000);
     } finally {
       held();
     }
   }, 20_000);
+
+  it("does not report an account change when it waits for the first account", async () => {
+    process.env.ACCOUNT_CAPACITY_WAIT_MS = "5000";
+    mocks.getProviderCredentials.mockImplementation(async (_provider, exclude) => (
+      exclude instanceof Set && exclude.has(ACCOUNT_ID) ? null : credentials()
+    ));
+    mocks.handleChatCore.mockResolvedValue({ success: true, response: new Response("{}") });
+
+    const key = resolveAccountSemaphoreKey({ provider: PROVIDER, connectionId: ACCOUNT_ID });
+    const held = await acquire(key, { maxConcurrency: 1 });
+    const pending = handleChat(chatRequest());
+    setTimeout(held, 1500);
+    expect((await pending).status).toBe(200);
+    expect(mocks.handleChatCore.mock.calls[0][0].accountChanged).toBe(false);
+  }, 15_000);
 });
