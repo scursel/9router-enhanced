@@ -347,7 +347,15 @@ function applyFormat(fmt, body, cfg, caps, supportedLevels, display, model = "",
   const none = cfg.mode === "none";
   const canDisable = caps.thinkingCanDisable !== false;
   // Model cannot disable thinking → clamp "none" to minimal effort instead.
-  const eff = none && !canDisable ? { mode: "level", level: "minimal" } : cfg;
+  let eff = none && !canDisable ? { mode: "level", level: "minimal" } : cfg;
+
+  // Some endpoints expose only a subset of the standard effort levels. Use the
+  // same nearest-level clamp as strict OpenAI-compatible providers, without
+  // turning a native budget or automatic mode into a different request.
+  if (caps.thinkingLevels && eff.mode === "level") {
+    const level = clampToSupportedLevel(eff.level, supportedLevels);
+    if (level && level !== eff.level) eff = { mode: "level", level };
+  }
 
   switch (fmt) {
     case "openai": {

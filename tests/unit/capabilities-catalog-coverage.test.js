@@ -16,6 +16,11 @@ const ALLOWLIST = {
     // Codex CLI's auto-review virtual model: forwarded verbatim and backed by
     // whatever model Codex picks server-side, so there are no limits to declare.
     "codex-auto-review": "virtual model, backing model chosen by Codex",
+    // The Codex models feed confirms these IDs (#4202), but does not publish
+    // their windows. Stage 6 adopts upstream's unknown-limit fallback instead
+    // of labelling the fork's inferred 272K floor as known.
+    "gpt-daybreak-blue-latest": "live ID, no published per-model limits",
+    "gpt-reserve": "live ID, no published per-model limits",
   },
 };
 

@@ -1,5 +1,6 @@
 // Resolve valid thinking levels per model — drives UI level picker (suffix "model(level)").
 // Reuses capabilities.js (thinkingFormat/canDisable) so this file only maps format→levels (DRY).
+import { AG_HELIUM_LEVELS } from "../config/models.js";
 import { getCapabilitiesForModel } from "./capabilities.js";
 import { matchPattern } from "./pricing.js";
 import { resolveKiroEffortPath } from "../config/kiroConstants.js";
@@ -69,6 +70,8 @@ const AG_CLAUDE_5_5_LEVELS = ["low", "medium", "high", "max"];
 // Model-name pattern overrides (glob `pattern` or regex `match`, first match wins) — more
 // precise than format default.
 const PATTERN_THINKING = [
+  { provider: "antigravity", pattern: "*gemini-helium*", levels: AG_HELIUM_LEVELS },
+  { pattern: "*gemini-helium*", levels: [...L.gemini, "xhigh"] },
   // chat.deepseek.com has only a thinking on/off toggle (executor sends
   // thinking_enabled). Ids naming think/reasoner/R1 always think. These must
   // stay above the *deepseek-v4.* glob, which describes the official API.

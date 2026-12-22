@@ -11,6 +11,7 @@ vi.mock("../../open-sse/utils/proxyFetch.js", () => ({
 
 const { getExecutor } = await import("../../open-sse/executors/index.js");
 const { addGeminiUsage, wantsGeminiLongDecode, GEMINI_HOP_OUTPUT_TOKENS } = await import("../../open-sse/utils/geminiLongDecode.js");
+const { runInProbeContext } = await import("../../open-sse/utils/probeContext.js");
 
 const contents = [{ role: "user", parts: [{ text: "prove it" }] }];
 const LONG = 262144;
@@ -139,6 +140,20 @@ describe("Gemini API (generateContent) long decode", () => {
     fetchMock.mockResolvedValueOnce(upstream);
     const { response } = await run(false, { maxOutputTokens: 8192 });
     expect(response).toBe(upstream);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("joins Carbon's 32K JSON hops without starting a second hop in a probe", async () => {
+    const first = () => jsonResponse({ candidates: [cand([{ text: "first" }], { finishReason: "CONTINUATION", continuationToken: "tok1" })] });
+    const generationConfig = { maxOutputTokens: 32769 };
+    fetchMock.mockResolvedValueOnce(first())
+      .mockResolvedValueOnce(jsonResponse({ candidates: [cand([{ text: "next" }], { finishReason: "STOP" })] }));
+    const { response } = await run(false, generationConfig, "gemini-4-carbon");
+    expect((await response.json()).candidates[0].content.parts).toEqual([{ text: "first" }, { text: "next" }]);
+    expect(sentBody(1).continuationToken).toBe("tok1");
+
+    fetchMock.mockClear().mockResolvedValueOnce(first());
+    await runInProbeContext(() => run(false, generationConfig, "gemini-4-carbon"));
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

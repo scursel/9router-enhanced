@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CodexExecutor } from "../../open-sse/executors/codex.js";
-import { getModelsByProviderId } from "../../open-sse/config/providerModels.js";
+import { getModelsByProviderId, getModelUpstreamId } from "../../open-sse/config/providerModels.js";
 import { getCapabilitiesForModel } from "../../open-sse/providers/capabilities.js";
 import { getPricingForModel } from "../../open-sse/providers/pricing.js";
 import { getThinkingLevels } from "../../open-sse/providers/thinkingLevels.js";
@@ -26,18 +26,19 @@ describe("Codex GPT-6 Sol/Luna transport", () => {
       reasoning: true,
       search: true,
       thinkingFormat: "openai",
-      contextWindow: 272000,
+      contextWindow: model === "gpt-6.3-astra" ? 1050000 : 272000,
       maxOutput: 128000,
     });
     expect(getThinkingLevels("codex", model)).toEqual(expectedLevels);
     expect(getThinkingLevels("codex", `${model}(high)`)).toEqual(entry.thinkingLevels);
   });
 
-  it("gives gpt-6.3-astra[1m] the extended Codex window, not the *gpt-6* fallback", () => {
+  it("uses upstream's GPT-6 family limits for the extended Astra alias and maps it to the base model", () => {
     expect(getCapabilitiesForModel("codex", "gpt-6.3-astra[1m]")).toMatchObject({
-      contextWindow: 872000,
+      contextWindow: 1050000,
       maxOutput: 128000,
     });
+    expect(getModelUpstreamId("cx", "gpt-6.3-astra[1m]")).toBe("gpt-6.3-astra");
   });
 
   it("lists gpt-6.1-terra as a Lite model with its 500k Codex window", () => {

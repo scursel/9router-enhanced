@@ -30,7 +30,7 @@ const upstream = {
         limit: { context: 1048576, output: 524288 },
         reasoning: true,
       },
-      "muse-wonder-1.0": {
+      "muse-future-model": {
         modalities: { input: ["text", "image"] },
         limit: { context: 1048576, output: 131072 },
         reasoning: true,
@@ -75,15 +75,15 @@ describe("models.dev sync reaches the Muse provider", () => {
     // The feed's `reasoning` flag is not carried into the catalog (models.dev
     // rows carry limits alone), so reasoning has to come from a table entry or
     // the local capability overlay. Everything else comes from the alias.
-    setCatalogSource(readerFor(build(upstream, uncatalogued("muse-wonder-1.0"))));
+    setCatalogSource(readerFor(build(upstream, uncatalogued("muse-future-model"))));
     try {
-      const caps = getCapabilitiesForModel("muse", "muse-wonder-1.0");
+      const caps = getCapabilitiesForModel("muse", "muse-future-model");
       expect(caps.contextWindow).toBe(1048576);
       expect(caps.maxOutput).toBe(131072);
       expect(caps.vision).toBe(true);
       expect(caps.pdf).toBe(false);
       expect(caps.reasoning).toBe(false);
-      expect(hasKnownContextLimits("muse", "muse-wonder-1.0")).toBe(true);
+      expect(hasKnownContextLimits("muse", "muse-future-model")).toBe(true);
     } finally {
       setCatalogSource(null);
     }

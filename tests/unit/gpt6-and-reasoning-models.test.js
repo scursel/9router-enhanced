@@ -201,28 +201,16 @@ describe("Phase 2: Sequential instruction and system prompt mapping", () => {
 });
 
 describe("Phase 3: Extended context variants, capabilities, and pricing", () => {
-  it("registers gpt-6.1-sol[1m] and gpt-6.1-terra[1m] with Lite flags and 872k context", () => {
+  it("uses upstream's GPT-6.1 Sol and Terra windows without unverified extended aliases", () => {
     const codexModels = getModelsByProviderId("codex");
-
-    const sol1m = codexModels.find((m) => m.id === "gpt-6.1-sol[1m]");
-    expect(sol1m).toBeDefined();
-    expect(sol1m?.upstreamModelId).toBe("gpt-6.1-sol");
-    expect(sol1m?.responsesLite).toBe(true);
-    expect(sol1m?.thinkingLevels).toEqual(["low", "medium", "high", "xhigh", "max"]);
-
-    const terra1m = codexModels.find((m) => m.id === "gpt-6.1-terra[1m]");
-    expect(terra1m).toBeDefined();
-    expect(terra1m?.upstreamModelId).toBe("gpt-6.1-terra");
-    expect(terra1m?.responsesLite).toBe(true);
-    expect(terra1m?.thinkingLevels).toEqual(["low", "medium", "high", "xhigh", "max"]);
-
-    const sol1mCaps = getCapabilitiesForModel("codex", "gpt-6.1-sol[1m]");
-    expect(sol1mCaps.contextWindow).toBe(872000);
-    expect(sol1mCaps.reasoning).toBe(true);
-
-    const terra1mCaps = getCapabilitiesForModel("codex", "gpt-6.1-terra[1m]");
-    expect(terra1mCaps.contextWindow).toBe(872000);
-    expect(terra1mCaps.reasoning).toBe(true);
+    for (const [id, contextWindow] of [["gpt-6.1-sol", 272000], ["gpt-6.1-terra", 500000]]) {
+      expect(codexModels.find((m) => m.id === `${id}[1m]`)).toBeUndefined();
+      expect(codexModels.find((m) => m.id === id)).toMatchObject({
+        responsesLite: true,
+        thinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+      });
+      expect(getCapabilitiesForModel("codex", id)).toMatchObject({ contextWindow, reasoning: true });
+    }
   });
 
   it("classifies o3-mini as text-only reasoning model (no vision)", () => {

@@ -7,6 +7,20 @@ import { getPricingForModel } from "../../open-sse/providers/pricing.js";
 import { getThinkingLevels } from "../../open-sse/providers/thinkingLevels.js";
 import { applyThinking, stripThinkingSuffix } from "../../open-sse/translator/concerns/thinkingUnified.js";
 import { getAntigravityModelFamily, getAntigravityModelQuota } from "../../src/sse/services/antigravityQuota.js";
+import { parseAntigravityQuotaModels } from "../../open-sse/services/usage/google.js";
+
+describe("Gemini Helium quota and capability resolution", () => {
+  it("uses the paid Helium tier's quota and keeps Antigravity's shorter context", () => {
+    const quotas = parseAntigravityQuotaModels({ models: {
+      "gemini-helium-high": { quotaInfo: { remainingFraction: 0.5 } },
+    } });
+    expect(quotas["gemini-helium-high"]).toMatchObject({ remainingPercentage: 50 });
+    expect(getAntigravityModelQuota(quotas, "ag/gemini-helium")).toMatchObject({ remainingPercentage: 50 });
+    expect(getCapabilitiesForModel("antigravity", "gemini-helium")).toMatchObject({ contextWindow: 524288, longDecode: false });
+    expect(getCapabilitiesForModel("gemini", "gemini-helium")).toMatchObject({ contextWindow: 1048576, longDecode: true });
+    expect(getThinkingLevels("antigravity", "gemini-helium")).toEqual(["low", "medium", "high", "xhigh"]);
+  });
+});
 
 // Hydrogen is the only Gemini 4 model with an xhigh thinking level.
 describe("Gemini 4 Hydrogen Antigravity registry & capabilities", () => {
