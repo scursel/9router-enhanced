@@ -1,3 +1,8 @@
+# v0.6.5-enhanced.3 (2026-12-25)
+
+- **SubQ Savant**: `subq-savant-1.5` e `subq-savant-latest` passam a anunciar 4M de contexto e reasoning low/high/max, como o 1.4. Os três agora declaram entrada de imagem e PDF.
+- **PDF de clientes Claude**: documentos PDF chegam aos modelos em formato OpenAI Chat que declaram suporte, inclusive dentro de resultado de tool. Antes eram descartados na tradução. O que não dá para repassar, como PDF por URL, deixa um aviso visível.
+
 # v0.6.5-enhanced.2 (2026-12-22)
 
 - **OpenCode gratuito**: `muse-ember-1.1-free` volta a usar Chat Completions. O v0.6.5 original monta o pedido no formato Responses, que essa linha recusa com um falso 429 de limite de uso.
