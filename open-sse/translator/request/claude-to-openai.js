@@ -11,6 +11,31 @@ import { collapseTextParts, stripAnthropicBillingHeader } from "../concerns/mess
 // verbatim (marker survives) and tool pairing keys on tool_call_id, which is untouched.
 const TOOL_ERROR_MARKER = "[tool_error] ";
 
+const PDF_MIME = "application/pdf";
+const DOCUMENT_OMITTED = "[file omitted: this document source cannot be forwarded]";
+
+// Claude document -> OpenAI content part, for models that declare pdf input.
+// Chat Completions takes inline PDFs only, so any other source leaves a visible
+// notice instead of vanishing.
+function documentToPart(block, droppedTypes) {
+  const { source, title } = block;
+  if (source?.type === "base64" && source.media_type === PDF_MIME && source.data) {
+    const name = title || "document";
+    return {
+      type: OPENAI_BLOCK.FILE,
+      file: {
+        filename: /\.pdf$/i.test(name) ? name : `${name}.pdf`,
+        file_data: encodeDataUri(source.media_type, source.data)
+      }
+    };
+  }
+  if (source?.type === "text" && typeof source.data === "string") {
+    return { type: OPENAI_BLOCK.TEXT, text: title ? `${title}\n${source.data}` : source.data };
+  }
+  droppedTypes?.add(block.type);
+  return { type: OPENAI_BLOCK.TEXT, text: DOCUMENT_OMITTED };
+}
+
 // Convert Claude request to OpenAI format
 export function claudeToOpenAIRequest(model, body, stream, credentials, opts = {}) {
   const result = {
@@ -229,6 +254,11 @@ function convertClaudeMessage(msg, opts = {}, droppedTypes = null) {
           }
           break;
 
+        case CLAUDE_BLOCK.DOCUMENT:
+          if (opts.pdfInput) parts.push(documentToPart(block, droppedTypes));
+          else droppedTypes?.add(block.type);
+          break;
+
         case CLAUDE_BLOCK.TOOL_USE:
           toolCalls.push({
             id: block.id,
@@ -243,6 +273,7 @@ function convertClaudeMessage(msg, opts = {}, droppedTypes = null) {
         case CLAUDE_BLOCK.TOOL_RESULT: {
           let resultContent = "";
           const resultImages = [];
+          const resultDocuments = [];
           if (typeof block.content === "string") {
             resultContent = block.content;
           } else if (Array.isArray(block.content)) {
@@ -252,11 +283,13 @@ function convertClaudeMessage(msg, opts = {}, droppedTypes = null) {
                   type: OPENAI_BLOCK.IMAGE_URL,
                   image_url: { url: encodeDataUri(c.source.media_type || DEFAULT_IMAGE_MIME, c.source.data) }
                 });
+              } else if (c?.type === CLAUDE_BLOCK.DOCUMENT && opts.pdfInput) {
+                resultDocuments.push(documentToPart(c, droppedTypes));
               }
             }
             const textOnly = block.content.filter(c => c?.type === CLAUDE_BLOCK.TEXT);
             resultContent = textOnly.map(c => c.text).join("\n")
-              || (resultImages.length ? "" : JSON.stringify(block.content));
+              || (resultImages.length || resultDocuments.length ? "" : JSON.stringify(block.content));
           } else if (block.content) {
             resultContent = JSON.stringify(block.content);
           }
@@ -275,11 +308,15 @@ function convertClaudeMessage(msg, opts = {}, droppedTypes = null) {
             parts.push({ type: OPENAI_BLOCK.TEXT, text: `[Image from tool result ${block.tool_use_id}]` });
             parts.push(...resultImages);
           }
+          if (resultDocuments.length) {
+            parts.push({ type: OPENAI_BLOCK.TEXT, text: `[Document from tool result ${block.tool_use_id}]` });
+            parts.push(...resultDocuments);
+          }
           break;
         }
 
         default:
-          // document / thinking / redacted_thinking / server_tool_use /
+          // thinking / redacted_thinking / server_tool_use /
           // web_search_tool_result …: no OpenAI-pivot equivalent (T1.2 M9).
           if (block?.type) droppedTypes?.add(block.type);
           break;

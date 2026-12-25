@@ -128,12 +128,16 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
   // Expose to downstream translators (gemini-cli/antigravity envelopes) that run after envelope is stripped
   if (credentials) credentials._clientSessionId = clientSessionId;
 
+  const caps = getCapabilitiesForModel(provider, model);
   const translationOptions = {
     preserveCacheControl: targetFormat === FORMATS.OPENAI && !!PROVIDERS[provider]?.quirks?.preserveCacheControl,
     // Real output ceiling for this provider+model, threaded to the Claude→OpenAI
     // leg so adjustMaxTokens caps at it instead of the conservative 64000 default
     // (mirrors openai-to-claude). Undefined falls back to that default.
-    modelMaxOutput: getCapabilitiesForModel(provider, model).maxOutput || undefined,
+    modelMaxOutput: caps.maxOutput || undefined,
+    // Only an OpenAI Chat target takes the `file` part a Claude PDF becomes; the
+    // Responses leg, for one, has no mapping for it.
+    pdfInput: targetFormat === FORMATS.OPENAI && caps.pdf === true,
   };
 
   let responsesTools;
