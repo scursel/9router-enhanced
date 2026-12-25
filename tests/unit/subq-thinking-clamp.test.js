@@ -35,6 +35,39 @@ describe("SubQ Savant thinking-effort clamp", () => {
   });
 });
 
+// Probed live on api.subq.ai 2026-12-25: all three ids read an inline PNG and PDF,
+// called a function tool and answered 400 "Thinking cannot be disabled" to effort none.
+describe.each(["subq-savant-1.4", "subq-savant-1.5", "subq-savant-latest"])("SubQ Savant family: %s", (model) => {
+  const provider = "openai-compatible-chat-subq";
+
+  it("advertises 4M context, image and PDF input, tools and always-on reasoning", () => {
+    expect(getCapabilitiesForModel(provider, model)).toMatchObject({
+      contextWindow: 4000000,
+      vision: true,
+      pdf: true,
+      tools: true,
+      reasoning: true,
+      thinkingCanDisable: false,
+      thinkingLevels: ["low", "high", "max"],
+    });
+  });
+
+  it("clamps efforts into the accepted set, never sending none", () => {
+    const cases = { none: "low", minimal: "low", low: "low", medium: "high", high: "high", xhigh: "max", max: "max" };
+    for (const [asked, expected] of Object.entries(cases)) {
+      const body = { reasoning_effort: asked };
+      applyThinking(FORMATS.OPENAI, model, body, provider);
+      expect(body.reasoning_effort).toBe(expected);
+    }
+  });
+});
+
+it("does not give the Decisions-only Snap models Savant capabilities", () => {
+  const caps = getCapabilitiesForModel("openai-compatible-chat-subq", "subq-snap-1.3");
+  expect(caps.reasoning).toBe(false);
+  expect(caps.contextWindow).not.toBe(4000000);
+});
+
 describe("openai-compatible-* Responses wire thinking shape and strict clamp", () => {
   const clampCases = { medium: "high", xhigh: "max", ultra: "max", minimal: "low", none: "low" };
 

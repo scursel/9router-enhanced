@@ -2,7 +2,7 @@
 // Config-driven: thinking format/limits come from capabilities.js + registry transport,
 // never hardcoded per-model here. See .docs/thinking/plan.md MATRIX VI-A.
 
-import { getCapabilitiesForModel } from "../../providers/capabilities.js";
+import { getCapabilitiesForModel, SUBQ_SAVANT_MODELS } from "../../providers/capabilities.js";
 import { getThinkingLevels, isOpenAIOSeriesModel, OPENAI_O_SERIES_LEVELS } from "../../providers/thinkingLevels.js";
 import { CODEX_PERSISTENT } from "../../providers/registry/codex.js";
 import { PROVIDERS } from "../../providers/index.js";
@@ -616,7 +616,7 @@ export function applyThinking(targetFormat, model, body, provider = null, intent
   // run as high/max upstream, so the wire request clamps into the advertised
   // canonical set. Every other provider keeps the previous pass-through.
   const oSeries = provider === "openai" && isOpenAIOSeriesModel(cleanModel);
-  const strictLevels = provider === "mistral" || cleanModel === "subq-savant-1.4";
+  const strictLevels = provider === "mistral" || SUBQ_SAVANT_MODELS.has(cleanModel);
   applyFormat(fmt, body, cfg, caps, supportedLevels, display, cleanModel, isOpenAICompatibleNode(provider), oSeries, strictLevels, prevReasoning);
   return body;
 }

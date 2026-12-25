@@ -103,6 +103,14 @@ const QWEN38_GGUF_MTP_CAPABILITIES = {
   maxOutput: 16384,
 };
 
+// SubQ Savant (api.subq.ai). Snap models only serve the Decisions API, so they are not listed.
+// Limits and efforts: docs.subq.ai/using-the-api/models. Image, PDF, tools and the 400 on effort
+// none were probed live on all three ids (2026-12-25). medium/xhigh are compatibility aliases that
+// run as high/max, so the catalog advertises the canonical set and thinkingUnified clamps into it.
+// SubQ publishes no output cap, so maxOutput stays on the default.
+export const SUBQ_SAVANT_MODELS = new Set(["subq-savant-1.4", "subq-savant-1.5", "subq-savant-latest"]);
+const SUBQ_SAVANT_CAPS = { vision: true, pdf: true, reasoning: true, thinkingCanDisable: false, thinkingLevels: ["low", "high", "max"], contextWindow: 4000000 };
+
 /**
  * Canonical exact-id overrides — used for exceptions that patterns would
  * otherwise mis-match. Only declare deltas vs DEFAULT.
@@ -110,12 +118,7 @@ const QWEN38_GGUF_MTP_CAPABILITIES = {
 export const MODEL_CAPABILITIES = {
   "qwen38-gguf-mtp": QWEN38_GGUF_MTP_CAPABILITIES,
   "qwen38-gguf-mtp-vision": QWEN38_GGUF_MTP_CAPABILITIES,
-  // SubQ (api.subq.ai) - completions supported only on Savant; Snap variants reject every completion request
-  // (probed 2026-12-05: "Model ... does not support completions requests"). Reasoning is ALWAYS on upstream
-  // ("Thinking cannot be disabled"; effort none returns 400). Docs (docs.subq.ai/using-the-api/models) declare
-  // low/high/max as canonical with a 4M-token context; medium/xhigh are documented compatibility aliases that
-  // run as high/max, so the catalog advertises the canonical set and thinkingUnified clamps aliases into it.
-  "subq-savant-1.4": { reasoning: true, thinkingCanDisable: false, thinkingLevels: ["low", "high", "max"], contextWindow: 4000000 },
+  ...Object.fromEntries([...SUBQ_SAVANT_MODELS].map((id) => [id, SUBQ_SAVANT_CAPS])),
   "sensenova-6.8-flash-lite": {
     vision: true,
     reasoning: true,
