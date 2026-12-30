@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 
 import { stripUnsupportedParams } from "../../open-sse/translator/concerns/paramSupport.js";
 import { DefaultExecutor } from "../../open-sse/executors/default.js";
+import { MistralExecutor } from "../../open-sse/executors/mistral.js";
 
 describe("stripUnsupportedParams", () => {
   it("flattens Cloudflare AI OpenAI content-part arrays", () => {
@@ -177,18 +178,23 @@ describe("stripUnsupportedParams", () => {
     expect(body).toEqual({ max_completion_tokens: 80 });
   });
 
-  it("drops temperature for Mistral 5 Flash without changing other Mistral models", () => {
-    const body = { temperature: 0, top_p: 1 };
-    const transformed = new DefaultExecutor("mistral").transformRequest("mistral-5-flash", body, false, {});
-    expect(transformed.temperature).toBeUndefined();
-    expect(transformed.top_p).toBe(1);
+  it("drops temperature through production MistralExecutor for Nano/Flash and 5-0 aliases only", () => {
+    for (const model of ["mistral-5-nano", "mistral-5-flash", "mistral-5-0-nano", "mistral-5-0-flash"]) {
+      const body = { temperature: 0, top_p: 1 };
+      const transformed = new MistralExecutor().transformRequest(model, body, false, {});
+      expect(transformed.temperature).toBeUndefined();
+      expect(transformed.top_p).toBe(1);
+      expect(transformed.metadata).toEqual({ call_source: "vibe_code" });
+    }
 
-    const suffixed = { temperature: 0.2 };
-    stripUnsupportedParams("mistral", "mistral-5-flash(xhigh)", suffixed);
-    expect(suffixed.temperature).toBeUndefined();
+    for (const model of ["mistral-5-flash(xhigh)", "mistral-5-0-flash(xhigh)"]) {
+      const suffixed = { temperature: 0.2 };
+      stripUnsupportedParams("mistral", model, suffixed);
+      expect(suffixed.temperature).toBeUndefined();
+    }
 
     const other = { temperature: 0 };
-    stripUnsupportedParams("mistral", "mistral-5-nano", other);
+    stripUnsupportedParams("mistral", "mistral-large-latest", other);
     expect(other.temperature).toBe(0);
   });
 

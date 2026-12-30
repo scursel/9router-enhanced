@@ -308,6 +308,21 @@ const OPENCODE_FAST_CAPS = {
   "kimi-k3.1-pro-fast": { vision: true, videoInput: true, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: false, thinkingLevels: SPARSE_EFFORT, contextWindow: 1048576, maxOutput: 1048576 },
 };
 
+// Mistral 5 Nano/Flash and their official 5-0 aliases control sampling through
+// reasoning_effort. Nano's 2026-12-30 upstream errors listed low/high/max;
+// the 5-0 Flash probe confirmed the same temperature=0 rejection. The official
+// docs map both 5-0 ids to this family; the 5-0 Nano id was not live-probed.
+const MISTRAL_5_CAPS = {
+  vision: true,
+  pdf: true,
+  reasoning: true,
+  thinkingFormat: "openai",
+  thinkingCanDisable: false,
+  thinkingLevels: SPARSE_EFFORT,
+  contextWindow: 1048576,
+  maxOutput: 256000,
+};
+
 /**
  * Provider-specific capability overrides. Keyed by provider alias/id.
  */
@@ -440,8 +455,10 @@ export const PROVIDER_CAPABILITIES = {
   // Mistral-hosted GLM-5 and DeepSeek V4.1 ids advertise 1,048,576 context on native /v1/models (measured 2026-12-02)
   // and use hyphenated names that miss dotted *glm-5.3* / *deepseek-v4.* patterns.
   "mistral": {
-    "mistral-5-nano": { vision: true, pdf: true, reasoning: true, thinkingFormat: "openai", contextWindow: 1048576, maxOutput: 256000 },
-    "mistral-5-flash": { vision: true, pdf: true, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: false, contextWindow: 1048576, maxOutput: 256000 },
+    "mistral-5-nano": MISTRAL_5_CAPS,
+    "mistral-5-0-nano": MISTRAL_5_CAPS,
+    "mistral-5-flash": MISTRAL_5_CAPS,
+    "mistral-5-0-flash": MISTRAL_5_CAPS,
     "zai-glm-5-4": { vision: true, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: false, thinkingLevels: SPARSE_EFFORT, contextWindow: 1048576, maxOutput: 128000 },
     "mistral-large-latest": { vision: true, contextWindow: 1048576 },
     "mistral-large-4": { vision: true, contextWindow: 1048576 },

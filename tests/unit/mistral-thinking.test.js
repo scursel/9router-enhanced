@@ -82,7 +82,7 @@ describe("Mistral reasoning requests and responses", () => {
     }
   });
 
-  it("clamps Mistral 5 Flash to its low/high/max effort set", () => {
+  it("clamps Mistral 5 Nano/Flash and their official 5-0 aliases to low/high/max", () => {
     const expected = {
       none: "low",
       minimal: "low",
@@ -93,14 +93,23 @@ describe("Mistral reasoning requests and responses", () => {
       max: "max",
       ultra: "max",
     };
-    for (const [input, effort] of Object.entries(expected)) {
-      const body = { reasoning_effort: input };
-      applyThinking(FORMATS.OPENAI, "mistral-5-flash", body, "mistral");
-      expect(body).toEqual({ reasoning_effort: effort });
+    for (const model of ["mistral-5-nano", "mistral-5-flash", "mistral-5-0-nano", "mistral-5-0-flash"]) {
+      for (const [input, effort] of Object.entries(expected)) {
+        const body = { reasoning_effort: input };
+        applyThinking(FORMATS.OPENAI, model, body, "mistral");
+        expect(body).toEqual({ reasoning_effort: effort });
+      }
+      expect(getThinkingLevels("mistral", model)).toEqual(["low", "high", "max"]);
+      expect(getCapabilitiesForModel("mistral", model)).toMatchObject({
+        vision: true,
+        pdf: true,
+        reasoning: true,
+        thinkingCanDisable: false,
+        contextWindow: 1048576,
+        maxOutput: 256000,
+      });
+      expect(aggregateComboCapabilities([`mistral/${model}`]).thinkingCanDisable).toBe(false);
     }
-    expect(getThinkingLevels("mistral", "mistral-5-flash")).toEqual(["low", "high", "max"]);
-    expect(getCapabilitiesForModel("mistral", "mistral-5-flash").thinkingCanDisable).toBe(false);
-    expect(aggregateComboCapabilities(["mistral/mistral-5-flash"]).thinkingCanDisable).toBe(false);
   });
 
   it("streams thinking and text to Claude", async () => {
