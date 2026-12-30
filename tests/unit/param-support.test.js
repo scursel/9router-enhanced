@@ -177,6 +177,21 @@ describe("stripUnsupportedParams", () => {
     expect(body).toEqual({ max_completion_tokens: 80 });
   });
 
+  it("drops temperature for Mistral 5 Flash without changing other Mistral models", () => {
+    const body = { temperature: 0, top_p: 1 };
+    const transformed = new DefaultExecutor("mistral").transformRequest("mistral-5-flash", body, false, {});
+    expect(transformed.temperature).toBeUndefined();
+    expect(transformed.top_p).toBe(1);
+
+    const suffixed = { temperature: 0.2 };
+    stripUnsupportedParams("mistral", "mistral-5-flash(xhigh)", suffixed);
+    expect(suffixed.temperature).toBeUndefined();
+
+    const other = { temperature: 0 };
+    stripUnsupportedParams("mistral", "mistral-5-nano", other);
+    expect(other.temperature).toBe(0);
+  });
+
   it("leaves max_tokens untouched for other providers", () => {
     const body = { max_tokens: 50 };
 

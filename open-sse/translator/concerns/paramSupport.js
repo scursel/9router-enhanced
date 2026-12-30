@@ -29,6 +29,8 @@ const STRIP_RULES = [
   // multi-turn combo. Providers that *require* the field (DeepSeek, Kimi) are
   // handled by reasoningContentInjector and are not listed here.
   { provider: "groq", dropMessageFields: ["reasoning_content", "reasoning", "reasoning_details"] },
+  // Mistral 5 Flash controls temperature via reasoning_effort; any explicit value can draw a 400.
+  { provider: "mistral", match: /^mistral-5-flash(?:\([^()]+\))?$/i, drop: ["temperature"] },
   { provider: "mistral", dropMessageFields: ["reasoning_content", "reasoning", "reasoning_details"] },
   { provider: "cerebras", dropMessageFields: ["reasoning_content", "reasoning", "reasoning_details"] },
   // NVIDIA NIM treats `reasoning` and `reasoning_content` as aliases for one

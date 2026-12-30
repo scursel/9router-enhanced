@@ -117,6 +117,8 @@ const PATTERN_THINKING = [
   // - deepseek-v4-1-flash-1017 accepts none|low|high|xhigh|max (400 on minimal/medium)
   // - zai-glm-5* / zai-glm-latest / glm-5-latest* accept low|high|max only (400 on none/minimal/medium/xhigh)
   // - mistral-large-latest / mistral-large-4* accept low|medium|high only (400 on none/minimal/xhigh/max)
+  // - mistral-5-flash accepts low|high|max only (probed live 2026-12-29)
+  { provider: "mistral", pattern: "*mistral-5-flash*",   levels: ["low", "high", "max"] },
   { provider: "mistral", pattern: "*deepseek-v4*",        levels: ["none", "low", "high", "xhigh", "max"] },
   { provider: "mistral", pattern: "*glm-5*",              levels: ["low", "high", "max"] },
   { provider: "mistral", pattern: "*glm-latest*",         levels: ["low", "high", "max"] },

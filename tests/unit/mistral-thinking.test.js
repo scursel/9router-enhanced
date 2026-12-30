@@ -5,7 +5,8 @@ import { FORMATS } from "../../open-sse/translator/formats.js";
 import { translateNonStreamingResponse, handleNonStreamingResponse } from "../../open-sse/handlers/chatCore/nonStreamingHandler.js";
 import { normalizeMistralContent } from "../../open-sse/translator/concerns/reasoning.js";
 import { applyThinking } from "../../open-sse/translator/concerns/thinkingUnified.js";
-import { getCapabilitiesForModel } from "../../open-sse/providers/capabilities.js";
+import { aggregateComboCapabilities, getCapabilitiesForModel } from "../../open-sse/providers/capabilities.js";
+import { getThinkingLevels } from "../../open-sse/providers/thinkingLevels.js";
 import { DefaultExecutor } from "../../open-sse/executors/default.js";
 import "../translator/registerAll.js";
 
@@ -79,6 +80,27 @@ describe("Mistral reasoning requests and responses", () => {
       applyThinking(FORMATS.OPENAI, model, autoBody, "mistral");
       expect(autoBody).toEqual({});
     }
+  });
+
+  it("clamps Mistral 5 Flash to its low/high/max effort set", () => {
+    const expected = {
+      none: "low",
+      minimal: "low",
+      low: "low",
+      medium: "high",
+      high: "high",
+      xhigh: "max",
+      max: "max",
+      ultra: "max",
+    };
+    for (const [input, effort] of Object.entries(expected)) {
+      const body = { reasoning_effort: input };
+      applyThinking(FORMATS.OPENAI, "mistral-5-flash", body, "mistral");
+      expect(body).toEqual({ reasoning_effort: effort });
+    }
+    expect(getThinkingLevels("mistral", "mistral-5-flash")).toEqual(["low", "high", "max"]);
+    expect(getCapabilitiesForModel("mistral", "mistral-5-flash").thinkingCanDisable).toBe(false);
+    expect(aggregateComboCapabilities(["mistral/mistral-5-flash"]).thinkingCanDisable).toBe(false);
   });
 
   it("streams thinking and text to Claude", async () => {
