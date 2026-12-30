@@ -5,7 +5,8 @@ import { FORMATS } from "../../open-sse/translator/formats.js";
 import { translateNonStreamingResponse, handleNonStreamingResponse } from "../../open-sse/handlers/chatCore/nonStreamingHandler.js";
 import { normalizeMistralContent } from "../../open-sse/translator/concerns/reasoning.js";
 import { applyThinking } from "../../open-sse/translator/concerns/thinkingUnified.js";
-import { getCapabilitiesForModel } from "../../open-sse/providers/capabilities.js";
+import { aggregateComboCapabilities, getCapabilitiesForModel } from "../../open-sse/providers/capabilities.js";
+import { getThinkingLevels } from "../../open-sse/providers/thinkingLevels.js";
 import { DefaultExecutor } from "../../open-sse/executors/default.js";
 import "../translator/registerAll.js";
 
@@ -78,6 +79,36 @@ describe("Mistral reasoning requests and responses", () => {
       const autoBody = { thinking: { type: "adaptive" } };
       applyThinking(FORMATS.OPENAI, model, autoBody, "mistral");
       expect(autoBody).toEqual({});
+    }
+  });
+
+  it("clamps Mistral 5 Nano/Flash and their official 5-0 aliases to low/high/max", () => {
+    const expected = {
+      none: "low",
+      minimal: "low",
+      low: "low",
+      medium: "high",
+      high: "high",
+      xhigh: "max",
+      max: "max",
+      ultra: "max",
+    };
+    for (const model of ["mistral-5-nano", "mistral-5-flash", "mistral-5-0-nano", "mistral-5-0-flash"]) {
+      for (const [input, effort] of Object.entries(expected)) {
+        const body = { reasoning_effort: input };
+        applyThinking(FORMATS.OPENAI, model, body, "mistral");
+        expect(body).toEqual({ reasoning_effort: effort });
+      }
+      expect(getThinkingLevels("mistral", model)).toEqual(["low", "high", "max"]);
+      expect(getCapabilitiesForModel("mistral", model)).toMatchObject({
+        vision: true,
+        pdf: true,
+        reasoning: true,
+        thinkingCanDisable: false,
+        contextWindow: 1048576,
+        maxOutput: 256000,
+      });
+      expect(aggregateComboCapabilities([`mistral/${model}`]).thinkingCanDisable).toBe(false);
     }
   });
 

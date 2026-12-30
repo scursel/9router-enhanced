@@ -1,3 +1,14 @@
+# v0.6.5-enhanced.5 (2026-12-30)
+
+- **Mistral 5 Nano/Flash e aliases 5-0**: `mistral-5-nano`, `mistral-5-flash`, `mistral-5-0-nano` e `mistral-5-0-flash` anunciam somente reasoning `low|high|max`, com `thinkingCanDisable: false`, e omitem `temperature` explícito. Os probes confirmaram as restrições no Nano e no alias Flash 5-0; o alias Nano 5-0 segue o mapeamento da documentação oficial, sem probe pago adicional. A asserção de sampling agora passa pelo `MistralExecutor` de produção.
+- **Node 24+**: o CLI não instala mais `better-sqlite3` desnecessariamente. A validação do `sql.js` continua e o driver de produção usa o `node:sqlite` embutido.
+- **Dependências**: lockfiles locais renovados e sem drift. Next/`@next/third-parties`/`eslint-config-next` 16.5.3, Undici 7.30.5, node-forge 1.7.0 e semver 6.3.2/7.8.6.
+
+# v0.6.5-enhanced.4 (2026-12-30)
+
+- **Mistral 5 Flash**: `mistral-5-flash` passa a anunciar somente reasoning `low|high|max` e `thinkingCanDisable: false`. Esforços `xhigh`/`max` são enviados como `max`; `none`/`minimal` caem em `low`, inclusive na capability agregada de combos.
+- **Sampling do Mistral 5 Flash**: `temperature` explícito é omitido para esse modelo, cuja API controla o parâmetro por `reasoning_effort`. Isso evita o 400 de clientes que enviam `temperature` diferente de 1.
+
 # v0.6.5-enhanced.3 (2026-12-25)
 
 - **SubQ Savant**: `subq-savant-1.5` e `subq-savant-latest` passam a anunciar 4M de contexto e reasoning low/high/max, como o 1.4. Os três agora declaram entrada de imagem e PDF.
