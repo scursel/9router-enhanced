@@ -136,14 +136,21 @@ function isSqlJsWasmValid() {
   return fs.existsSync(runtimeWasm);
 }
 
-function ensureSqliteRuntime({ silent = false } = {}) {
+function ensureSqliteRuntime({ silent = false } = {}, probe = {}) {
+  const nodeMajor = probe.nodeMajor ?? NODE_MAJOR;
+  const install = probe.npmInstall ?? npmInstall;
+  const validSqlJs = probe.isSqlJsWasmValid ?? isSqlJsWasmValid;
   ensureRuntimeDir();
 
-  let sqlJsOk = isSqlJsWasmValid();
+  let sqlJsOk = validSqlJs();
   if (!sqlJsOk) {
-    sqlJsOk = npmInstall([`sql.js@${SQL_JS_VERSION}`], { silent });
-    if (sqlJsOk) sqlJsOk = isSqlJsWasmValid();
+    sqlJsOk = install([`sql.js@${SQL_JS_VERSION}`], { silent });
+    if (sqlJsOk) sqlJsOk = validSqlJs();
   }
+
+  // Node >=24 uses built-in node:sqlite; the native addon is redundant and can
+  // SIGSEGV (see src/lib/db/driver.js). Preserve sql.js validation above it.
+  if (nodeMajor >= 24) return { betterSqlite: false, sqlJs: sqlJsOk };
 
   const needBetterSqlite = !hasModule("better-sqlite3") || !isBetterSqliteBinaryValid();
   if (!needBetterSqlite) {
@@ -154,7 +161,7 @@ function ensureSqliteRuntime({ silent = false } = {}) {
   // npm injects an implicit `node-gyp rebuild` for any package carrying a
   // binding.gyp, which would demand build tools even though 13.x already bundles
   // the binary — skip scripts so the bundled prebuild is used as-is.
-  const ok = npmInstall([`better-sqlite3@${BETTER_SQLITE3_VERSION}`], { optional: true, silent, ignoreScripts: USE_NAPI_BUILD });
+  const ok = install([`better-sqlite3@${BETTER_SQLITE3_VERSION}`], { optional: true, silent, ignoreScripts: USE_NAPI_BUILD });
   return {
     betterSqlite: ok && hasModule("better-sqlite3") && isBetterSqliteBinaryValid(),
     sqlJs: sqlJsOk,
