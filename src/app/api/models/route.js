@@ -81,13 +81,16 @@ export async function GET() {
           // Same per-model set /v1/models already publishes, so CLI-tool cards can
           // seed thinking levels instead of guessing them (Pi, opencode).
           ...(Array.isArray(thinkingLevels) && thinkingLevels.length > 0 ? { thinking_levels: thinkingLevels } : {}),
-          caps: withMeasuredFacts({
-            vision: c.vision,
-            search: c.search,
-            reasoning: c.reasoning,
-            contextWindow: c.contextWindow,
-            maxOutput: c.maxOutput,
-          }, meta[`${providerAlias}|${m.model}`] || meta[`${m.provider}|${m.model}`], looked),
+          caps: {
+            ...withMeasuredFacts({
+              vision: c.vision,
+              search: c.search,
+              reasoning: c.reasoning,
+              contextWindow: c.contextWindow,
+              maxOutput: c.maxOutput,
+            }, meta[`${providerAlias}|${m.model}`] || meta[`${m.provider}|${m.model}`], looked),
+            ...(isFree && openCodeFreeLimits(m.model, live.get(m.model))),
+          },
         };
       });
 
@@ -124,15 +127,17 @@ export async function GET() {
         routedModel: fullModel,
         alias: aliasByModel[fullModel] || m.id,
         ...(Array.isArray(thinkingLevels) && thinkingLevels.length > 0 ? { thinking_levels: thinkingLevels } : {}),
-        caps: withMeasuredFacts({
-          vision: c.vision,
-          search: c.search,
-          reasoning: c.reasoning,
-          contextWindow: c.contextWindow,
-          maxOutput: c.maxOutput,
-          ...(m.caps || {}),
+        caps: {
+          ...withMeasuredFacts({
+            vision: c.vision,
+            search: c.search,
+            reasoning: c.reasoning,
+            contextWindow: c.contextWindow,
+            maxOutput: c.maxOutput,
+            ...(m.caps || {}),
+          }, meta[`${m.providerAlias}|${m.id}`], looked),
           ...(providerId === openCode.id && openCodeFreeLimits(m.id, live.get(m.id))),
-        }, meta[`${m.providerAlias}|${m.id}`], looked),
+        },
       });
     }
 

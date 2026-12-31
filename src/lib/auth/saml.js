@@ -1,7 +1,24 @@
 import { createHash } from "node:crypto";
 import { SAML } from "@node-saml/node-saml";
+import { DOMParser } from "@xmldom/xmldom";
 import { makeExpiringKeys } from "../db/helpers/kvStore.js";
 import { getSettings } from "../db/repos/settingsRepo.js";
+
+function parseSamlXml(xml) {
+  let parseError = null;
+  const parser = new DOMParser({
+    onError: (level, msg) => {
+      if (level === "error" || level === "fatalError") {
+        parseError = parseError || String(msg);
+      }
+    },
+  });
+  const doc = parser.parseFromString(xml, "text/xml");
+  if (parseError || !doc?.documentElement) {
+    throw new Error(`Invalid SAML XML: ${parseError || "missing root element"}`);
+  }
+  return doc;
+}
 
 export const SAML_LOGIN_TTL_SEC = 10 * 60;
 const LOGIN_TTL_MS = SAML_LOGIN_TTL_SEC * 1000;
@@ -32,7 +49,7 @@ function requestCache(expectedRequestId) {
   };
 }
 
-async function consumeSamlLogin(profile, expectedRequestId) {
+async function consumeSamlLogin(profile, expectedRequestId, expectedAcsUrl) {
   const assertion = profile.getAssertion?.()?.Assertion;
   const id = assertion?.$?.ID;
   const issuer = assertion?.Issuer?.[0]?._;
@@ -41,10 +58,17 @@ async function consumeSamlLogin(profile, expectedRequestId) {
   }
 
   const requestId = profile.inResponseTo;
-  if (expectedRequestId && requestId !== expectedRequestId) throw new Error("InResponseTo mismatch");
+  if (!expectedRequestId || requestId !== expectedRequestId) throw new Error("InResponseTo mismatch");
   const confirmations = assertion.Subject?.[0]?.SubjectConfirmation || [];
   const targets = confirmations.map((item) => item.SubjectConfirmationData?.[0]?.$).filter(Boolean);
-  if (!requestId && targets.some((target) => target.InResponseTo)) throw new Error("InResponseTo mismatch");
+  for (const target of targets) {
+    if (Object.hasOwn(target, "InResponseTo") && target.InResponseTo !== expectedRequestId) {
+      throw new Error("InResponseTo mismatch");
+    }
+    if (expectedAcsUrl && Object.hasOwn(target, "Recipient") && target.Recipient !== expectedAcsUrl) {
+      throw new Error(`SAML SubjectConfirmationData Recipient mismatch: expected ${expectedAcsUrl}, received ${target.Recipient}`);
+    }
+  }
 
   // Keep the single-use marker for the full signed validity window, including clock tolerance.
   const end = assertion.Conditions?.[0]?.$?.NotOnOrAfter;
@@ -231,27 +255,40 @@ export async function validateSamlResponse(request, body, expectedRequestId, set
   }
 
   const xml = Buffer.from(rawSamlResponse, "base64").toString("utf8");
+  const doc = parseSamlXml(xml);
+  const root = doc.documentElement;
 
   // 1) The Response must reference the AuthnRequest id we stored in saml_state.
-  const match = xml.match(/InResponseTo=["']([^"']+)["']/i);
-  const inResponseTo = match ? match[1] : null;
-
+  const inResponseTo = root.hasAttribute("InResponseTo") ? root.getAttribute("InResponseTo") : null;
   if (!inResponseTo || inResponseTo !== expectedRequestId) {
     throw new Error(`InResponseTo mismatch: expected ${expectedRequestId}, received ${inResponseTo || "none"}`);
   }
 
-  // 2) Destination audit: node-saml 5.1.0 never checks Response/@Destination nor
-  // SubjectConfirmationData/@Recipient, so an assertion issued for a different SP
-  // ("assertion forwarding") sailed through. Both must match OUR config-derived ACS URL
-  // when present.
+  // 2) Destination & Recipient audit on parsed XML (handles legal XML whitespace
+  // and multiple SubjectConfirmationData nodes): node-saml 5.1.0 checks neither.
+  // Verified assertion SubjectConfirmationData is audited again in consumeSamlLogin.
   const acsUrl = samlInstance.options.callbackUrl;
-  const destinationMatch = xml.match(/Destination=["']([^"']+)["']/i);
-  if (destinationMatch && destinationMatch[1] !== acsUrl) {
-    throw new Error(`SAML Destination mismatch: expected ${acsUrl}, received ${destinationMatch[1]}`);
+  if (root.hasAttribute("Destination")) {
+    const destination = root.getAttribute("Destination");
+    if (destination !== acsUrl) {
+      throw new Error(`SAML Destination mismatch: expected ${acsUrl}, received ${destination}`);
+    }
   }
-  const recipientMatch = xml.match(/Recipient=["']([^"']+)["']/i);
-  if (recipientMatch && recipientMatch[1] !== acsUrl) {
-    throw new Error(`SAML SubjectConfirmationData Recipient mismatch: expected ${acsUrl}, received ${recipientMatch[1]}`);
+  const confirmationNodes = doc.getElementsByTagNameNS("*", "SubjectConfirmationData");
+  for (let i = 0; i < confirmationNodes.length; i++) {
+    const node = confirmationNodes[i];
+    if (node.hasAttribute("InResponseTo")) {
+      const nodeInResponseTo = node.getAttribute("InResponseTo");
+      if (nodeInResponseTo !== expectedRequestId) {
+        throw new Error(`InResponseTo mismatch: expected ${expectedRequestId}, received ${nodeInResponseTo || "none"}`);
+      }
+    }
+    if (node.hasAttribute("Recipient")) {
+      const recipient = node.getAttribute("Recipient");
+      if (recipient !== acsUrl) {
+        throw new Error(`SAML SubjectConfirmationData Recipient mismatch: expected ${acsUrl}, received ${recipient}`);
+      }
+    }
   }
 
   let result;
@@ -267,7 +304,7 @@ export async function validateSamlResponse(request, body, expectedRequestId, set
     throw new Error("saml_invalid_assertion");
   }
 
-  await consumeSamlLogin(profile, expectedRequestId);
+  await consumeSamlLogin(profile, expectedRequestId, acsUrl);
   return profile;
 }
 

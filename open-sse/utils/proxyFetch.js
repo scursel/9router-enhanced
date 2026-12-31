@@ -667,6 +667,25 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     }
   }
 
+  // Strict mode means "never leave over the direct IP". Check BEFORE MITM DNS
+  // bypass too — otherwise an unresolved strict proxy pool would still leak a
+  // direct DNS/bypass request instead of failing closed (#4333).
+  //
+  // Gate on a proxy being *intended*: callers like the Qoder executor set
+  // strictProxy to mean "do not replay this request directly if the proxy
+  // fails" (a replayed COSY signature returns 403), not "a proxy is required".
+  // With nothing configured they must keep working.
+  const proxyIntended = proxyOptions?.proxyIntended === true
+    || proxyOptions?.unresolvedRequiredProxy === true
+    || proxyOptions?.proxySource === "error"
+    || proxyOptions?.proxyPoolId
+    || proxyOptions?.enabled === true
+    || proxyOptions?.connectionProxyEnabled === true
+    || !!normalizeString(proxyOptions?.url ?? proxyOptions?.connectionProxyUrl);
+  if (!proxyUrl && proxyOptions?.strictProxy === true && proxyIntended) {
+    throw new Error("[ProxyFetch] Proxy required but none resolved (strictProxy=true)");
+  }
+
   // MITM DNS bypass: for known MITM-intercepted hosts, resolve real IP to avoid DNS spoof
   if (shouldBypassMitmDns(targetUrl)) {
     if (proxyUrl) {
@@ -688,11 +707,16 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       }
     }
     // No proxy — manually resolve real IP to bypass DNS spoof
+    let bypassAttempted = false;
     try {
       const parsedUrl = new URL(targetUrl);
       const realIP = await resolveRealIP(parsedUrl.hostname);
-      if (realIP) return await createBypassRequest(parsedUrl, realIP, options);
+      if (realIP) {
+        bypassAttempted = true;
+        return await createBypassRequest(parsedUrl, realIP, options);
+      }
     } catch (error) {
+      if (noReplay && bypassAttempted && !isUnsentError(error)) throw error;
       if (!suppressLogs) {
         console.warn(`[ProxyFetch] MITM bypass failed: ${error.message}`);
       }
@@ -717,27 +741,6 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       }
       return fetchWithTlsFallback(url, options, null, forceFreshSocket, proxyOptions);
     }
-  }
-
-  // Strict mode means "never leave over the direct IP". Reaching here with a
-  // proxy configured but unresolved is exactly that case — an inactive or
-  // empty pool, or every proxy removed — so refuse instead of silently
-  // exposing the real address (#4333). The catch blocks above only cover a
-  // proxy that was actually tried.
-  //
-  // Gate on a proxy being *intended*: callers like the Qoder executor set
-  // strictProxy to mean "do not replay this request directly if the proxy
-  // fails" (a replayed COSY signature returns 403), not "a proxy is required".
-  // With nothing configured they must keep working.
-  const proxyIntended = proxyOptions?.proxyIntended === true
-    || proxyOptions?.unresolvedRequiredProxy === true
-    || proxyOptions?.proxySource === "error"
-    || proxyOptions?.proxyPoolId
-    || proxyOptions?.enabled === true
-    || proxyOptions?.connectionProxyEnabled === true
-    || !!normalizeString(proxyOptions?.url ?? proxyOptions?.connectionProxyUrl);
-  if (proxyOptions?.strictProxy === true && proxyIntended) {
-    throw new Error("[ProxyFetch] Proxy required but none resolved (strictProxy=true)");
   }
 
   // got-scraping disabled — use native fetch directly

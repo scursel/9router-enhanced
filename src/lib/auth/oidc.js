@@ -347,14 +347,26 @@ export async function verifyOidcIdToken({
   jwksUri,
   nonce,
 }) {
+  if (typeof nonce !== "string" || !nonce.trim()) {
+    throw new Error("Missing expected OIDC nonce");
+  }
   const jwks = createRemoteJWKSet(new URL(jwksUri), {
     [customFetch]: (url, init) => fetchOidc(url, issuer, init),
   });
   const { payload } = await jwtVerify(idToken, jwks, {
     issuer,
     audience,
-    nonce,
+    requiredClaims: ["sub", "iat", "exp", "nonce"],
   });
+  if (typeof payload.sub !== "string" || !payload.sub.trim()) {
+    throw new Error("OIDC id_token is missing a valid sub claim");
+  }
+  if (typeof payload.iat !== "number" || typeof payload.exp !== "number") {
+    throw new Error("OIDC id_token is missing required timestamp claims");
+  }
+  if (typeof payload.nonce !== "string" || payload.nonce !== nonce) {
+    throw new Error("OIDC id_token nonce mismatch");
+  }
   return payload;
 }
 

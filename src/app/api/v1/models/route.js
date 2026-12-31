@@ -779,6 +779,9 @@ export async function buildModelsList(kindFilter, options = {}) {
             applyFacts({ contextWindow });
           }
         }
+        if (providerId === "opencode") {
+          Object.assign(facts, openCodeFreeLimits(modelId, { capabilities: facts }));
+        }
         return facts;
 
         function applyFacts({ contextWindow, maxOutput, reasoning, ...caps }) {
@@ -1089,7 +1092,10 @@ export async function buildModelsList(kindFilter, options = {}) {
       // Carry that provenance when it sets the minimum, including nested combos.
       const estimatedWindows = new Set();
       const caps = aggregateComboCapabilities(combo.models, comboMembersByName, (_member, { provider, model }, defaults) => {
-        const measured = providerMetadata.get(provider)?.(model);
+        const baseMeasured = providerMetadata.get(provider)?.(model);
+        const measured = provider === "opencode"
+          ? { ...baseMeasured, ...openCodeFreeLimits(model, { capabilities: baseMeasured }) }
+          : baseMeasured;
         if (!measured?.contextWindow && (isOpenAICompatibleProvider(provider) || isAnthropicCompatibleProvider(provider))) {
           estimatedWindows.add(defaults.contextWindow);
         }

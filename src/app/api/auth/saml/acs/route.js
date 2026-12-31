@@ -22,7 +22,8 @@ export async function POST(request) {
       new URL(
         `/login?error=${encodeURIComponent(`Too many failed attempts. Try again in ${lock.retryAfter}s.`)}`,
         origin
-      )
+      ),
+      303
     );
   }
 
@@ -35,7 +36,7 @@ export async function POST(request) {
   try {
     if (!enabled) {
       recordFail(ip);
-      return NextResponse.redirect(new URL("/login?error=saml_not_configured", origin));
+      return NextResponse.redirect(new URL("/login?error=saml_not_configured", origin), 303);
     }
 
     const formData = await request.formData();
@@ -43,7 +44,7 @@ export async function POST(request) {
 
     if (typeof SAMLResponse !== "string" || !SAMLResponse.trim()) {
       recordFail(ip);
-      return NextResponse.redirect(new URL("/login?error=saml_missing_response", origin));
+      return NextResponse.redirect(new URL("/login?error=saml_missing_response", origin), 303);
     }
 
     const profile = await validateSamlResponse(request, { SAMLResponse }, storedRequestId, settings);
@@ -70,11 +71,12 @@ export async function POST(request) {
       samlName,
     });
 
-    return NextResponse.redirect(new URL("/dashboard", origin));
+    return NextResponse.redirect(new URL("/dashboard", origin), 303);
   } catch (error) {
     recordFail(ip);
     return NextResponse.redirect(
-      new URL(`/login?error=${encodeURIComponent(error.message || "saml_acs_failed")}`, origin)
+      new URL(`/login?error=${encodeURIComponent(error.message || "saml_acs_failed")}`, origin),
+      303
     );
   }
 }

@@ -19,10 +19,12 @@ export async function GET(request) {
     const { authorizeUrl, requestId } = await buildSamlAuthorizeUrl(request, settings);
 
     const cookieStore = await cookies();
+    const secure = shouldUseSecureCookie(request);
     cookieStore.set("saml_state", requestId, {
       httpOnly: true,
-      secure: shouldUseSecureCookie(request),
-      sameSite: "lax",
+      secure,
+      // Cross-site IdP POST callbacks drop SameSite=Lax cookies; use None on HTTPS.
+      sameSite: secure ? "none" : "lax",
       path: "/",
       maxAge: SAML_LOGIN_TTL_SEC,
     });
