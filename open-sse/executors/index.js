@@ -39,7 +39,6 @@ import WindsurfExecutor from "./windsurf.js";
 import { DefaultExecutor } from "./default.js";
 import { ClaudeExecutor } from "./claude.js";
 import { MinimaxCodeExecutor } from "./minimax-code.js";
-import { DevinCliExecutor } from "./devin-cli.js";
 import { MistralExecutor } from "./mistral.js";
 
 const executors = {
@@ -90,7 +89,6 @@ const executors = {
   windsurf: new WindsurfExecutor(),
   "minimax-code": new MinimaxCodeExecutor("minimax-code"),
   "minimax-code-global": new MinimaxCodeExecutor("minimax-code-global"),
-  "devin-cli": new DevinCliExecutor(),
   mistral: new MistralExecutor(),
   bedrock: new BedrockExecutor(),
   br: new BedrockExecutor(), // Alias for bedrock
@@ -150,6 +148,5 @@ export { CodeBuddyIntlExecutor } from "./codebuddy-intl.js";
 export { default as TraeExecutor } from "./trae.js";
 export { default as ZedExecutor } from "./zed.js";
 export { default as WindsurfExecutor } from "./windsurf.js";
-export { DevinCliExecutor } from "./devin-cli.js";
 export { MistralExecutor } from "./mistral.js";
 export { ClaudeExecutor } from "./claude.js";

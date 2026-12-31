@@ -101,7 +101,13 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
         headers: clientRawRequest?.headers || (userAgent ? { "user-agent": userAgent } : null),
       });
 
-  const transformStream = buildTransformStream({ provider, sourceFormat, targetFormat, userAgent, reqLogger, toolNameMap, customToolNames, model, connectionId, body, onStreamComplete, onTerminal, apiKey, credentials, routeResponsesCommentaryToReasoning: commentaryToReasoning });
+  // Ollama gateways can answer /api/chat with OpenAI SSE. The native NDJSON
+  // decoder ignores every data: line, so route SSE through the Chat decoder.
+  const responseFormat = targetFormat === FORMATS.OLLAMA && upstreamContentType.includes("text/event-stream")
+    ? FORMATS.OPENAI
+    : targetFormat;
+
+  const transformStream = buildTransformStream({ provider, sourceFormat, targetFormat: responseFormat, userAgent, reqLogger, toolNameMap, customToolNames, model, connectionId, body, onStreamComplete, onTerminal, apiKey, credentials, routeResponsesCommentaryToReasoning: commentaryToReasoning });
 
   // Terminal bytes when the stream aborts after HTTP 200 was already sent, so the
   // client sees a real error instead of a silently truncated stream.
