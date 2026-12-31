@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { getSettings, updateSettings } from "@/lib/localDb";
+import { assertPasswordUnchanged, PasswordChangedError, withoutPasswordInputs } from "@/lib/db/repos/settingsRepo.js";
+import { getDashboardAuthSession, isPasswordSession, setDashboardAuthCookie } from "@/lib/auth/dashboardSession";
 import { requireDashboardApiAccess } from "@/dashboardGuard";
+import { OidcConfigError, prepareOidcUpdate } from "@/lib/auth/oidc";
 import { applyOutboundProxyEnv } from "@/lib/network/outboundProxy";
 import { normalizeDomainList, normalizeEmailList } from "@/lib/auth/ssoAllowlist";
 import { resetComboRotation } from "open-sse/services/combo.js";
@@ -21,27 +24,31 @@ const SETTINGS_RESPONSE_HEADERS = {
 // overwrite any of them.
 const PROTECTED_SETTING_KEYS = ["password", "mitmSudoEncrypted", "autoModelHealth", "autoModelHealthRules", "autoModelImportRules"];
 
+function publicSettings(settings) {
+  const { password, oidcClientSecret, ...safeSettings } = withoutPasswordInputs(settings);
+  safeSettings.oidcConfigured = !!(safeSettings.oidcIssuerUrl && safeSettings.oidcClientId && oidcClientSecret);
+  return safeSettings;
+}
+
 export async function GET(request) {
   try {
     const denied = await requireDashboardApiAccess(request, SETTINGS_RESPONSE_HEADERS);
     if (denied) return denied;
     const settings = await getSettings();
-    const { password, oidcClientSecret, ...safeSettings } = settings;
-    safeSettings.oidcConfigured = !!(safeSettings.oidcIssuerUrl && safeSettings.oidcClientId && oidcClientSecret);
-    
+
     const enableRequestLogs = process.env.ENABLE_REQUEST_LOGS === "true";
     const enableTranslator = process.env.ENABLE_TRANSLATOR === "true";
     
     return NextResponse.json({ 
-      ...safeSettings, 
+      ...publicSettings(settings),
       enableRequestLogs,
       enableTranslator,
-      hasPassword: !!password
+      hasPassword: !!settings.password
     }, { headers: SETTINGS_RESPONSE_HEADERS });
   } catch (error) {
     console.log("Error getting settings:", error);
     // Generic client message; the real failure detail stays in the server log.
-    return NextResponse.json({ error: "Failed to load settings" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to load settings" }, { status: 500, headers: SETTINGS_RESPONSE_HEADERS });
   }
 }
 
@@ -79,7 +86,15 @@ export async function PATCH(request) {
   try {
     const denied = await requireDashboardApiAccess(request, SETTINGS_RESPONSE_HEADERS);
     if (denied) return denied;
-    const body = await request.json();
+    const input = await request.json().catch(() => null);
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return NextResponse.json({ error: "Invalid settings" }, { status: 400, headers: SETTINGS_RESPONSE_HEADERS });
+    }
+    const { currentPassword, newPassword, ...body } = input;
+    if ((currentPassword != null && typeof currentPassword !== "string") ||
+        (newPassword != null && typeof newPassword !== "string")) {
+      return NextResponse.json({ error: "Invalid password fields" }, { status: 400, headers: SETTINGS_RESPONSE_HEADERS });
+    }
     if (body.customPromptConfig !== undefined) {
       const error = validatePromptConfig(body.customPromptConfig);
       if (error) return NextResponse.json({ error }, { status: 400 });
@@ -114,55 +129,53 @@ export async function PATCH(request) {
         (Array.isArray(value) || typeof value === "string") &&
         (!Array.isArray(value) || value.every((entry) => typeof entry === "string"));
       if (!entriesAreStrings) {
-        return NextResponse.json({ error: `${key} must be an array of strings` }, { status: 400 });
+        return NextResponse.json({ error: `${key} must be an array of strings` }, { status: 400, headers: SETTINGS_RESPONSE_HEADERS });
       }
       body[key] = normalize(value);
     }
 
-    // An explicit newPassword must be a non-empty string: `if (body.newPassword)`
+    // An explicit newPassword must be a non-empty string: `if (newPassword)`
     // below is falsy for "", which used to answer 200 while changing nothing.
     // (No strength policy imposed here — out of scope.)
-    if (Object.prototype.hasOwnProperty.call(body, "newPassword")) {
-      if (typeof body.newPassword !== "string" || body.newPassword.length === 0) {
-        return NextResponse.json({ error: "New password must be a non-empty string" }, { status: 400 });
+    if (Object.prototype.hasOwnProperty.call(input, "newPassword")) {
+      if (typeof newPassword !== "string" || newPassword.length === 0) {
+        return NextResponse.json({ error: "New password must be a non-empty string" }, { status: 400, headers: SETTINGS_RESPONSE_HEADERS });
       }
     }
 
-    // If updating password, hash it
-    if (body.newPassword) {
+    let currentHash;
+    let renewSession = false;
+    if (newPassword) {
       const settings = await getSettings();
-      const currentHash = settings.password;
+      currentHash = settings.password ?? null;
+      renewSession = isPasswordSession(await getDashboardAuthSession(request.cookies?.get("auth_token")?.value));
 
       // Verify current password if it exists
       if (currentHash) {
-        if (!body.currentPassword) {
+        if (!currentPassword) {
           return NextResponse.json({ error: "Current password required" }, { status: 400 });
         }
-        const isValid = await bcrypt.compare(body.currentPassword, currentHash);
+        const isValid = await bcrypt.compare(currentPassword, currentHash);
         if (!isValid) {
           return NextResponse.json({ error: "Invalid current password" }, { status: 401 });
         }
       } else {
         // First time setting password, no current password needed
         // Allow empty currentPassword or default "123456"
-        if (body.currentPassword && body.currentPassword !== "123456") {
+        if (currentPassword && currentPassword !== "123456") {
            return NextResponse.json({ error: "Invalid current password" }, { status: 401 });
         }
       }
 
       const salt = await bcrypt.genSalt(10);
-      body.password = await bcrypt.hash(body.newPassword, salt);
-      delete body.newPassword;
-      delete body.currentPassword;
+      body.password = await bcrypt.hash(newPassword, salt);
     }
 
-    if (Object.prototype.hasOwnProperty.call(body, "oidcClientSecret")) {
-      if (!body.oidcClientSecret || !String(body.oidcClientSecret).trim()) {
-        delete body.oidcClientSecret;
-      }
-    }
-
-    const settings = await updateSettings(body);
+    const validateOidc = await prepareOidcUpdate(body);
+    const settings = await updateSettings(body, (current, next) => {
+      if (newPassword) assertPasswordUnchanged(current, currentHash);
+      validateOidc?.(current, next);
+    });
 
     // Apply outbound proxy settings immediately (no restart required)
     if (
@@ -194,12 +207,18 @@ export async function PATCH(request) {
         .catch((error) => console.warn("[AutoPing] settings update failed:", error.message));
     }
 
-    const { password, oidcClientSecret, ...safeSettings } = settings;
-    safeSettings.oidcConfigured = !!(safeSettings.oidcIssuerUrl && safeSettings.oidcClientId && oidcClientSecret);
-    return NextResponse.json(safeSettings, { headers: SETTINGS_RESPONSE_HEADERS });
+    const response = NextResponse.json(publicSettings(settings), { headers: SETTINGS_RESPONSE_HEADERS });
+    if (renewSession) await setDashboardAuthCookie(response.cookies, request, {}, body.password);
+    return response;
   } catch (error) {
+    if (error instanceof PasswordChangedError) {
+      return NextResponse.json({ error: error.message }, { status: 409, headers: SETTINGS_RESPONSE_HEADERS });
+    }
+    if (error instanceof OidcConfigError) {
+      return NextResponse.json({ error: error.message }, { status: 400, headers: SETTINGS_RESPONSE_HEADERS });
+    }
     console.log("Error updating settings:", error);
     // Generic client message; the real failure detail stays in the server log.
-    return NextResponse.json({ error: "Failed to update settings" }, { status: 500 });
+    return NextResponse.json({ error: "Failed to update settings" }, { status: 500, headers: SETTINGS_RESPONSE_HEADERS });
   }
 }

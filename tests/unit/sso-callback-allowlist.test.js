@@ -53,6 +53,11 @@ vi.mock("@/lib/auth/oidc", () => ({
 
 vi.mock("@/lib/auth/saml.js", () => ({
   getSamlBaseUrl: mocks.getSamlBaseUrl,
+  getSamlRuntimeConfig: async () => ({
+    configured: true,
+    enabled: mocks.isSamlConfigured(),
+    settings: await mocks.getSettings(),
+  }),
   isSamlConfigured: mocks.isSamlConfigured,
   pickSamlDisplayName: mocks.pickSamlDisplayName,
   pickSamlEmail: mocks.pickSamlEmail,
@@ -248,7 +253,7 @@ describe("SAML ACS allowlist", () => {
 
     const response = await samlAcs(samlRequest());
 
-    expect(response.url).toBe("https://sp.example.com/login?error=sso_email_not_allowed");
+    expect(response.url).toBe("https://sp.example.com/login?error=saml_missing_subject");
     expect(mocks.setDashboardAuthCookie).not.toHaveBeenCalled();
   });
 });

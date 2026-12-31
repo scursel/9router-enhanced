@@ -7,7 +7,8 @@ import { resetInflatedClineBackoff } from "./migrations/003-reset-inflated-cline
 import { getMetaSync, setMetaSync } from "./helpers/metaStore.js";
 import { makeBackupDir, backupFile, backupDbLite, pruneOldBackups } from "./backup.js";
 import { getAppVersion } from "./version.js";
-import { stringifyJson } from "./helpers/jsonCol.js";
+import { parseJson, stringifyJson } from "./helpers/jsonCol.js";
+import { preserveLegacyOidcIssuer, withoutPasswordInputs } from "./repos/settingsRepo.js";
 
 // Marker file: prevents re-importing legacy JSON when user wipes data.sqlite.
 const MIGRATED_MARKER = path.join(DB_DIR, ".migrated-from-json");
@@ -292,11 +293,31 @@ function importLegacyDetails(adapter, data) {
   }
 }
 
+function cleanPasswordInputs(adapter) {
+  if (!adapter.get(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'`)) return;
+  const changed = adapter.transaction(() => {
+    const row = adapter.get(`SELECT data FROM settings WHERE id = 1`);
+    const settings = parseJson(row?.data);
+    const clean = withoutPasswordInputs(settings);
+    if (clean === settings) return false;
+    adapter.run(`UPDATE settings SET data = ? WHERE id = 1`, [stringifyJson(clean)]);
+    return true;
+  });
+  if (changed) adapter.flushSync?.();
+}
+
 // ─── Main entry ──────────────────────────────────────────────────────────
 export async function runMigrationOnce(adapter) {
   if (_migratedAdapters.has(adapter)) return;
+  cleanPasswordInputs(adapter);
+  await runMigrations(adapter);
+  if (getMetaSync(adapter, "importStatus", null) !== "aborted") {
+    await preserveLegacyOidcIssuer(adapter);
+  }
   _migratedAdapters.add(adapter);
+}
 
+async function runMigrations(adapter) {
   // Capture freshness BEFORE migrations stamp _meta (otherwise we'd misclassify
   // a brand-new DB as non-fresh once schemaVersion is written).
   const fresh = isFreshDb(adapter);
@@ -389,9 +410,18 @@ export async function runMigrationOnce(adapter) {
 
     const t0 = Date.now();
     let backupDir = null;
+    const clean = withoutPasswordInputs(legacyMain?.settings);
+    const scrubbed = clean !== legacyMain?.settings;
+    if (scrubbed) legacyMain.settings = clean;
     try {
       backupDir = makeBackupDir("migrate-from-json");
-      for (const f of Object.values(LEGACY_FILES)) backupFile(f, backupDir);
+      for (const f of Object.values(LEGACY_FILES)) {
+        if (scrubbed && f === LEGACY_FILES.main) {
+          fs.writeFileSync(path.join(backupDir, path.basename(f)), stringifyJson(legacyMain), { flag: "wx", mode: 0o600 });
+        } else {
+          backupFile(f, backupDir);
+        }
+      }
     } catch (e) {
       console.warn(`[DB][migrate] ⚠️ WARNING pre-import backup FAILED (continuing; legacy JSON untouched): ${e.message}`);
     }

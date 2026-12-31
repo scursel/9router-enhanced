@@ -2,123 +2,56 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getSettings } from "@/lib/localDb";
 import {
+  assertOidcClientBinding,
+  DEFAULT_SCOPES,
   fetchOidcDiscovery,
   getPublicOrigin,
-  isSameOidcIssuer,
+  OidcConfigError,
   probeOidcClientSecret,
 } from "@/lib/auth/oidc";
-import { assertPublicUrlResolved, fetchPublic } from "@/shared/utils/ssrfGuard.js";
 import { verifyDashboardAuthToken } from "@/lib/auth/dashboardSession";
 
-async function canAccessTestRoute() {
-  const settings = await getSettings();
-  if (settings.requireLogin === false) return true;
-
-  const cookieStore = await cookies();
-  const token = cookieStore.get("auth_token")?.value;
-  return await verifyDashboardAuthToken(token);
-}
-
-function badRequest(message) {
-  return NextResponse.json({ error: message }, { status: 400 });
-}
-
-// The settings test route is an admin-initiated outbound fetch, so it must not
-// become an SSRF primitive. assertPublicUrlResolved also rejects hostnames that
-// merely resolve to a private/loopback/metadata address.
-async function guardTestUrl(rawUrl, label) {
-  try {
-    await assertPublicUrlResolved(rawUrl);
-    return null;
-  } catch (error) {
-    return badRequest(`${label} is not allowed: ${error.message || "blocked URL"}`);
-  }
-}
+const reply = (data, status = 200) => NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
 export async function POST(request) {
   try {
-    if (!(await canAccessTestRoute())) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const body = await request.json().catch(() => ({}));
     const settings = await getSettings();
-
-    const issuerUrl = String(body.issuerUrl || settings.oidcIssuerUrl || "").trim();
-    const clientId = String(body.clientId || settings.oidcClientId || "").trim();
-    const scopes = String(body.scopes || settings.oidcScopes || "openid profile email").trim() || "openid profile email";
-    const storedIssuerUrl = String(settings.oidcIssuerUrl || "").trim();
-    // The stored secret belongs to the configured issuer only. For any other
-    // caller-chosen issuer an absent body secret means "skip the probe" — never
-    // send the stored credential to an issuer the admin did not configure.
-    const clientSecret = String(
-      Object.prototype.hasOwnProperty.call(body, "clientSecret")
-        ? body.clientSecret
-        : isSameOidcIssuer(issuerUrl, storedIssuerUrl)
-          ? settings.oidcClientSecret || ""
-          : ""
-    ).trim();
-
-    if (!issuerUrl) {
-      return badRequest("Issuer URL is required");
-    }
-    if (!clientId) {
-      return badRequest("Client ID is required");
+    if (settings.requireLogin !== false) {
+      const token = (await cookies()).get("auth_token")?.value;
+      if (!await verifyDashboardAuthToken(token)) return reply({ error: "Unauthorized" }, 401);
     }
 
-    const issuerBlocked = await guardTestUrl(issuerUrl, "Issuer URL");
-    if (issuerBlocked) return issuerBlocked;
-
-    const discovery = await fetchOidcDiscovery(issuerUrl, { fetchImpl: fetchPublic });
-    const tokenEndpoint = String(discovery.token_endpoint || "").trim();
-    if (!tokenEndpoint) {
-      return badRequest("OIDC discovery document is missing token_endpoint");
+    const body = await request.json().catch(() => null);
+    const fields = ["issuerUrl", "clientId", "scopes", "clientSecret"];
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+        fields.some(key => Object.hasOwn(body, key) && typeof body[key] !== "string")) {
+      return reply({ error: "Invalid OIDC test settings." }, 400);
     }
 
-    let tokenUrl;
-    try {
-      tokenUrl = new URL(tokenEndpoint);
-    } catch {
-      return badRequest("OIDC discovery token_endpoint is not a valid URL");
-    }
-    // Same-origin is deliberately NOT required: real IdPs serve the token
-    // endpoint from a different host (Google: accounts.google.com ->
-    // oauth2.googleapis.com), so requiring it would break legitimate IdPs.
-    // https + the resolved-address SSRF guard is the boundary for this route.
-    if (tokenUrl.protocol !== "https:") {
-      return badRequest("OIDC discovery token_endpoint must use https");
-    }
-    const tokenBlocked = await guardTestUrl(tokenEndpoint, "OIDC token endpoint");
-    if (tokenBlocked) return tokenBlocked;
+    const issuerUrl = (body.issuerUrl ?? settings.oidcIssuerUrl ?? "").trim();
+    const clientId = (body.clientId ?? settings.oidcClientId ?? "").trim();
+    const scopes = (body.scopes ?? settings.oidcScopes ?? "").trim() || DEFAULT_SCOPES;
+    if (!issuerUrl || !clientId) return reply({ error: "Issuer URL and client ID are required." }, 400);
 
+    let clientSecret = body.clientSecret?.trim() || "";
+    if (!clientSecret && settings.oidcClientSecret) {
+      assertOidcClientBinding(settings, issuerUrl, clientId);
+      if (!Object.hasOwn(body, "clientSecret")) clientSecret = settings.oidcClientSecret.trim();
+    }
+
+    const discovery = await fetchOidcDiscovery(issuerUrl);
     const redirectUri = `${getPublicOrigin(request)}/api/auth/oidc/callback`;
     const secretProbe = await probeOidcClientSecret({
-      tokenEndpoint,
+      issuerUrl,
+      tokenEndpoint: discovery.token_endpoint,
       clientId,
       clientSecret,
       redirectUri,
-      fetchImpl: fetchPublic,
     });
 
-    if (secretProbe.tested && secretProbe.valid === false) {
-      return NextResponse.json({
-        ok: false,
-        discoveryOk: true,
-        clientSecretTested: true,
-        clientSecretValid: false,
-        issuerUrl,
-        clientId,
-        scopes,
-        redirectUri,
-        authorizationEndpoint: discovery.authorization_endpoint || "",
-        tokenEndpoint: discovery.token_endpoint || "",
-        jwksUri: discovery.jwks_uri || "",
-        error: `Discovery loaded, but the client secret is not valid: ${secretProbe.message}`,
-      });
-    }
-
-    return NextResponse.json({
-      ok: true,
+    const rejected = secretProbe.tested && secretProbe.valid === false;
+    return reply({
+      ok: !rejected,
       discoveryOk: true,
       clientSecretTested: secretProbe.tested,
       clientSecretValid: secretProbe.valid,
@@ -129,12 +62,10 @@ export async function POST(request) {
       authorizationEndpoint: discovery.authorization_endpoint || "",
       tokenEndpoint: discovery.token_endpoint || "",
       jwksUri: discovery.jwks_uri || "",
-      message: secretProbe.message,
+      ...(rejected ? { error: secretProbe.message } : { message: secretProbe.message }),
     });
   } catch (error) {
-    const message = error.message || "OIDC test failed";
-    // fetchPublic re-validates every redirect hop; a blocked hop is bad input,
-    // not a server fault.
-    return NextResponse.json({ error: message }, { status: /^Blocked URL:/.test(message) ? 400 : 500 });
+    if (error instanceof OidcConfigError) return reply({ error: error.message }, 400);
+    return reply({ error: "Could not verify the OIDC connection. Check the issuer and provider settings." }, 502);
   }
 }

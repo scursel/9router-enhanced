@@ -21,6 +21,7 @@ const db = vi.hoisted(() => ({
   updateSettings: vi.fn(),
 }));
 vi.mock("@/lib/localDb", () => db);
+vi.mock("@/dashboardGuard", () => ({ requireDashboardApiAccess: async () => null }));
 vi.mock("@/lib/auth/requireDashboardAdmin.js", () => ({ requireDashboardAdmin: async () => true }));
 vi.mock("@/lib/network/outboundProxy", () => ({ applyOutboundProxyEnv: vi.fn() }));
 vi.mock("open-sse/services/combo.js", () => ({ resetComboRotation: vi.fn() }));
@@ -51,10 +52,13 @@ describe("PATCH /api/settings — SSO allowlist normalization", () => {
     });
 
     expect(result.status).toBe(200);
-    expect(db.updateSettings).toHaveBeenCalledWith({
-      ssoAllowedEmails: ["admin@example.com"],
-      ssoAllowedEmailDomains: ["example.com"],
-    });
+    expect(db.updateSettings).toHaveBeenCalledWith(
+      {
+        ssoAllowedEmails: ["admin@example.com"],
+        ssoAllowedEmailDomains: ["example.com"],
+      },
+      expect.any(Function)
+    );
   });
 
   it("accepts comma-separated strings (UI convenience)", async () => {
@@ -63,9 +67,12 @@ describe("PATCH /api/settings — SSO allowlist normalization", () => {
     });
 
     expect(result.status).toBe(200);
-    expect(db.updateSettings).toHaveBeenCalledWith({
-      ssoAllowedEmails: ["admin@example.com", "other@example.com"],
-    });
+    expect(db.updateSettings).toHaveBeenCalledWith(
+      {
+        ssoAllowedEmails: ["admin@example.com", "other@example.com"],
+      },
+      expect.any(Function)
+    );
   });
 
   it("rejects non-string entries without touching the store", async () => {
@@ -87,7 +94,7 @@ describe("PATCH /api/settings — SSO allowlist normalization", () => {
     const result = await patch({ theme: "dark" });
 
     expect(result.status).toBe(200);
-    expect(db.updateSettings).toHaveBeenCalledWith({ theme: "dark" });
+    expect(db.updateSettings).toHaveBeenCalledWith({ theme: "dark" }, expect.any(Function));
   });
 });
 
@@ -99,7 +106,7 @@ describe("GET /api/settings — SSO allowlist exposure", () => {
       ssoAllowedEmailDomains: ["partner.example"],
     });
 
-    const response = await GET();
+    const response = await GET(new Request("https://dashboard.example.com/api/settings"));
     const body = await response.json();
 
     expect(response.status).toBe(200);
