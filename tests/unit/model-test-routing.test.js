@@ -206,7 +206,7 @@ describe("model test route kind routing", () => {
       expect.stringContaining("/api/v1/audio/transcriptions"),
       expect.objectContaining({
         method: "POST",
-        body: expect.any(FormData),
+        body: expect.any(Blob),
       })
     );
   });

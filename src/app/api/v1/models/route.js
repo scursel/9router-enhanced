@@ -320,6 +320,11 @@ function modelKind(model) {
   return MODEL_TYPE_TO_KIND[k] || LLM_KIND;
 }
 
+// Chat models flagged `imageGen` in the registry also serve /v1/images/generations.
+function isListedAsImage(model, kindFilter) {
+  return model?.imageGen === true && kindFilter.includes("image");
+}
+
 // For dynamic/unknown model IDs (compatible providers, alias map, custom models)
 // fall back to provider-level kind matching when per-model type is unavailable.
 function inferKindFromUnknownModelId(modelId) {
@@ -561,7 +566,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       const providerId = ALIAS_TO_PROVIDER_ID[alias] || alias;
       if (!providerMatchesKinds(providerId, kindFilter)) continue;
       for (const model of providerModels) {
-        if (!kindFilter.includes(modelKind(model))) continue;
+        if (!kindFilter.includes(modelKind(model)) && !isListedAsImage(model, kindFilter)) continue;
         if (isDisabled(alias, model.id) || isDisabled(providerId, model.id)) continue;
         // No connections at all -> no live account evidence to contradict the
         // models.dev feed, so a retired/EOL id in the hand-written table stops
@@ -619,6 +624,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       const staticModelKindById = new Map(
         providerModels.map((m) => [m.id, modelKind(m)])
       );
+      const staticModelById = new Map(providerModels.map((m) => [m.id, m]));
       let liveModelKindById = new Map();
       let liveCapabilitiesById = new Map();
       let liveTierById = new Map();
@@ -990,7 +996,8 @@ export async function buildModelsList(kindFilter, options = {}) {
         const kind = customKind || liveKind || syncedKind || staticModelKindById.get(modelId) || inferKindFromUnknownModelId(modelId);
         // imageToText custom models stay in the LLM list (vision-capable chat models)
         const allowAsLlm = kind === "imageToText" && kindFilter.includes(LLM_KIND);
-        if (!kindFilter.includes(kind) && !allowAsLlm) continue;
+        const allowAsImage = isListedAsImage(staticModelById.get(modelId), kindFilter);
+        if (!kindFilter.includes(kind) && !allowAsLlm && !allowAsImage) continue;
         if (isDisabled(outputAlias, modelId) || isDisabled(staticAlias, modelId) || isDisabled(providerId, modelId)) continue;
         // models.dev lifecycle (T-D): retired/EOL is not advertised — but only
         // while no live account evidence contradicts the feed, and never for a

@@ -302,6 +302,10 @@ const GPT_6_API_CAPS = { vision: true, pdf: true, reasoning: true, search: true,
 const GPT_6_OPTIONAL_CAPS = { ...GPT_6_API_CAPS, thinkingCanDisable: true, thinkingLevels: ["none", ...FULL_EFFORT] };
 const MUSE_EMBER_CAPS = { vision: true, audioInput: true, videoInput: true, pdf: true, reasoning: true, thinkingFormat: "openai-responses", thinkingCanDisable: false, thinkingLevels: EFFORT_WITH_MINIMAL, contextWindow: 1048576, maxOutput: 524288 };
 const MINIMAX_M4_CAPS = { vision: true, videoInput: true, reasoning: true, thinkingFormat: "claude-adaptive", thinkingCanDisable: false, thinkingEffortSupported: true, contextWindow: 1000000, maxOutput: 262144 };
+const SOLAR_CHAT_CAPS = {
+  tools: true, reasoning: true, thinkingFormat: "openai", thinkingCanDisable: true,
+  thinkingLevels: ["none", ...EFFORT_WITH_MINIMAL], contextWindow: 524288, maxOutput: 131072,
+};
 const OPENCODE_FAST_CAPS = {
   "deepseek-v4.1-flash-fast": { vision: true, reasoning: true, thinkingFormat: "openai", thinkingLevels: OPTIONAL_SPARSE_EFFORT, contextWindow: 1000000, maxOutput: 384000 },
   "glm-5.3-fast": { reasoning: true, thinkingFormat: "openai", thinkingCanDisable: false, thinkingLevels: SPARSE_EFFORT, contextWindow: 1000000, maxOutput: 131072 },
@@ -375,6 +379,10 @@ export const PROVIDER_CAPABILITIES = {
     "glm-5.4": { vision: true, videoInput: true, reasoning: true, thinkingFormat: "openai", contextWindow: 1048576, maxOutput: 131072 },
     "deepseek-v4.1-flash-1214": { vision: true, videoInput: true, reasoning: true, thinkingFormat: "openai", contextWindow: 1048576, maxOutput: 393216 },
     "kimi-k3.1-pro": { vision: true, videoInput: true, reasoning: true, thinkingFormat: "openai", contextWindow: 1048576, maxOutput: 1048576 },
+  },
+  "upstage": {
+    "solar-mini-4-5": SOLAR_CHAT_CAPS,
+    "solar-pro-4": SOLAR_CHAT_CAPS,
   },
   "cerebras": {
     "inkling-2-small": { vision: true, reasoning: true, thinkingFormat: "openai", contextWindow: 262144, maxOutput: 40960 },
@@ -834,6 +842,7 @@ export const PATTERN_CAPABILITIES = [
 
   // ── Gemini (all 2.0+ multimodal + google_search grounding, 1M ctx) ─
   { pattern: "*gemini*image*",  caps: { vision: true, imageOutput: true, contextWindow: 1048576 } },
+  { pattern: "*gemini*nano-banana*", caps: { vision: true, imageOutput: true, search: true, contextWindow: 1048576 } },
   // Gemini 4 Hydrogen: text/image/video/audio/PDF in, 1M unified window, 64K per request
   // (models/gemini-4-hydrogen: inputTokenLimit 1048576, outputTokenLimit 65536). Levels in thinkingLevels.js.
   // longDecode: a max_tokens above 64K runs CONTINUATION hops up to 1M (utils/geminiLongDecode.js).
@@ -1584,7 +1593,12 @@ function lookupCapabilities(provider, model, catalogProvider = provider) {
   // 1. Provider-specific override
   if (provider) {
     const providerCaps = PROVIDER_CAPABILITIES[provider];
-    const providerEntry = providerCaps?.[model] || providerCaps?.[baseModel];
+    // Provider overrides may be keyed by a self-prefixed registry id
+    // (e.g. "nvidia/nemotron-..."), which parseModel strips to the bare model.
+    const providerEntry =
+      providerCaps?.[model] ||
+      providerCaps?.[baseModel] ||
+      providerCaps?.[`${provider}/${model}`];
     if (providerEntry) {
       return wrapExactDeclared(providerEntry);
     }
@@ -1615,4 +1629,9 @@ function lookupCapabilities(provider, model, catalogProvider = provider) {
 // Gemini 4 (Hydrogen/Carbon/Argon) drops sampling params and requires functionResponse-last merged user turns.
 export function isGemini4Model(model) {
   return /(?:^|\/)gemini-(?:4|helium)(?:$|[-.(])/i.test(String(model || ""));
+}
+
+// Nano Banana ids carry no "image" in the name (gemini-nano-banana-3).
+export function isNanoBananaModel(model) {
+  return /nano-banana/i.test(String(model || ""));
 }

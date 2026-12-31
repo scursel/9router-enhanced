@@ -1,8 +1,10 @@
 "use server";
 
 import { NextResponse } from "next/server";
+import { requireDashboardApiAccess } from "@/dashboardGuard";
 import { GET as claudeGet } from "../claude-settings/route";
 import { GET as codexGet } from "../codex-settings/route";
+import { GET as antigravityDesktopGet } from "../antigravity-desktop-settings/route";
 import { GET as opencodeGet } from "../opencode-settings/route";
 import { GET as droidGet } from "../droid-settings/route";
 import { GET as openclawGet } from "../openclaw-settings/route";
@@ -25,6 +27,7 @@ const STATUS_GETTERS = {
   claude: claudeGet,
   codex: codexGet,
   opencode: opencodeGet,
+  "antigravity-desktop": antigravityDesktopGet,
   droid: droidGet,
   openclaw: openclawGet,
   hermes: hermesGet,
@@ -43,18 +46,23 @@ const STATUS_GETTERS = {
   codewhale: codewhaleGet,
 };
 
-// Batch endpoint: gather all CLI tool statuses in one round-trip
-export async function GET() {
+export async function GET(request) {
+  const denied = await requireDashboardApiAccess(request);
+  if (denied) return denied;
+
   const entries = await Promise.all(
     Object.entries(STATUS_GETTERS).map(async ([toolId, getter]) => {
       try {
         const res = await getter();
+        if (!res.ok) return [toolId, null];
         const data = await res.json();
-        return [toolId, data];
+        if (typeof data?.installed !== "boolean") return [toolId, null];
+        // Only these two flags belong on the overview, never the underlying settings.
+        return [toolId, { installed: data.installed, has9Router: data.has9Router === true }];
       } catch {
         return [toolId, null];
       }
     })
   );
-  return NextResponse.json(Object.fromEntries(entries));
+  return NextResponse.json(Object.fromEntries(entries), { headers: { "Cache-Control": "no-store" } });
 }

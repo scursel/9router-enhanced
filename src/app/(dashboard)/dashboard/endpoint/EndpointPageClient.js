@@ -1005,7 +1005,7 @@ export default function APIPageClient({ machineId }) {
           <div className="mt-4">
             <SecurityWarning
               message={unsafeReason}
-              action={{ label: "Open settings", href: "/dashboard/profile" }}
+              action={{ label: "Open Settings", href: "/dashboard/profile" }}
             />
           </div>
         )}

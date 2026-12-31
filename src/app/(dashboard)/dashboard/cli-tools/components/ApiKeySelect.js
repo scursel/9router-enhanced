@@ -7,10 +7,29 @@ import { maskApiKey } from "@/shared/utils/maskApiKey";
 
 export { maskApiKey };
 
+// A user choice wins over the configured key, even when the status arrives late.
+export function useCliApiKey(apiKeys, configured, cloudEnabled) {
+  const [choice, setChoice] = useState("");
+  const stored = typeof configured === "string" ? configured.trim() : "";
+  const current = stored === "sk_9router" || stored === "your_api_key" ? "" : stored;
+  const known = configured?.id && apiKeys?.find((item) => item.id === configured.id)?.key;
+  const fallback = apiKeys?.find((item) => item.isActive !== false)?.key || "";
+  const value = choice || current || known || (configured?.masked ? "" : fallback);
+  // A masked key stays on the server. Never submit its label or substitute a default.
+  const keepStored = !value && !!configured?.masked;
+  const keyToUse = keepStored ? undefined : value || (cloudEnabled ? "" : "sk_9router");
+  const canPreview = choice || apiKeys?.some((item) => item.key === value);
+  return {
+    picker: { value, onChange: setChoice, apiKeys, cloudEnabled, storedLabel: keepStored ? configured.masked : "" },
+    keyToUse,
+    manualKey: keepStored || (current && !canPreview) ? "<EXISTING_API_KEY>" : keyToUse || "<API_KEY_FROM_DASHBOARD>",
+    resetKey: () => setChoice(""),
+  };
+}
+
 // Masked picker ported from upstream ea51fca8 (adapted to fork styling).
 // Fork behavior preserved: the cloud/no-keys hint span and save-as-preset.
-
-export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabled = false, className = "" }) {
+export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabled = false, storedLabel = "", className = "" }) {
   const [savedKeys, setSavedKeys] = useState([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [draftKey, setDraftKey] = useState("");
@@ -29,7 +48,7 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabl
     ? selectedName
       ? `${selectedName} · ${maskApiKey(value)}`
       : maskApiKey(value)
-    : "Select API key";
+    : storedLabel ? `Configured · ${storedLabel}` : "Select API key";
 
   const choose = (key) => {
     onChange(key);
@@ -60,7 +79,7 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabl
   };
 
   // Fork: with no keys anywhere, keep the static hint instead of a picker.
-  const noKeys = apiKeys.length === 0 && savedKeys.length === 0 && !value;
+  const noKeys = apiKeys.length === 0 && savedKeys.length === 0 && !value && !storedLabel;
   if (noKeys) {
     return (
       <span className={`min-w-0 rounded bg-surface/40 px-2 py-2 text-xs text-text-muted sm:py-1.5 ${className}`}>
@@ -79,7 +98,7 @@ export default function ApiKeySelect({ value, onChange, apiKeys = [], cloudEnabl
         aria-label={`API key: ${selectedLabel}`}
         className="flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-full px-3 text-left text-xs text-text-main lg-inset focus:outline-none focus:ring-2 focus:ring-brand-500/25"
       >
-        <span className={`min-w-0 truncate font-mono ${value ? "" : "text-text-muted"}`}>
+        <span className={`min-w-0 truncate font-mono ${value || storedLabel ? "" : "text-text-muted"}`}>
           {selectedLabel}
         </span>
         <span className="material-symbols-outlined shrink-0 text-text-muted" style={{ fontSize: "14px" }}>expand_more</span>

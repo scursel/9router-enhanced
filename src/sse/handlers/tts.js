@@ -66,7 +66,7 @@ export async function handleTts(request) {
     return handleComboChat({
       body,
       models: comboModels,
-      handleSingleModel: (b, m) => handleSingleModelTts(b, m, responseFormat, language, style, { endpoint: url.pathname, apiKey: usageApiKey }),
+      handleSingleModel: (b, m) => handleSingleModelTts(b, m, responseFormat, language, style, { endpoint: url.pathname, apiKey: usageApiKey, request, settings }),
       log,
       comboName: modelStr,
       comboStrategy,
@@ -74,10 +74,10 @@ export async function handleTts(request) {
     });
   }
 
-  return handleSingleModelTts(body, modelStr, responseFormat, language, style, { endpoint: url.pathname, apiKey: usageApiKey });
+  return handleSingleModelTts(body, modelStr, responseFormat, language, style, { endpoint: url.pathname, apiKey: usageApiKey, request, settings });
 }
 
-async function handleSingleModelTts(body, modelStr, responseFormat, language, style, { endpoint, apiKey } = {}) {
+async function handleSingleModelTts(body, modelStr, responseFormat, language, style, { endpoint, apiKey, request, settings } = {}) {
   const modelInfo = await getModelInfo(modelStr);
   if (!modelInfo.provider) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid model format");
 
@@ -136,7 +136,10 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
       log.warn("TOKEN", `${provider} | token refresh failed: ${err?.message || err}`);
     }
 
-    const result = await handleTtsCore({ provider, model, input: body.input, credentials: refreshedCredentials, responseFormat, language, style, options: body });
+    const result = await handleTtsCore({
+      provider, model, input: body.input, credentials: refreshedCredentials, responseFormat, language, style, options: body,
+      signal: request?.signal, outboundProxyEnabled: settings?.outboundProxyEnabled,
+    });
 
     if (result.success) {
       // Best-effort: the audio is already produced, so a failed status write
