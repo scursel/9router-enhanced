@@ -72,7 +72,8 @@ async function* promptSession(prompt, key, signal, model) {
     clearStall();
     stallTimer = setTimeout(() => { stalled = true; terminate(); }, positiveMs("VIBE_STALL_TIMEOUT_MS", VIBE_STALL_TIMEOUT_MS));
   };
-  // One in-flight kill. Windows taskkill /T is async; POSIX still signals the group.
+  // One in-flight kill. Windows taskkill /T is async; POSIX signals the group and
+  // waits for killed descendants to finish exiting/reaping before cleaning up home.
   // Callers (abort, stall, finally) share the promise so cleanup waits for the tree.
   function terminate() {
     if (terminating) return terminating;
@@ -93,6 +94,15 @@ async function* promptSession(prompt, key, signal, model) {
       try { lines?.close(); } catch { /* already closed */ }
       child?.stdout?.destroy();
       child?.stdin?.destroy();
+      await closed;
+      if (pid && process.platform !== "win32") {
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline) {
+          try { process.kill(-pid, 0); }
+          catch (error) { if (error.code === "ESRCH" || error.code === "EPERM") break; throw error; }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      }
     })();
     return terminating;
   }
