@@ -21,6 +21,7 @@ const db = vi.hoisted(() => ({
   deleteApiKey: vi.fn(),
 }));
 vi.mock("@/lib/localDb", () => db);
+vi.mock("@/dashboardGuard", () => ({ requireDashboardApiAccess: async () => null }));
 
 const { PUT } = await import("@/app/api/keys/[id]/route.js");
 

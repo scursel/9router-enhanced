@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSettings, updateSettings } from "@/lib/localDb";
+import { requireDashboardApiAccess } from "@/dashboardGuard";
 import { applyOutboundProxyEnv } from "@/lib/network/outboundProxy";
 import { normalizeDomainList, normalizeEmailList } from "@/lib/auth/ssoAllowlist";
 import { resetComboRotation } from "open-sse/services/combo.js";
@@ -20,8 +21,10 @@ const SETTINGS_RESPONSE_HEADERS = {
 // overwrite any of them.
 const PROTECTED_SETTING_KEYS = ["password", "mitmSudoEncrypted", "autoModelHealth", "autoModelHealthRules", "autoModelImportRules"];
 
-export async function GET() {
+export async function GET(request) {
   try {
+    const denied = await requireDashboardApiAccess(request, SETTINGS_RESPONSE_HEADERS);
+    if (denied) return denied;
     const settings = await getSettings();
     const { password, oidcClientSecret, ...safeSettings } = settings;
     safeSettings.oidcConfigured = !!(safeSettings.oidcIssuerUrl && safeSettings.oidcClientId && oidcClientSecret);
@@ -71,9 +74,11 @@ export async function PATCH(request) {
   // admits CLI-token / ordinary API-key callers, which must not rewrite
   // global settings (incl. import/health enrolment).
   if (!(await requireDashboardAdmin(request))) {
-    return NextResponse.json({ error: "forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "forbidden" }, { status: 403, headers: SETTINGS_RESPONSE_HEADERS });
   }
   try {
+    const denied = await requireDashboardApiAccess(request, SETTINGS_RESPONSE_HEADERS);
+    if (denied) return denied;
     const body = await request.json();
     if (body.customPromptConfig !== undefined) {
       const error = validatePromptConfig(body.customPromptConfig);

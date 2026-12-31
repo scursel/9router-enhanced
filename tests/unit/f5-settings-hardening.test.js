@@ -24,6 +24,7 @@ const db = vi.hoisted(() => ({
   updateSettings: vi.fn(),
 }));
 vi.mock("@/lib/localDb", () => db);
+vi.mock("@/dashboardGuard", () => ({ requireDashboardApiAccess: async () => null }));
 vi.mock("@/lib/auth/requireDashboardAdmin.js", () => ({ requireDashboardAdmin: async () => true }));
 vi.mock("@/lib/network/outboundProxy", () => ({ applyOutboundProxyEnv: vi.fn() }));
 vi.mock("open-sse/services/combo.js", () => ({ resetComboRotation: vi.fn() }));
@@ -54,7 +55,7 @@ describe("GET /api/settings — no raw error.message in 500 body (B8)", () => {
   it("returns a generic 500 message and logs the real error server-side", async () => {
     db.getSettings.mockRejectedValue(new Error(RAW_DB_ERROR));
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    const res = await GET();
+    const res = await GET(new Request("http://localhost:20128/api/settings"));
     const body = await res.json();
     expect(res.status).toBe(500);
     expect(JSON.stringify(body)).not.toContain(RAW_DB_ERROR);

@@ -1,63 +1,66 @@
+import { createHash } from "node:crypto";
 import { SAML } from "@node-saml/node-saml";
+import { makeExpiringKeys } from "../db/helpers/kvStore.js";
 import { getSettings } from "../db/repos/settingsRepo.js";
 
-// Lifetime of a pending AuthnRequest id. Aligned with the saml_state cookie TTL set in
-// /api/auth/saml/start (10 min) so the library-side cache can never outlive the cookie.
-const REQUEST_ID_TTL_MS = 10 * 60 * 1000;
+export const SAML_LOGIN_TTL_SEC = 10 * 60;
+const LOGIN_TTL_MS = SAML_LOGIN_TTL_SEC * 1000;
+const CLOCK_SKEW_MS = 60 * 1000;
+const loginKeys = makeExpiringKeys("samlLogin");
 
-/**
- * Module-level AuthnRequest id store shared by every SAML instance in this process.
- * node-saml validates Response/@InResponseTo against this cache; it must survive across
- * requests (start vs. acs are separate route invocations), so it cannot live on the
- * per-request SAML instance. Mirrors the shape of @node-saml's InMemoryCacheProvider
- * (saveAsync/getAsync/removeAsync) — that class is not exported by the package.
- * The saml_state cookie remains the authoritative cross-process binding; this cache adds
- * one-shot consumption of request ids (replay control) enforced inside node-saml.
- */
-const pendingRequestIds = (() => {
-  const entries = new Map();
-  const prune = () => {
-    const now = Date.now();
-    for (const [key, entry] of entries) {
-      if (now >= entry.expiresAt) entries.delete(key);
-    }
-  };
+function requestKey(id) {
+  return `request:${createHash("sha256").update(id).digest("hex")}`;
+}
+
+function requestCache(expectedRequestId) {
   return {
-    async saveAsync(key, value) {
-      prune();
-      if (!entries.has(key)) entries.set(key, { value, expiresAt: Date.now() + REQUEST_ID_TTL_MS });
-      return key;
-    },
-    async getAsync(key) {
-      prune();
-      const entry = entries.get(key);
-      if (!entry) return null;
-      if (Date.now() >= entry.expiresAt) {
-        entries.delete(key);
-        return null;
+    async saveAsync(id, value) {
+      const createdAt = Date.parse(value);
+      if (!await loginKeys.addOnce(requestKey(id), createdAt + LOGIN_TTL_MS)) {
+        throw new Error("saml_request_not_saved");
       }
-      return entry.value;
+      return { value, createdAt };
     },
-    async removeAsync(key) {
-      const had = entries.delete(key);
-      return had ? key : null;
+    async getAsync(id) {
+      if (expectedRequestId && id !== expectedRequestId) return null;
+      const expiresAt = await loginKeys.get(requestKey(id));
+      if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return null;
+      return new Date(expiresAt - LOGIN_TTL_MS).toISOString();
     },
+    // Consume the request together with the verified assertion, not during parsing.
+    async removeAsync() { return null; },
   };
-})();
+}
 
-// AuthnRequest ids already presented to the ACS (success or failure). The saml_state
-// cookie is unsigned and client-controlled, so seeding the cache from it must never be
-// able to revive an id that was already used: otherwise a captured assertion could be
-// replayed by setting the cookie to its InResponseTo.
-const consumedRequestIds = new Map();
-function consumeRequestId(id) {
-  const now = Date.now();
-  for (const [key, exp] of consumedRequestIds) {
-    if (now >= exp) consumedRequestIds.delete(key);
+async function consumeSamlLogin(profile, expectedRequestId) {
+  const assertion = profile.getAssertion?.()?.Assertion;
+  const id = assertion?.$?.ID;
+  const issuer = assertion?.Issuer?.[0]?._;
+  if (typeof id !== "string" || !id.trim() || typeof issuer !== "string" || !issuer.trim()) {
+    throw new Error("saml_invalid_assertion");
   }
-  if (consumedRequestIds.has(id)) return false;
-  consumedRequestIds.set(id, now + REQUEST_ID_TTL_MS);
-  return true;
+
+  const requestId = profile.inResponseTo;
+  if (expectedRequestId && requestId !== expectedRequestId) throw new Error("InResponseTo mismatch");
+  const confirmations = assertion.Subject?.[0]?.SubjectConfirmation || [];
+  const targets = confirmations.map((item) => item.SubjectConfirmationData?.[0]?.$).filter(Boolean);
+  if (!requestId && targets.some((target) => target.InResponseTo)) throw new Error("InResponseTo mismatch");
+
+  // Keep the single-use marker for the full signed validity window, including clock tolerance.
+  const end = assertion.Conditions?.[0]?.$?.NotOnOrAfter;
+  const issuedAt = Date.parse(assertion.$.IssueInstant);
+  const expiresAt = (end ? Date.parse(end) : issuedAt + LOGIN_TTL_MS) + CLOCK_SKEW_MS;
+  const key = createHash("sha256").update(JSON.stringify([issuer, id])).digest("hex");
+  let consumed;
+  try {
+    consumed = await loginKeys.addOnce(`assertion:${key}`, expiresAt, {
+      consumeKey: requestId ? requestKey(requestId) : null,
+      durable: true,
+    });
+  } catch (cause) {
+    throw new Error("saml_storage_unavailable", { cause });
+  }
+  if (!consumed) throw new Error("saml_invalid_or_used_response");
 }
 
 /**
@@ -87,16 +90,13 @@ export function isSamlConfigured(settings) {
   return Boolean(settings?.samlEntryPoint && settings?.samlCert);
 }
 
-/**
- * Fetches settings and returns runtime status + settings.
- * @returns {Promise<{ configured: boolean, settings: object }>}
- */
 export async function getSamlRuntimeConfig() {
   const settings = await getSettings();
-  return {
-    configured: isSamlConfigured(settings),
-    settings,
-  };
+  const configured = isSamlConfigured(settings);
+  // Switching login methods keeps the previous SAML configuration on disk.
+  const enabled = configured && settings.ssoType === "saml" &&
+    ["sso", "saml", "both"].includes(settings.authMode);
+  return { configured, enabled, settings };
 }
 
 /**
@@ -152,7 +152,7 @@ export function getSamlBaseUrl(request, settings) {
   return "http://localhost:20128";
 }
 
-export function createSamlInstance(settings, origin) {
+export function createSamlInstance(settings, origin, expectedRequestId) {
   const cert = formatX509Certificate(settings?.samlCert || "") || DUMMY_FALLBACK_CERT;
   const callbackUrl = `${origin}/api/auth/saml/acs`;
   return new SAML({
@@ -161,15 +161,13 @@ export function createSamlInstance(settings, origin) {
     idpCert: cert,
     cert: cert,
     callbackUrl: callbackUrl,
-    acceptedClockSkewMs: 60000,
+    acceptedClockSkewMs: CLOCK_SKEW_MS,
     wantAssertionsSigned: true,
-    // F29 / T1.3-F-2: "never" let any IdP-signed assertion be replayed to the ACS.
-    // "always" makes node-saml itself reject Responses whose InResponseTo is missing or
-    // not present in the shared pending-request cache (validateSamlResponse seeds it
-    // from the saml_state cookie, which /api/auth/saml/start also stores into).
+    // F29 / T1.3-F-2: always require SP-initiated InResponseTo binding (refuse IdP-initiated
+    // assertions) backed by persistent DB request/assertion tracking across restarts.
     validateInResponseTo: "always",
-    cacheProvider: pendingRequestIds,
-    requestIdExpirationMs: REQUEST_ID_TTL_MS,
+    requestIdExpirationPeriodMs: LOGIN_TTL_MS,
+    cacheProvider: requestCache(expectedRequestId),
   });
 }
 
@@ -215,7 +213,7 @@ export async function validateSamlResponse(request, body, expectedRequestId, set
   }
 
   const origin = getSamlBaseUrl(request, settings);
-  const samlInstance = createSamlInstance(settings, origin);
+  const samlInstance = createSamlInstance(settings, origin, expectedRequestId);
 
   const container = typeof body === "object" && body !== null ? body : { SAMLResponse: body };
   const rawSamlResponse = container.SAMLResponse;
@@ -224,8 +222,8 @@ export async function validateSamlResponse(request, body, expectedRequestId, set
     throw new Error("Missing SAMLResponse parameter in assertion POST body");
   }
 
-  // F29: the saml_state cookie is the state store. No cookie / no stored request id →
-  // fail closed. Previously a missing cookie silently relaxed every replay check.
+  // F29: the saml_state cookie is the SP-initiated state binding. No cookie / no stored
+  // request id -> fail closed (refuse IdP-initiated SSO and unbound assertion replays).
   if (!expectedRequestId) {
     throw new Error(
       "Missing SAML login state (saml_state): refusing an assertion not bound to a SP-initiated AuthnRequest (replay protection)"
@@ -245,8 +243,7 @@ export async function validateSamlResponse(request, body, expectedRequestId, set
   // 2) Destination audit: node-saml 5.1.0 never checks Response/@Destination nor
   // SubjectConfirmationData/@Recipient, so an assertion issued for a different SP
   // ("assertion forwarding") sailed through. Both must match OUR config-derived ACS URL
-  // when present (absent Destination is tolerated for legacy IdPs; the InResponseTo
-  // binding above and the Recipient/audience checks carry the load there).
+  // when present.
   const acsUrl = samlInstance.options.callbackUrl;
   const destinationMatch = xml.match(/Destination=["']([^"']+)["']/i);
   if (destinationMatch && destinationMatch[1] !== acsUrl) {
@@ -257,17 +254,20 @@ export async function validateSamlResponse(request, body, expectedRequestId, set
     throw new Error(`SAML SubjectConfirmationData Recipient mismatch: expected ${acsUrl}, received ${recipientMatch[1]}`);
   }
 
-  // Seed the shared request-id cache so node-saml's validateInResponseTo:"always"
-  // passes for the legitimate state even across process restarts (the cookie is the
-  // authoritative store; start already seeded this id in-process in the common case).
-  if (!consumeRequestId(expectedRequestId)) {
-    throw new Error("SAML AuthnRequest id already used (replay rejected)");
+  let result;
+  try {
+    result = await samlInstance.validatePostResponseAsync({ SAMLResponse: rawSamlResponse });
+  } catch (error) {
+    if (error.message?.startsWith("InResponseTo ")) throw new Error("InResponseTo mismatch", { cause: error });
+    throw error;
   }
-  await pendingRequestIds.saveAsync(expectedRequestId, new Date().toISOString());
+  const profile = result?.profile;
+  // A successful parse can also represent a logout or a response without an assertion.
+  if (result?.loggedOut !== false || !profile || typeof profile !== "object" || Array.isArray(profile)) {
+    throw new Error("saml_invalid_assertion");
+  }
 
-  const result = await samlInstance.validatePostResponseAsync({ SAMLResponse: rawSamlResponse });
-  const profile = result?.profile || result;
-
+  await consumeSamlLogin(profile, expectedRequestId);
   return profile;
 }
 
@@ -291,14 +291,6 @@ export function generateSamlMetadata(origin, settings) {
 export function pickSamlEmail(profile = {}, settings = {}) {
   if (!profile) return "";
 
-  // 1. Configured custom attribute
-  const customAttr = settings.samlAttributeEmail;
-  if (customAttr && profile[customAttr]) {
-    const val = profile[customAttr];
-    return Array.isArray(val) ? val[0] : String(val);
-  }
-
-  // 2. Common email claims
   const emailKeys = [
     "email",
     "emailAddress",
@@ -311,20 +303,15 @@ export function pickSamlEmail(profile = {}, settings = {}) {
     "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn",
   ];
 
-  for (const key of emailKeys) {
-    if (profile[key]) {
-      const val = profile[key];
-      return Array.isArray(val) ? val[0] : String(val);
-    }
-  }
+  if (settings.samlAttributeEmail) emailKeys.unshift(settings.samlAttributeEmail);
 
-  // 3. Fallback: check attributes object if present
-  if (profile.attributes) {
+  for (const claims of [profile, profile.attributes]) {
+    if (!claims || typeof claims !== "object") continue;
     for (const key of emailKeys) {
-      if (profile.attributes[key]) {
-        const val = profile.attributes[key];
-        return Array.isArray(val) ? val[0] : String(val);
-      }
+      if (!Object.hasOwn(claims, key)) continue;
+      const claim = claims[key];
+      const value = Array.isArray(claim) ? claim[0] : claim;
+      if (typeof value === "string" && value.trim()) return value.trim();
     }
   }
 

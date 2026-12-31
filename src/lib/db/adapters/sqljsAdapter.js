@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import initSqlJs from "sql.js";
 import { PRAGMA_SQL } from "../schema.js";
 
@@ -26,25 +27,23 @@ export async function createSqlJsAdapter(filePath) {
   // re-arm it forever; this caps the crash-loss window.
   const SAVE_MAX_WAIT_MS = 1000;
 
-  function persist() {
-    const data = Buffer.from(db.export());
+  function persist(flush = false) {
+    const data = db.export();
     // Atomic replace: write a sibling temp file, then rename over the live db.
-    // writeFileSync straight onto filePath truncates it first — a crash between
-    // truncation and the last byte leaves a corrupt database, and unlike the
-    // native adapters there is no WAL to recover from: this IS the durability
-    // layer. rename() is atomic against a crash; worst case the old file stays.
-    // (No fsync on purpose — same durability trade-off the native adapters make
-    // with `PRAGMA synchronous = NORMAL`, without stalling hot debounced saves.)
-    const tmpPath = `${filePath}.${process.pid}.${Date.now().toString(36)}.tmp`;
-    fs.writeFileSync(tmpPath, data);
+    const tempPath = `${filePath}.${randomUUID()}.tmp`;
     try {
-      fs.renameSync(tmpPath, filePath);
-    } catch (e) {
-      try { fs.unlinkSync(tmpPath); } catch {}
-      throw e;
+      fs.writeFileSync(tempPath, data, { flag: "wx", mode: 0o600, flush });
+      fs.renameSync(tempPath, filePath);
+      dirty = false;
+      dirtySince = 0;
+    } catch (error) {
+      if (error.code !== "EEXIST") fs.rmSync(tempPath, { force: true });
+      throw error;
     }
-    dirty = false;
-    dirtySince = 0;
+  }
+
+  function flushSync() {
+    if (dirty) persist(true);
   }
 
   // Persistence self-check at boot (T1.4 M-1): sql.js runs fully in memory and
@@ -174,5 +173,5 @@ export async function createSqlJsAdapter(filePath) {
   process.on("beforeExit", flush);
   process.on("exit", flush);
 
-  return { driver: "sql.js", run, get, all, exec, transaction, close, raw: db };
+  return { driver: "sql.js", run, get, all, exec, transaction, flushSync, close, raw: db };
 }

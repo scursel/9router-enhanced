@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   importDb: vi.fn(),
   applyOutboundProxyEnv: vi.fn(),
   verifyDashboardPassword: vi.fn(),
+  verifyDashboardAuthToken: vi.fn(),
   getConsistentMachineId: vi.fn(),
 }));
 
@@ -29,6 +30,7 @@ vi.mock("@/lib/network/outboundProxy", () => ({
 
 vi.mock("@/lib/auth/dashboardSession", () => ({
   verifyDashboardPassword: mocks.verifyDashboardPassword,
+  verifyDashboardAuthToken: mocks.verifyDashboardAuthToken,
 }));
 
 vi.mock("@/shared/utils/machineId", () => ({
@@ -40,11 +42,26 @@ const { GET, POST } = await import("../../src/app/api/settings/database/route.js
 const VALID_TOKEN = "valid-cli-token-value";
 
 function makeRequest({ headers = {}, method = "GET", body } = {}) {
-  return new Request("http://127.0.0.1:20128/api/settings/database", {
+  const req = new Request("http://127.0.0.1:20128/api/settings/database", {
     method,
     headers,
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
+  const cookieHeader = headers.cookie || headers.Cookie || "";
+  const cookieMap = new Map(
+    cookieHeader
+      .split(";")
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) => {
+        const idx = part.indexOf("=");
+        return idx === -1 ? [part, ""] : [part.slice(0, idx), part.slice(idx + 1)];
+      })
+  );
+  req.cookies = {
+    get: (name) => (cookieMap.has(name) ? { value: cookieMap.get(name) } : undefined),
+  };
+  return req;
 }
 
 describe("/api/settings/database CLI token bypass (A1)", () => {
@@ -54,6 +71,9 @@ describe("/api/settings/database CLI token bypass (A1)", () => {
     mocks.exportDb.mockResolvedValue({ tables: {} });
     mocks.getSettings.mockResolvedValue({});
     mocks.verifyDashboardPassword.mockResolvedValue(false);
+    mocks.verifyDashboardAuthToken.mockImplementation(async (token) =>
+      token === "valid-session" ? { role: "admin" } : null
+    );
   });
 
   describe("GET", () => {
@@ -82,14 +102,20 @@ describe("/api/settings/database CLI token bypass (A1)", () => {
 
     it("treats a garbage CLI token as absent: falls back to the password check", async () => {
       mocks.verifyDashboardPassword.mockResolvedValue(true);
-      const res = await GET(makeRequest({ headers: { "x-9r-cli-token": "not-the-token", "x-9r-password": "secret" } }));
+      const res = await GET(makeRequest({
+        headers: {
+          "x-9r-cli-token": "not-the-token",
+          "x-9r-password": "secret",
+          cookie: "auth_token=valid-session",
+        },
+      }));
 
       expect(res.status).toBe(200);
       expect(mocks.verifyDashboardPassword).toHaveBeenCalledWith("secret");
     });
 
     it("requires a valid password when no CLI header is present", async () => {
-      const res = await GET(makeRequest());
+      const res = await GET(makeRequest({ headers: { cookie: "auth_token=valid-session" } }));
 
       expect(res.status).toBe(401);
       expect(mocks.exportDb).not.toHaveBeenCalled();
@@ -97,7 +123,9 @@ describe("/api/settings/database CLI token bypass (A1)", () => {
 
     it("accepts a valid password when no CLI header is present", async () => {
       mocks.verifyDashboardPassword.mockResolvedValue(true);
-      const res = await GET(makeRequest({ headers: { "x-9r-password": "secret" } }));
+      const res = await GET(makeRequest({
+        headers: { "x-9r-password": "secret", cookie: "auth_token=valid-session" },
+      }));
 
       expect(res.status).toBe(200);
       expect(mocks.verifyDashboardPassword).toHaveBeenCalledWith("secret");
@@ -137,7 +165,11 @@ describe("/api/settings/database CLI token bypass (A1)", () => {
 
     it("accepts a valid password when no CLI header is present", async () => {
       mocks.verifyDashboardPassword.mockResolvedValue(true);
-      const res = await POST(makeRequest({ method: "POST", body: { password: "secret", tables: {} } }));
+      const res = await POST(makeRequest({
+        method: "POST",
+        headers: { cookie: "auth_token=valid-session" },
+        body: { password: "secret", tables: {} },
+      }));
 
       expect(res.status).toBe(200);
       expect(mocks.verifyDashboardPassword).toHaveBeenCalledWith("secret");

@@ -18,12 +18,40 @@
 // Fixtures are unsigned minimal SAML Responses: every hardened check below runs BEFORE
 // signature validation, so the tests distinguish gate outcomes by error class (state /
 // InResponseTo / destination / recipient) vs. reaching the library's signature stage.
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import {
-  createSamlInstance,
-  getSamlBaseUrl,
-  validateSamlResponse,
-} from "../../src/lib/auth/saml.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
+
+const originalDataDir = process.env.DATA_DIR;
+let tempDir;
+let createSamlInstance;
+let getSamlBaseUrl;
+let validateSamlResponse;
+let samlLoginKeys;
+
+async function seedPendingRequestId(id) {
+  const key = `request:${createHash("sha256").update(id).digest("hex")}`;
+  await samlLoginKeys.addOnce(key, Date.now() + 10 * 60 * 1000);
+}
+
+beforeAll(async () => {
+  tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-f29-saml-"));
+  process.env.DATA_DIR = tempDir;
+  vi.resetModules();
+  const db = await import("../../src/lib/db/index.js");
+  await db.initDb();
+  const { makeExpiringKeys } = await import("../../src/lib/db/helpers/kvStore.js");
+  samlLoginKeys = makeExpiringKeys("samlLogin");
+  ({ createSamlInstance, getSamlBaseUrl, validateSamlResponse } = await import("../../src/lib/auth/saml.js"));
+});
+
+afterAll(() => {
+  if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  if (originalDataDir === undefined) delete process.env.DATA_DIR;
+  else process.env.DATA_DIR = originalDataDir;
+});
 
 const SETTINGS = {
   samlEntryPoint: "https://idp.example.com/sso",
@@ -104,6 +132,7 @@ describe("F29(a) — SAML state/InResponseTo binding is mandatory (replay fix)",
   });
 
   it("legitimate SP-initiated flow (matching state + destination) still passes every replay gate", async () => {
+    await seedPendingRequestId("req-1");
     const request = makeRequest("https://sp.example.com/api/auth/saml/acs", { host: "sp.example.com" });
     const err = await errorFrom(
       validateSamlResponse(
@@ -218,6 +247,7 @@ describe("F29(b) — SAML destination comes from SP config, never X-Forwarded-Ho
   });
 
   it("passes a matching SubjectConfirmationData Recipient through", async () => {
+    await seedPendingRequestId("req-1");
     const err = await errorFrom(
       validateSamlResponse(
         null,

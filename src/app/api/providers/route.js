@@ -4,6 +4,7 @@ import { readProviderCatalogs } from "@/lib/db/repos/connectionsRepo.js";
 import { withModelCapabilities } from "@/lib/modelCatalog/discovery";
 import { activeCatalogProviders, catalogModelsByProvider } from "@/shared/utils/selectableModels";
 import { NextResponse } from "next/server";
+import { requireDashboardApiAccess } from "@/dashboardGuard";
 import {
   getProviderConnectionById,
   getProviderConnections,
@@ -60,6 +61,8 @@ async function normalizeProxyPoolId(proxyPoolId) {
 // GET /api/providers - List all connections
 export async function GET(request) {
   try {
+    const denied = await requireDashboardApiAccess(request);
+    if (denied) return denied;
     const connections = await getProviderConnections();
 
     // Build nodeNameMap for compatible providers (id → name)
@@ -99,6 +102,8 @@ export async function GET(request) {
 // POST /api/providers - Create new connection (API Key only, OAuth via separate flow)
 export async function POST(request) {
   try {
+    const denied = await requireDashboardApiAccess(request);
+    if (denied) return denied;
     const body = await request.json();
     const provider = normalizeProviderId(body.provider);
     let apiKey = body.apiKey;

@@ -22,6 +22,7 @@ let tempDir;
 let db;
 let PUT;
 let NODE_DELETE;
+let cliToken;
 
 const NODE_ID = "node-f6";
 
@@ -31,6 +32,8 @@ beforeAll(async () => {
   vi.resetModules();
   db = await import("@/lib/db/index.js");
   await db.initDb();
+  const { getConsistentMachineId } = await import("@/shared/utils/machineId");
+  cliToken = await getConsistentMachineId("9r-cli-auth");
   ({ PUT } = await import("@/app/api/providers/[id]/route.js"));
   ({ DELETE: NODE_DELETE } = await import("@/app/api/provider-nodes/[id]/route.js"));
 });
@@ -52,7 +55,11 @@ afterEach(() => {
 });
 
 const params = (id) => ({ params: Promise.resolve({ id }) });
-const req = (body) => ({ json: async () => body });
+const req = (body) => new Request("http://127.0.0.1:20128/api/providers/test", {
+  method: "PUT",
+  headers: { "Content-Type": "application/json", "x-9r-cli-token": cliToken },
+  body: JSON.stringify(body),
+});
 
 async function seedNode(prefix = "myc") {
   return db.createProviderNode({
