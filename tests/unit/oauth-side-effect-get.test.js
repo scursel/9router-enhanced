@@ -44,6 +44,7 @@ vi.mock("@/lib/oauth/utils/server", () => ({
 }));
 
 vi.mock("@/lib/oauth/providers", () => ({
+  getProvider: vi.fn(() => ({})),
   generateAuthData: vi.fn().mockResolvedValue({ authUrl: "http://auth.example.com", state: "test-state" }),
   exchangeTokens: vi.fn(),
   requestDeviceCode: vi.fn(),

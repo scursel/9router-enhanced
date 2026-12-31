@@ -826,7 +826,7 @@ export async function buildModelsList(kindFilter, options = {}) {
       // curated ids. So curation gates the id replacement, not the resolver.
       const liveReplacesIds =
         !hasExplicitEnabledModels && (includeCatalog || LIVE_CATALOG_PROVIDERS.has(providerId));
-      if ((saved.length || liveResolver) && (liveReplacesIds || LIVE_TIER_PROVIDERS.has(providerId) || providerId === "opencode")) {
+      if ((saved.length || liveResolver) && (liveReplacesIds || LIVE_TIER_PROVIDERS.has(providerId))) {
         try {
           const live = saved.length ? { models: saved } : await liveResolver(conn);
           if (live?.models?.length) {
@@ -846,12 +846,6 @@ export async function buildModelsList(kindFilter, options = {}) {
               );
               // Saved rows reach the entry as measured facts (readMetadata), over the static table.
               if (!saved.length) liveCapabilitiesById = new Map(
-                live.models
-                  .filter((m) => m?.id && m.capabilities)
-                  .map((m) => [m.id, m.capabilities])
-              );
-            } else if (providerId === "opencode" && !saved.length) {
-              liveCapabilitiesById = new Map(
                 live.models
                   .filter((m) => m?.id && m.capabilities)
                   .map((m) => [m.id, m.capabilities])

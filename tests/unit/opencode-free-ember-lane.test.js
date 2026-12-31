@@ -5,7 +5,8 @@ import { OpenCodeExecutor } from "open-sse/executors/opencode.js";
 describe("Muse Ember on the two OpenCode lanes", () => {
   it("the free lane routes Muse Ember through Responses", () => {
     expect(getModelTargetFormat("oc", "muse-ember-1.1-free")).toBe("openai-responses");
-    expect(getModelSupportedFormats("oc", "muse-ember-1.1-free")).toEqual(["openai-responses"]);
+    expect(getModelSupportedFormats("oc", "muse-ember-1.1-free")).toBeNull();
+    expect(getModelSupportedFormats("oc", "muse-ember-2-free")).toEqual(["openai-responses"]);
     const url = new OpenCodeExecutor().buildUrl("muse-ember-1.1-free", true);
     expect(url).toMatch(/\/responses$/);
   });
