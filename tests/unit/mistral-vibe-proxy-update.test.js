@@ -8,6 +8,7 @@ let tempDir;
 let db;
 let PUT;
 let testSingleConnection;
+let cliToken;
 
 beforeAll(async () => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-vibe-proxy-put-"));
@@ -15,6 +16,8 @@ beforeAll(async () => {
   vi.resetModules();
   db = await import("@/lib/db/index.js");
   await db.initDb();
+  const { getConsistentMachineId } = await import("@/shared/utils/machineId");
+  cliToken = await getConsistentMachineId("9r-cli-auth");
   ({ PUT } = await import("@/app/api/providers/[id]/route.js"));
   ({ testSingleConnection } = await import("@/app/api/providers/[id]/test/testUtils.js"));
 });
@@ -31,7 +34,11 @@ beforeEach(async () => {
 });
 
 const params = (id) => ({ params: Promise.resolve({ id }) });
-const req = (body) => ({ json: async () => body });
+const req = (body) => new Request("http://127.0.0.1:20128/api/providers/test", {
+  method: "PUT",
+  headers: { "Content-Type": "application/json", "x-9r-cli-token": cliToken },
+  body: JSON.stringify(body),
+});
 
 function seedLegacy(extra = {}) {
   return db.createProviderConnection({

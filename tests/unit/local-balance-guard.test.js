@@ -4,6 +4,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { unavailableResponse } from "../../open-sse/utils/error.js";
 
+vi.mock("@/dashboardGuard", () => ({ requireDashboardApiAccess: async () => null }));
+
 let tempDir;
 const originalDataDir = process.env.DATA_DIR;
 

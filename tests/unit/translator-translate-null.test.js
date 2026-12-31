@@ -9,6 +9,7 @@ vi.mock("../../src/sse/services/model.js", () => ({
 vi.mock("../../src/lib/localDb.js", () => ({
   getProviderConnections: async () => [],
 }));
+vi.mock("@/dashboardGuard", () => ({ requireDashboardApiAccess: async () => null }));
 
 const { POST } = await import("../../src/app/api/translator/translate/route.js");
 

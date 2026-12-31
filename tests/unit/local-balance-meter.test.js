@@ -8,6 +8,8 @@ import {
 } from "../../open-sse/services/usage/localBalanceMath.js";
 import { formatQuotaUsage } from "../../src/app/(dashboard)/dashboard/usage/components/ProviderLimits/utils.js";
 
+vi.mock("@/dashboardGuard", () => ({ requireDashboardApiAccess: async () => null }));
+
 let tempDir;
 const originalDataDir = process.env.DATA_DIR;
 const originalRetention = process.env.USAGE_RETENTION_DAYS;

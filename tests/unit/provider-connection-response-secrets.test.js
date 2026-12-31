@@ -25,6 +25,7 @@ vi.mock("@/lib/modelSync/connectionCatalog.js", () => ({
 vi.mock("open-sse/services/usage/alibabaTokenPlan.js", () => ({
   invalidateAlibabaTokenPlanCache: vi.fn(),
 }));
+vi.mock("@/dashboardGuard", () => ({ requireDashboardApiAccess: async () => null }));
 
 // Mocks for GET /api/providers/client and GET /api/usage/[connectionId]
 vi.mock("open-sse/index.js", () => ({}));

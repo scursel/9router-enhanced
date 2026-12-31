@@ -23,6 +23,9 @@ const h = vi.hoisted(() => ({
 
 vi.mock("@/lib/auth/dashboardSession.js", () => ({
   verifyDashboardAuthToken: async (token) => token === "valid-admin-token",
+  getDashboardAuthSession: async (token) => (token === "valid-admin-token" ? { role: "admin" } : null),
+  isPasswordSession: () => false,
+  setDashboardAuthCookie: vi.fn(),
 }));
 vi.mock("@/lib/db/index.js", () => ({
   getSettings: async () => ({ ...h.settings }),
@@ -41,7 +44,7 @@ const { PATCH } = await import("@/app/api/settings/route.js");
 const { POST: removeModelPOST } = await import("@/app/api/combos/remove-model/route.js");
 
 function patchReq(body, { admin = false } = {}) {
-  return new Request("http://localhost:20128/api/settings", {
+  const req = new Request("http://localhost:20128/api/settings", {
     method: "PATCH",
     headers: {
       "content-type": "application/json",
@@ -49,6 +52,10 @@ function patchReq(body, { admin = false } = {}) {
     },
     body: JSON.stringify(body),
   });
+  req.cookies = {
+    get: (name) => (admin && name === "auth_token" ? { value: "valid-admin-token" } : undefined),
+  };
+  return req;
 }
 
 beforeEach(() => {

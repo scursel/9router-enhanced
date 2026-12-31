@@ -37,6 +37,7 @@ const localDb = vi.hoisted(() => ({
   createApiKey: vi.fn(),
 }));
 vi.mock("@/lib/localDb", () => localDb);
+vi.mock("@/dashboardGuard", () => ({ requireDashboardApiAccess: async () => null }));
 
 const dbIndex = vi.hoisted(() => ({ getApiKeyPeriodUsage: vi.fn(async () => ({ cost: 0, tokens: 0 })) }));
 vi.mock("@/lib/db/index.js", () => dbIndex);
