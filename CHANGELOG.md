@@ -1,3 +1,40 @@
+# v0.6.13-enhanced.1 (2026-12-31 — upstream v0.6.13 sync)
+
+- **Sincronização upstream `v0.6.13`**: incorporada a release oficial completa (`42a5751f6`, 45 commits desde `v0.6.5`).
+- **Segurança & Auth**: endurecimento do upstream combinado com as proteções do fork — `custom-server.js` aplica `sanitizeRequest` mantendo `TRUSTED_PROXY_HOPS` e CORS; SAML combina cache/consumo persistente no SQLite com cookie `saml_state` obrigatório, `validateInResponseTo: "always"` e auditoria de `Destination`/`Recipient`; OIDC adota verificação de endpoint em tempo de conexão (`OIDC_TRUSTED_ORIGINS` documentado em `.env.example`) mantendo a allowlist de e-mails/domínios e erro `sso_email_not_allowed`; `/api/settings` preserva `requireDashboardAdmin` (403), allowlists normalizadas e validação de `newPassword` vazio; `/api/oauth` preserva guarda 405 em GET `start-proxy`/`stop-proxy`.
+- **OpenCode gratuito & Muse Ember**: removido o workaround temporário de `0.6.5-enhanced.2` em `providerModels.js`, adotando o roteamento `/responses` do upstream (`isResponsesModel`) e os endpoints OpenCode 2.7.0, preservando listagem keyless `:free` (`884f989ca`) e `redirect: "error"`.
+- **Invariantes do fork preservados**: Mistral 5 Flash/Nano (inclusive `reasoning_content` no `normalizeChatReasoning`), CLI sem SQLite nativo no Node 24+, SubQ Savant 1.5 + imagem/PDF, encaminhamento de PDF Claude → OpenAI Chat, Headroom conectado ao loop de semáforo/circuit-breaker em `chat.js`, e migração `migrate.js` assíncrona com proteção de retry.
+
+# v0.6.13 (2026-12-31)
+
+## Features
+- **CLI Tools** adds setup and restore for Mistral Vibe, Aider, Goose, Cursor Agent CLI and Zed. DeepSeek Harness now supports 9Router models and combos in both Web and Headless modes.
+- **Antigravity Desktop** lets you add 9Router models and combos alongside Google models on macOS and Linux, then restore the previous setup.
+- **Upstage** adds direct API key access to Solar Mini 4.5 and Solar Pro 4 for chat. (thanks @mohamadkheiry)
+- **Voyage AI** adds Voyage 4, 4 Large and 4 Lite embeddings. Choose `query` or `document` as the input type and request 256, 512, 1024 or 2048 dimensions on supported models. (thanks @mohamadkheiry)
+- **Deepgram** adds batch speech synthesis with Flux and Aura voices. Flux supports speed, expressivity and volume normalization, with separate speed ranges for English and other languages. (thanks @mohamadkheiry)
+- **Persian** improves translations and right-to-left layout starting on the sign-in screen. The Persian README now covers per-key usage reports. (thanks @mohamadkheiry)
+
+## Fixes
+- **Security**: general improvements across the dashboard and gateway. (thanks AiChatBot and @AhooraZen)
+- **OIDC** lets you test a connection without saving changes.
+- **Headroom** shows proxy status and configuration errors in Token Saver. Manage optional packages and view installation logs on the 9Router host.
+- **CLI Tools** applies the selected API key and restores saved model and key selections when you reopen a tool. Codex subagents inherit the main model unless you choose a different one. DeepSeek TUI reads quoted settings more reliably.
+- **OpenCode Free** follows OpenCode 2.7.0 routing and model limits, sends Muse Ember to the Responses API and keeps reasoning alongside the answer in JSON replies.
+- **Reasoning** maps effort settings to the ChatGPT Responses API (thanks @miqonee) and preserves reasoning in Vercel AI Gateway chat streams (thanks @hafizhlf, #6341).
+- **Ollama** preserves OpenAI-compatible JSON and streaming replies (thanks @mohamadkheiry, #6366). Ollama Cloud web fetch now reads the result regardless of the fetched page’s content type (thanks @mikkihugo, #6332).
+- **Kimi Code** recognizes K3.2 Flash (thanks @kalaso). **Qwen4-35B-A3B** accepts image input on Alibaba and QwenCloud (thanks @mohamadkheiry).
+- **NVIDIA** restores the `nvidia/` prefix when routing models that require it. (thanks Md. Morshed Milton)
+- **Model pickers** hide providers with all connections disabled and respect disabled models even when a custom entry uses the same ID. (thanks @mohamadkheiry)
+- **Images** use the requested Antigravity model and report an error for unsupported models instead of silently switching to another one. (thanks @nurhikam)
+- **Video** no longer retries a creation request after a connection failure, avoiding duplicate jobs and charges. Status checks can still retry. (thanks @samuelxiong630)
+- **Speech-to-text tests** send a valid audio sample and accept an empty transcript for silence on self-hosted servers. (thanks Zhifu Gao)
+- **Usage** ignores late results from the previous date range after you switch periods. Quota cards stay readable in narrower windows. (thanks @mohamadkheiry)
+
+## Removed
+- **GitLab Duo** and **Devin CLI** integrations have been removed.
+- **Stability AI** retired its image API. 9Router now prompts you to select another image provider instead of sending requests to the retired endpoints. (thanks @mohamadkheiry)
+
 # v0.6.5-enhanced.5 (2026-12-30)
 
 - **Mistral 5 Nano/Flash e aliases 5-0**: `mistral-5-nano`, `mistral-5-flash`, `mistral-5-0-nano` e `mistral-5-0-flash` anunciam somente reasoning `low|high|max`, com `thinkingCanDisable: false`, e omitem `temperature` explícito. Os probes confirmaram as restrições no Nano e no alias Flash 5-0; o alias Nano 5-0 segue o mapeamento da documentação oficial, sem probe pago adicional. A asserção de sampling agora passa pelo `MistralExecutor` de produção.
